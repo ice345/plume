@@ -172,19 +172,37 @@ impl Pty {
         self.master.is_none()
     }
 
-    /// 子進程已結束則回傳結束碼。
+    /// 子進程已結束則回傳結束碼（被訊號結束時照 shell 的慣例是 128 + 訊號編號）。
     pub fn try_wait(&mut self) -> Result<Option<i32>> {
-        Ok(self.child.try_wait()?.map(|s| s.exit_code() as i32))
+        Ok(self.child.try_wait()?.map(|s| exit_code(&s)))
     }
 
     pub fn wait(&mut self) -> Result<i32> {
-        Ok(self.child.wait()?.exit_code() as i32)
+        Ok(exit_code(&self.child.wait()?))
     }
 
     pub fn kill(&mut self) -> Result<()> {
         self.child.kill()?;
         Ok(())
     }
+}
+
+/// portable-pty 把被訊號結束的子進程記成結束碼 1 加上 `strsignal(n)` 的名稱；
+/// 用同一個函式找回 n，回報 128 + n（和 shell 的 `$?` 一樣）。
+fn exit_code(status: &portable_pty::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(name) = status.signal() {
+        for n in 1..65 {
+            // SAFETY: strsignal 回傳指向以 NUL 結尾字串的指標（可能是執行緒自己的暫存區），
+            // 在下一次呼叫前有效；這裡立刻比對完。
+            let p = unsafe { libc::strsignal(n) };
+            if !p.is_null() && unsafe { std::ffi::CStr::from_ptr(p) }.to_bytes() == name.as_bytes()
+            {
+                return 128 + n;
+            }
+        }
+    }
+    status.exit_code() as i32
 }
 
 #[cfg(test)]
@@ -277,5 +295,26 @@ mod tests {
             out.contains("\n72") || out.contains("\r\n72"),
             "tput cols: {out:?}"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod signal_tests {
+    use super::*;
+
+    /// 被訊號結束：回報 128 + 訊號編號，和 shell 一樣。
+    #[test]
+    fn a_signalled_child_reports_128_plus_the_signal() {
+        let spec = Spawn::new("/bin/sh")
+            .arg("-c")
+            .arg("kill -TERM $$; sleep 5");
+        let (mut pty, _reader) = Pty::spawn(&spec, GridSize::new(40, 5)).unwrap();
+        assert_eq!(pty.wait().unwrap(), 128 + libc::SIGTERM);
+
+        let spec = Spawn::new("/bin/sleep").arg("5");
+        let (mut pty, _reader) = Pty::spawn(&spec, GridSize::new(40, 5)).unwrap();
+        pty.kill().unwrap();
+        let code = pty.wait().unwrap();
+        assert!(code > 128, "killed child reported {code}");
     }
 }

@@ -7,11 +7,13 @@
 //! plume --cmd 'cat big.txt'      # 每個面板先跑這個指令（之後回到 shell）
 //! plume --bench 10               # 跑 10 秒，每秒印出聚焦面板的幀數與繪製時間，結束時印摘要後退出
 //! plume --bench 10 --daemon      # 同上，但會話經過 plumed
+//! plume ls / spawn / send / capture / wait / kill   # 命令列（見 `plume help`）
 //! ```
 //!
 //! 會話平常跑在 `plumed` 裡（找不到時自動啟動）：關掉 Plume，終端與代理繼續跑，下次打開接回來。
 //! `--bench`、`PLUME_DAEMON=0`，或 `plumed` 不在 `plume` 旁邊時，會話跑在 GUI 程序裡。
 
+mod cli;
 #[cfg(unix)]
 mod remote;
 mod workbench;
@@ -240,6 +242,11 @@ pub(crate) fn bind_keys(
 }
 
 fn main() {
+    // `plume ls`、`plume spawn` 等：命令列，不開視窗。
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli::run(&argv) {
+        std::process::exit(code);
+    }
     init_log();
     let args = parse_args();
     let loaded = plume_config::load();

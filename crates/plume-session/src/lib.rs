@@ -490,9 +490,11 @@ impl Run {
         }
     }
 
-    /// 把佇列搬到 wire：通道滿了就留在 Outbox（可能因此溢位而改送快照）。回傳離開了的客戶端。
-    fn flush(&mut self) -> Vec<ClientId> {
+    /// 把佇列搬到 wire：通道滿了就留在 Outbox（可能因此溢位而改送快照）。
+    /// 回傳離開了的客戶端，以及這次有沒有送出東西。
+    fn flush(&mut self) -> (Vec<ClientId>, bool) {
         let mut gone = Vec::new();
+        let mut sent = false;
         for c in &mut self.clients {
             if c.wire.is_closed() {
                 gone.push(c.id);
@@ -507,9 +509,15 @@ impl Run {
                 if c.wire.try_send(batch).is_err() {
                     break;
                 }
+                sent = true;
             }
         }
-        gone
+        (gone, sent)
+    }
+
+    /// 有客戶端的 wire 滿了、佇列裡還有東西。
+    fn backlogged(&self) -> bool {
+        self.clients.iter().any(|c| !c.outbox.is_empty())
     }
 }
 
@@ -554,13 +562,22 @@ fn run(
     let mut kill_requested = false;
     let mut exit_reported = false;
     let mut last_exit_poll = Instant::now();
+    // wire 滿了時多久回來看一次：客戶端讀走以後沒有東西會叫醒這個執行緒，
+    // 不輪詢的話，一陣輸出的尾巴要等到下一個訊息或檢查點（最多 250 ms）才送得出去。
+    // 一直送不出去（客戶端卡住）就逐步放慢，送出去了就回到 1 ms。
+    const BACKLOG_POLL_MIN: Duration = Duration::from_millis(1);
+    const BACKLOG_POLL_MAX: Duration = Duration::from_millis(50);
+    let mut backlog_poll = BACKLOG_POLL_MIN;
 
     loop {
         // 等下一個訊息；有未送的檢查點時最多等到該送的時候。
-        let wait = match r.last_output {
+        let mut wait = match r.last_output {
             Some(t) => r.opts.checkpoint_after.saturating_sub(t.elapsed()),
             None => Duration::from_millis(250),
         };
+        if r.backlogged() {
+            wait = wait.min(backlog_poll);
+        }
         let first = match rx.recv_timeout(wait) {
             Ok(m) => Some(m),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -609,9 +626,15 @@ fn run(
         }
 
         r.snapshots();
-        for gone in r.flush() {
-            r.remove_client(gone);
+        let (gone, sent) = r.flush();
+        for id in gone {
+            r.remove_client(id);
         }
+        backlog_poll = if sent || !r.backlogged() {
+            BACKLOG_POLL_MIN
+        } else {
+            (backlog_poll * 2).min(BACKLOG_POLL_MAX)
+        };
 
         if let (Some(code), false) = (r.report.exit_code, exit_reported) {
             exit_reported = true;

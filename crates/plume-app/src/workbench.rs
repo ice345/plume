@@ -261,7 +261,10 @@ impl Spawner {
     /// 使用者關掉面板：結束裡面的程式。進程內的會話在面板丟掉時自己結束。
     pub fn close(&self, session: SessionId) {
         match &self.backend {
-            Backend::Local(_) => {}
+            // 進程內的會話在面板放掉 handle 時就結束了。
+            Backend::Local(_) => {
+                let _ = session;
+            }
             #[cfg(unix)]
             Backend::Daemon(r) => r.kill(session.0),
         }
@@ -526,6 +529,44 @@ impl Workbench {
     ) {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = events.recv().await {
+                // 別處（`plume spawn`、代理）開的會話：加一個面板，不搶焦點。
+                if let plume_ipc::Event::SessionAdded { session } = ev {
+                    let alive = this.update(cx, |wb: &mut Workbench, cx| {
+                        if wb
+                            .panes
+                            .iter()
+                            .any(|p| p.read(cx).session_id().0 == session)
+                        {
+                            return;
+                        }
+                        let Backend::Daemon(r) = &wb.spawner.backend else {
+                            return;
+                        };
+                        let info = r
+                            .list()
+                            .ok()
+                            .and_then(|l| l.into_iter().find(|s| s.id == session));
+                        let Some(info) = info else { return };
+                        match wb.spawner.reattach(&info, cx) {
+                            Ok(pane) => {
+                                wb.panes.push(pane);
+                                if !wb.layout_chosen {
+                                    wb.layout = Layout::auto(wb.panes.len());
+                                }
+                                let focused = wb.focused;
+                                for (j, p) in wb.panes.iter().enumerate() {
+                                    p.update(cx, |v, _| v.set_active(j == focused));
+                                }
+                                cx.notify();
+                            }
+                            Err(e) => log::error!("無法接上會話 {session}：{e:#}"),
+                        }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 if let plume_ipc::Event::SessionClosed { session } = ev {
                     let alive = this.update_in(cx, |wb: &mut Workbench, window, cx| {
                         let found = wb
@@ -615,8 +656,11 @@ impl Workbench {
                 p.update(cx, |v, cx| v.set_style(&style, cx));
             }
         }
-        if let Backend::Local(opts) = &mut self.spawner.backend {
-            opts.scrollback_lines = new.terminal.scrollback;
+        match &mut self.spawner.backend {
+            Backend::Local(opts) => opts.scrollback_lines = new.terminal.scrollback,
+            // daemon 的會話在開的時候帶上 scrollback（見 Spawner::spawn）。
+            #[cfg(unix)]
+            Backend::Daemon(_) => {}
         }
         if new.ui.light != plume_kit::light(cx) {
             self.set_light(new.ui.light, cx);

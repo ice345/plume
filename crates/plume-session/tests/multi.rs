@@ -253,3 +253,33 @@ fn daemon_sessions_outlive_their_clients() {
     assert_eq!(report.exit_code, Some(7));
     assert!(!report.killed, "exited on its own");
 }
+
+/// wire 滿了以後，客戶端讀走就要很快補上，不能等到下一個訊息或檢查點（最多 250 ms 一批）。
+#[test]
+fn a_slow_reader_drains_promptly_once_it_reads() {
+    let opts = Options {
+        wire_batches: 1,
+        batch_bytes: 512,
+        ..Options::default()
+    };
+    let s = Session::start(
+        SessionId(1),
+        sh("i=0; while [ $i -lt 2000 ]; do echo line-$i; i=$((i+1)); done; sleep 3"),
+        GridSize::new(50, 10),
+        opts,
+        None,
+    )
+    .unwrap();
+    let mut m = Mirror::new(s.attach(Some(GridSize::new(50, 10))));
+    // 先不讀：輸出結束、檢查點也過了，佇列裡還有約 40 批。
+    std::thread::sleep(Duration::from_millis(600));
+    let started = Instant::now();
+    assert!(
+        m.pump_until(Duration::from_secs(10), |m| m.text().contains("line-1999")),
+        "never caught up"
+    );
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(1500), "draining took {took:?}");
+    assert_eq!(m.checks_failed, 0);
+    s.kill();
+}

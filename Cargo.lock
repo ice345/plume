@@ -3502,13 +3502,16 @@ dependencies = [
  "image",
  "log",
  "plume-config",
+ "plume-daemon",
  "plume-ipc",
  "plume-kit",
  "plume-proto",
  "plume-pty",
  "plume-session",
  "plume-term-view",
+ "plume-vt",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -3570,6 +3573,7 @@ name = "plume-pty"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "libc",
  "plume-proto",
  "portable-pty",
 ]

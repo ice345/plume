@@ -274,8 +274,8 @@ pub struct SessionInfo {
     pub title: String,
     pub cols: u16,
     pub rows: u16,
-    /// 子程式已結束時的結束碼。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// 子程式已結束時的結束碼；還在跑是 null（`plume ls --json` 的欄位固定）。
+    #[serde(default)]
     pub exit_code: Option<i32>,
     /// 目前接收這個會話的客戶端數。
     pub clients: usize,

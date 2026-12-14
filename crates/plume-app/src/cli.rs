@@ -1,0 +1,635 @@
+//! `plume` 的命令列：和 plumed 說話，不開視窗。給代理與腳本用。
+//!
+//! ```text
+//! plume ls [--json]
+//! plume spawn [--cwd DIR] [--size 120x40] [--json] [--] [PROGRAM ARGS...]
+//! plume send ID [--enter] [--] TEXT...        # TEXT 為 - 時讀標準輸入
+//! plume capture ID [--all] [--json]           # --all 含 scrollback
+//! plume wait ID [--text TEXT] [--timeout SECS] [--json]
+//! plume kill ID
+//! ```
+
+// 解析與結束碼只有 Unix 的命令用到；Windows 版的 daemon 在 M2-07。
+#![cfg_attr(not(unix), allow(dead_code))]
+
+use anyhow::anyhow;
+
+/// 結束碼。`wait` 成功時傳回程式自己的結束碼，所以它自己的錯誤用 125。
+pub mod code {
+    pub const OK: i32 = 0;
+    pub const ERROR: i32 = 1;
+    pub const USAGE: i32 = 2;
+    pub const NO_DAEMON: i32 = 3;
+    pub const NO_SESSION: i32 = 4;
+    pub const TIMEOUT: i32 = 124;
+    pub const WAIT_FAILED: i32 = 125;
+}
+
+const COMMANDS: &[&str] = &["ls", "spawn", "send", "capture", "wait", "kill", "help"];
+
+const HELP: &str = "\
+plume — 終端工作台
+
+  plume [--panes N] [--dark] [--cmd CMD]      打開視窗
+  plume ls [--json]                           列出會話
+  plume spawn [--cwd DIR] [--size 120x40] [--json] [--] [PROGRAM ARGS...]
+                                              開一個會話（不給程式就是登入 shell），印出 ID
+  plume send ID [--enter] [--] TEXT...        送輸入（TEXT 為 - 時讀標準輸入；--enter 最後按 Enter）
+  plume capture ID [--all] [--json]           印出畫面文字（--all 含 scrollback）
+  plume wait ID [--text TEXT] [--timeout SECS] [--json]
+                                              等程式結束（傳回它的結束碼），或等畫面出現 TEXT
+  plume kill ID                               結束程式並關閉會話（已結束的會話也用它關閉）
+
+結束碼：0 成功 · 1 錯誤 · 2 用法錯誤 · 3 plumed 沒有在跑 · 4 沒有這個會話 · 124 逾時
+        · wait 傳回程式的結束碼，wait 自己出錯時是 125
+";
+
+/// 第一個參數是子命令時執行並回傳結束碼；不是就回 None（開視窗）。
+pub fn run(args: &[String]) -> Option<i32> {
+    let cmd = args.first()?;
+    if !COMMANDS.contains(&cmd.as_str()) {
+        return None;
+    }
+    let rest = &args[1..];
+    let result = match cmd.as_str() {
+        "help" => {
+            print!("{HELP}");
+            Ok(code::OK)
+        }
+        #[cfg(unix)]
+        _ => unix::dispatch(cmd, rest),
+        #[cfg(not(unix))]
+        _ => {
+            let _ = rest;
+            Err(Failure(
+                code::NO_DAEMON,
+                anyhow!("Windows 版的 plumed 在 M2-07"),
+            ))
+        }
+    };
+    Some(match result {
+        Ok(c) => c,
+        Err(Failure(c, e)) => {
+            eprintln!("plume {cmd}：{e:#}");
+            c
+        }
+    })
+}
+
+/// 帶結束碼的錯誤。
+struct Failure(i32, anyhow::Error);
+
+impl From<anyhow::Error> for Failure {
+    fn from(e: anyhow::Error) -> Self {
+        Failure(code::ERROR, e)
+    }
+}
+
+fn usage(msg: impl Into<String>) -> Failure {
+    Failure(code::USAGE, anyhow!("{}（plume help 看用法）", msg.into()))
+}
+
+/// 簡單的參數：旗標（含值）與位置參數；`--` 之後全部是位置參數。
+struct Parsed {
+    flags: Vec<(String, Option<String>)>,
+    positional: Vec<String>,
+}
+
+impl Parsed {
+    /// 一般命令：選項可以放在任何位置。
+    fn new(args: &[String], with_value: &[&str], switches: &[&str]) -> Result<Self, Failure> {
+        Self::parse(args, with_value, switches, false)
+    }
+
+    /// `spawn`：第一個位置參數（程式）之後的全部原樣交給程式（`plume spawn vim --clean`）。
+    fn command(args: &[String], with_value: &[&str], switches: &[&str]) -> Result<Self, Failure> {
+        Self::parse(args, with_value, switches, true)
+    }
+
+    fn parse(
+        args: &[String],
+        with_value: &[&str],
+        switches: &[&str],
+        stop_at_program: bool,
+    ) -> Result<Self, Failure> {
+        let mut flags = Vec::new();
+        let mut positional = Vec::new();
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if a == "--" || (stop_at_program && !positional.is_empty()) {
+                if a != "--" {
+                    positional.push(a.clone());
+                }
+                positional.extend(it.cloned());
+                break;
+            }
+            if with_value.contains(&a.as_str()) {
+                let v = it.next().ok_or_else(|| usage(format!("{a} 需要一個值")))?;
+                flags.push((a.clone(), Some(v.clone())));
+            } else if switches.contains(&a.as_str()) {
+                flags.push((a.clone(), None));
+            } else if a.starts_with("--") {
+                return Err(usage(format!("不認得的選項 {a}")));
+            } else {
+                positional.push(a.clone());
+            }
+        }
+        Ok(Self { flags, positional })
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.flags.iter().any(|(k, _)| k == name)
+    }
+
+    fn value(&self, name: &str) -> Option<&str> {
+        self.flags
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .and_then(|(_, v)| v.as_deref())
+    }
+
+    fn session(&self) -> Result<u64, Failure> {
+        let id = self
+            .positional
+            .first()
+            .ok_or_else(|| usage("需要會話 ID"))?;
+        id.parse()
+            .map_err(|_| usage(format!("會話 ID 要是數字：{id}")))
+    }
+}
+
+/// 和 plumed 說話的命令（Unix；Windows 版的 daemon 在 M2-07）。
+#[cfg(unix)]
+mod unix {
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    use anyhow::{Result, anyhow};
+    use plume_ipc::{Envelope, Event, Request, Response, ServerMessage, SessionInfo, SpawnRequest};
+    use plume_proto::{FramePayload, SessionId, Verdict};
+    use plume_vt::{GhosttyEngine, VtEngine};
+    use serde_json::json;
+
+    use super::{Failure, Parsed, code, usage};
+
+    pub(super) fn dispatch(cmd: &str, args: &[String]) -> Result<i32, Failure> {
+        match cmd {
+            "ls" => ls(args),
+            "spawn" => spawn(args),
+            "send" => send(args),
+            "capture" => capture(args),
+            "wait" => wait(args),
+            "kill" => kill(args),
+            _ => unreachable!(),
+        }
+    }
+
+    fn connect() -> Result<plume_ipc::Client, Failure> {
+        plume_ipc::connect(&plume_ipc::socket_path(), "cli")
+            .map_err(|e| Failure(code::NO_DAEMON, e.context("plumed 沒有在跑")))
+    }
+
+    fn list(c: &mut plume_ipc::Client) -> Result<Vec<SessionInfo>, Failure> {
+        match c.call(Request::List)? {
+            Response::Sessions { sessions } => Ok(sessions),
+            other => Err(anyhow!("意外的回覆：{other:?}").into()),
+        }
+    }
+
+    /// 找會話；沒有就是結束碼 4。
+    fn find(c: &mut plume_ipc::Client, id: u64) -> Result<SessionInfo, Failure> {
+        list(c)?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| Failure(code::NO_SESSION, anyhow!("沒有會話 {id}")))
+    }
+
+    fn ls(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--json"])?;
+        // 沒有 daemon 就是沒有會話：不為了列出而啟動它。
+        let sessions = match plume_ipc::connect(&plume_ipc::socket_path(), "cli") {
+            Ok(mut c) => list(&mut c)?,
+            Err(_) => Vec::new(),
+        };
+        if p.has("--json") {
+            println!(
+                "{}",
+                serde_json::to_string(&sessions).map_err(anyhow::Error::from)?
+            );
+            return Ok(code::OK);
+        }
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(
+            out,
+            "{:<4} {:<10} {:<8} {:<7} {:<24} TITLE",
+            "ID", "STATE", "SIZE", "CLIENTS", "PROGRAM"
+        );
+        for s in &sessions {
+            let state = match s.exit_code {
+                None => "running".to_string(),
+                Some(c) => format!("exited {c}"),
+            };
+            let _ = writeln!(
+                out,
+                "{:<4} {:<10} {:<8} {:<7} {:<24} {}",
+                s.id,
+                state,
+                format!("{}x{}", s.cols, s.rows),
+                s.clients,
+                s.program,
+                s.title
+            );
+        }
+        Ok(code::OK)
+    }
+
+    fn spawn(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::command(args, &["--cwd", "--size"], &["--json"])?;
+        let (cols, rows) = match p.value("--size") {
+            None => (120, 40),
+            Some(s) => {
+                let (c, r) = s
+                    .split_once(['x', 'X', '×'])
+                    .ok_or_else(|| usage(format!("--size 要像 120x40：{s}")))?;
+                let parse = |v: &str| v.trim().parse::<u16>().ok().filter(|n| *n > 0);
+                match (parse(c), parse(r)) {
+                    (Some(c), Some(r)) => (c, r),
+                    _ => return Err(usage(format!("--size 要像 120x40：{s}"))),
+                }
+            }
+        };
+        let cwd = match p.value("--cwd") {
+            Some(d) => {
+                Some(std::fs::canonicalize(d).map_err(|e| usage(format!("--cwd {d}：{e}")))?)
+            }
+            None => std::env::current_dir().ok(),
+        };
+        let spec = match p.positional.split_first() {
+            Some((prog, rest)) => rest
+                .iter()
+                .fold(plume_pty::Spawn::new(prog), |s, a| s.arg(a)),
+            None => plume_pty::Spawn::login_shell(),
+        };
+        let plumed = std::env::current_exe()
+            .map_err(anyhow::Error::from)?
+            .with_file_name("plumed");
+        let mut c = plume_ipc::ensure_daemon(&plume_ipc::socket_path(), &plumed, "cli")
+            .map_err(|e| Failure(code::NO_DAEMON, e))?;
+        let req = SpawnRequest {
+            program: Some(spec.program.to_string_lossy().into_owned()),
+            args: spec
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+            cwd,
+            env: Vec::new(),
+            cols,
+            rows,
+            scrollback: None,
+        };
+        let Response::Spawned { session } = c.call(Request::Spawn(req))? else {
+            return Err(anyhow!("意外的回覆").into());
+        };
+        if p.has("--json") {
+            println!("{}", json!({ "session": session }));
+        } else {
+            println!("{session}");
+        }
+        Ok(code::OK)
+    }
+
+    fn send(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--enter"])?;
+        let id = p.session()?;
+        let words = &p.positional[1..];
+        let mut bytes = if words.len() == 1 && words[0] == "-" {
+            let mut b = Vec::new();
+            std::io::stdin()
+                .read_to_end(&mut b)
+                .map_err(anyhow::Error::from)?;
+            b
+        } else {
+            words.join(" ").into_bytes()
+        };
+        if p.has("--enter") {
+            bytes.push(b'\r');
+        }
+        if bytes.is_empty() {
+            return Err(usage("沒有要送的內容"));
+        }
+        let mut c = connect()?;
+        find(&mut c, id)?;
+        c.send(&Envelope::Input {
+            session: SessionId(id),
+            bytes,
+        })?;
+        // 確認 daemon 收到了（同一條連線，按順序處理）。
+        c.call(Request::Ping)?;
+        Ok(code::OK)
+    }
+
+    fn kill(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &[])?;
+        let id = p.session()?;
+        let mut c = connect()?;
+        find(&mut c, id)?;
+        c.call(Request::Kill { session: id })?;
+        Ok(code::OK)
+    }
+
+    /// 接上會話、照 GUI 的方式還原畫面的客戶端。
+    struct Mirror {
+        dec: plume_proto::codec::Decoder,
+        rx: plume_proto::Receiver,
+        engine: Option<GhosttyEngine>,
+        exit: Option<i32>,
+    }
+
+    impl Mirror {
+        fn new() -> Self {
+            Self {
+                dec: plume_proto::codec::Decoder::new(),
+                rx: plume_proto::Receiver::new(),
+                engine: None,
+                exit: None,
+            }
+        }
+
+        /// 套用一批幀。要重同步時回 true。
+        fn apply(&mut self, bytes: &[u8]) -> Result<bool> {
+            self.dec.push(bytes);
+            let mut resync = false;
+            while let Some(f) = self.dec.next_frame()? {
+                match self.rx.accept(&f) {
+                    Verdict::Reset => {
+                        if let FramePayload::Snapshot { vt, .. } = &f.payload {
+                            self.engine = Some(GhosttyEngine::restore(
+                                vt,
+                                plume_vt::DEFAULT_SCROLLBACK_LINES,
+                            )?);
+                        }
+                    }
+                    Verdict::Apply => {
+                        let Some(e) = self.engine.as_mut() else {
+                            continue;
+                        };
+                        match &f.payload {
+                            FramePayload::Output(b) => {
+                                e.feed(b);
+                                e.take_responses();
+                            }
+                            FramePayload::Resize(s) => e.resize(*s)?,
+                            FramePayload::Exit(c) => self.exit = Some(*c),
+                            _ => {}
+                        }
+                    }
+                    Verdict::Check => {
+                        if let (FramePayload::Checkpoint { grid_hash }, Some(e)) =
+                            (&f.payload, self.engine.as_mut())
+                            && e.grid_hash()? != *grid_hash
+                        {
+                            resync = true;
+                        }
+                    }
+                    Verdict::Resync => resync = true,
+                    Verdict::Stale | Verdict::Waiting => {}
+                }
+            }
+            Ok(resync)
+        }
+
+        fn screen(&mut self) -> String {
+            self.engine
+                .as_mut()
+                .and_then(|e| e.plain_text().ok())
+                .unwrap_or_default()
+        }
+    }
+
+    /// 去掉結尾的空行。
+    fn trim_end_lines(s: &str) -> String {
+        s.trim_end_matches(['\n', ' ']).to_string()
+    }
+
+    fn capture(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--all", "--json"])?;
+        let id = p.session()?;
+        let mut c = connect()?;
+        let info = find(&mut c, id)?;
+        c.call(Request::Attach { session: id })?;
+        c.set_read_timeout(Some(Duration::from_millis(100)))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut m = Mirror::new();
+        while m.engine.is_none() {
+            if Instant::now() >= deadline {
+                return Err(Failure(code::TIMEOUT, anyhow!("5 秒內沒有收到畫面")));
+            }
+            if let Ok(Envelope::Frames { bytes, .. }) = c.recv() {
+                m.apply(&bytes)?;
+            }
+        }
+        let e = m.engine.as_mut().unwrap();
+        let text = if p.has("--all") {
+            e.select_all()?;
+            let t = e.selection_text()?.unwrap_or_default();
+            let _ = e.clear_selection();
+            t
+        } else {
+            e.plain_text()?
+        };
+        let text = trim_end_lines(&text);
+        if p.has("--json") {
+            let size = e.size();
+            println!(
+                "{}",
+                json!({
+                    "session": id,
+                    "cols": size.cols,
+                    "rows": size.rows,
+                    "title": info.title,
+                    "exit_code": info.exit_code,
+                    "lines": text.lines().collect::<Vec<_>>(),
+                })
+            );
+        } else {
+            println!("{text}");
+        }
+        Ok(code::OK)
+    }
+
+    fn wait(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &["--text", "--timeout"], &["--json"])?;
+        let id = p.session()?;
+        let timeout = match p.value("--timeout") {
+            Some(v) => Some(Duration::from_secs_f64(
+                v.parse::<f64>()
+                    .ok()
+                    .filter(|s| *s >= 0.0)
+                    .ok_or_else(|| usage(format!("--timeout 要是秒數：{v}")))?,
+            )),
+            None => None,
+        };
+        let json = p.has("--json");
+        // wait 自己的錯誤用 125，不和程式的結束碼混在一起。
+        let fail = |f: Failure| {
+            if f.0 == code::ERROR {
+                Failure(code::WAIT_FAILED, f.1)
+            } else {
+                f
+            }
+        };
+        let mut c = connect().map_err(fail)?;
+        let info = find(&mut c, id).map_err(fail)?;
+        let deadline = timeout.map(|t| Instant::now() + t);
+        c.set_read_timeout(Some(Duration::from_millis(100)))
+            .map_err(|e| fail(e.into()))?;
+
+        if let Some(text) = p.value("--text") {
+            c.call(Request::Attach { session: id })
+                .map_err(|e| fail(e.into()))?;
+            let mut m = Mirror::new();
+            loop {
+                if m.engine.is_some() && m.screen().contains(text) {
+                    if json {
+                        println!("{}", json!({ "session": id, "matched": true }));
+                    }
+                    return Ok(code::OK);
+                }
+                if let Some(code) = m.exit {
+                    return Err(fail(
+                        anyhow!("程式結束了（{code}），畫面上沒有出現「{text}」").into(),
+                    ));
+                }
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return Err(Failure(
+                        code::TIMEOUT,
+                        anyhow!("逾時，畫面上沒有出現「{text}」"),
+                    ));
+                }
+                match c.recv() {
+                    Ok(Envelope::Frames { bytes, .. }) => {
+                        if m.apply(&bytes).map_err(|e| fail(e.into()))? {
+                            c.call(Request::Resync { session: id })
+                                .map_err(|e| fail(e.into()))?;
+                        }
+                    }
+                    Ok(Envelope::Control(b)) => {
+                        if let Ok(ServerMessage::Event {
+                            event: Event::SessionClosed { session },
+                        }) = serde_json::from_slice(&b)
+                            && session == id
+                        {
+                            return Err(fail(anyhow!("會話被關閉了").into()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // 等程式結束，傳回它的結束碼。
+        let report = |code: i32| {
+            if json {
+                println!("{}", json!({ "session": id, "exit_code": code }));
+            }
+            Ok(code)
+        };
+        if let Some(code) = info.exit_code {
+            return report(code);
+        }
+        loop {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(Failure(code::TIMEOUT, anyhow!("逾時，程式還在跑")));
+            }
+            match c.recv() {
+                Ok(Envelope::Control(b)) => match serde_json::from_slice(&b) {
+                    Ok(ServerMessage::Event {
+                        event: Event::SessionExited { session, code },
+                    }) if session == id => return report(code),
+                    Ok(ServerMessage::Event {
+                        event: Event::SessionClosed { session },
+                    }) if session == id => {
+                        return Err(fail(anyhow!("會話被關閉了").into()));
+                    }
+                    _ => {}
+                },
+                Ok(_) => {}
+                // 讀取逾時：回頭檢查期限；連線斷了：wait 失敗。
+                Err(e) => {
+                    let timed_out = e
+                        .downcast_ref::<std::io::Error>()
+                        .or_else(|| e.root_cause().downcast_ref::<std::io::Error>())
+                        .is_some_and(|io| {
+                            matches!(
+                                io.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            )
+                        });
+                    if !timed_out {
+                        return Err(fail(e.into()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_flags_and_positionals() {
+        let p = Parsed::new(
+            &s(&["--size", "80x24", "--json", "--", "ls", "-la"]),
+            &["--size"],
+            &["--json"],
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(p.value("--size"), Some("80x24"));
+        assert!(p.has("--json"));
+        assert_eq!(p.positional, ["ls", "-la"]);
+
+        // spawn：程式之後的參數不當成 plume 的選項。
+        let p = Parsed::command(
+            &s(&["--json", "vim", "--clean", "--json"]),
+            &["--size"],
+            &["--json"],
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(p.positional, ["vim", "--clean", "--json"]);
+        // 其他命令：選項放在 ID 後面也認得。
+        let p = Parsed::new(&s(&["3", "--enter", "hi"]), &[], &["--enter"])
+            .ok()
+            .unwrap();
+        assert!(p.has("--enter"));
+        assert_eq!(p.positional, ["3", "hi"]);
+
+        assert!(Parsed::new(&s(&["--nope"]), &[], &[]).is_err());
+        assert!(Parsed::new(&s(&["--size"]), &["--size"], &[]).is_err());
+        let p = Parsed::new(&s(&["12"]), &[], &[]).ok().unwrap();
+        assert_eq!(p.session().ok(), Some(12));
+        assert!(
+            Parsed::new(&s(&["x"]), &[], &[])
+                .ok()
+                .unwrap()
+                .session()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_subcommands_are_cli() {
+        assert_eq!(run(&s(&["--panes", "2"])), None);
+        assert_eq!(run(&[]), None);
+        assert_eq!(run(&s(&["help"])), Some(code::OK));
+    }
+}

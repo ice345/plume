@@ -124,7 +124,7 @@ M1-08：非焦點面板的輸出照樣立刻解析，畫面合併成最多每 50
 | M2-02 | session manager 搬進 daemon；GUI 經 `TerminalFrame` 接收；多客戶端、PTY 尺寸由最近輸入的客戶端決定 | [x] |
 | M2-03 | 重連：快照 + 增量；落後的客戶端改發快照；客戶端定期上報網格雜湊 | [x] |
 | M2-04 | `plume-store`：SQLite（工作區、終端、會話 ID、筆記）+ 回滾快照（zstd） | [ ] |
-| M2-05 | `plume` CLI：`ls` / `spawn` / `send` / `capture` / `wait`，`--json`，退出碼規範 | [ ] |
+| M2-05 | `plume` CLI：`ls` / `spawn` / `send` / `capture` / `wait`，`--json`，退出碼規範 | [x] |
 | M2-06 | daemon 重啟後恢復佈局與回滾；終端標為「待續」 | [ ] |
 | M2-07 | Windows：named pipe ACL、ConPTY 路徑進 CI | [ ] |
 
@@ -134,6 +134,8 @@ M1-08：非焦點面板的輸出照樣立刻解析，畫面合併成最多每 50
 M2-01 進度：`plume-ipc`（信封：控制 JSON、終端幀、輸入；socket 路徑；阻塞式客戶端）與 `plume-daemon`（`plumed`）。單實例鎖（`<socket>.lock`，程序結束自動釋放）、目錄 0700 與 socket 0600、再比對連線者的 uid；第一個呼叫必須是 hello，協議版本不同就拒絕；過期的 socket 會被取代；SIGTERM、SIGINT、`shutdown` 都會刪掉 socket 再結束。客戶端找不到 daemon 時自動啟動它（獨立程序群組、log 寫到 `plumed.log`），GUI 關掉也不會跟著結束。待做：LaunchAgent（登入時啟動、當掉自動重啟）。
 
 M2-02、M2-03：會話搬進 `plumed`。一個會話可以有多個客戶端：序號共用、佇列各自（慢的客戶端只會讓自己改收快照），PTY 尺寸跟著最近有輸入的客戶端。GUI 一條控制連線（開、列、關、事件），每個面板一條連線（幀、輸入、尺寸）：面板跟不上時 socket 塞住，壓力傳回 daemon 改送快照，GUI 不會被積壓塞滿。關掉 Plume 會話繼續跑，重開時自動接回（快照 + 增量；已結束的會話保留最後畫面）；⌘W 才會結束程式。一致性沿用 M0 的做法：daemon 送檢查點雜湊、客戶端比對，對不上就要快照（等同「客戶端上報雜湊」，方向相反、少一趟來回）。8 面板滿載經 daemon：60fps、主執行緒 58–61%、打字 p99 16.8 ms（和進程內相同，受 vsync 限制）、檢查點 0 不符；plumed 常駐 54 MB（8 面板、回滾滿載）。daemon 重啟後 GUI 自動重連屬於 M2-06。
+
+M2-05：`plume ls / spawn / send / capture / wait / kill`（`plume help`），給代理與腳本用，不開視窗。`capture` 照 GUI 的方式接上會話、還原畫面後印出文字（`--all` 含 scrollback），`wait` 等程式結束並傳回它的結束碼，或用 `--text` 等畫面出現某段字。結束碼：0 成功、1 錯誤、2 用法錯誤、3 plumed 沒有在跑、4 沒有這個會話、124 逾時、125 wait 自己出錯；被訊號結束的程式照 shell 慣例回報 128 + 訊號編號。`--json` 的欄位固定（還在跑的 `exit_code` 是 null）。`plume spawn` 開的會話會自動出現在開著的 Plume 裡（新面板，不搶焦點）。`kill` 結束程式並關閉會話。
 ---
 
 ## M3 代理狀態（第 11–13 週）
@@ -213,3 +215,5 @@ M2-02、M2-03：會話搬進 `plumed`。一個會話可以有多個客戶端：�
 - rustc 會把靜態庫打包進 sys crate 的 rlib：`bootstrap.sh` 換庫後會清掉 `libghostty-vt-sys`，CI 的 target 快取鍵也帶補丁雜湊。
 - Windows CI 第一輪卡在 ConPTY（啟動時送 `ESC[6n` 等回覆；子進程結束後讀端不會 EOF）→ 測試回覆 DSR、會話在 Windows 上輪詢子進程並關閉 pseudoconsole。第二輪 fmt、clippy、全部測試綠燈（M0-12 完成）。
 - M1 全部完成：窗口殼與佈局（可拖分割）、選取複製貼上、連結、⌘F 搜尋、字體與連字、Plume Light / Dark 與晨 / 午後 / 夜、plume-kit 組件與命令面板、設定檔熱重新載入、非焦點面板降頻、CI 性能基準。
+- M2-01、M2-02、M2-03、M2-05 完成：`plumed` 持有會話，GUI 與 CLI 都是客戶端；關掉 Plume 會話繼續跑，重開自動接回。8 面板滿載經 daemon 與進程內一樣 60fps。
+- CI 基準的整條管線偶爾掉到門檻下（57.8、35.6 MB/s，本機 180）：CI 的 2 核機器上客戶端跟不上、佇列溢位，wire 滿了以後會話執行緒要等下一個訊息或檢查點（最多 250 ms）才補送，一陣輸出的尾巴因此卡住。改為佇列有積壓時每 1 ms 回來看（送不出去就逐步放慢到 50 ms），加上慢讀者的測試（修正前 10 秒都追不上，修正後 1.5 秒內）。GUI 的一陣輸出尾巴也不再晚到。

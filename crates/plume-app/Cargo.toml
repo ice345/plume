@@ -14,9 +14,7 @@ path = "src/main.rs"
 [dependencies]
 plume-proto.workspace = true
 plume-pty.workspace = true
-plume-ipc.workspace = true
 async-channel.workspace = true
-serde_json.workspace = true
 plume-session.workspace = true
 plume-term-view.workspace = true
 plume-config.workspace = true
@@ -26,11 +24,21 @@ gpui_platform.workspace = true
 anyhow.workspace = true
 log.workspace = true
 
+# 和 plumed 說話（remote.rs、cli.rs）；Windows 版的 daemon 在 M2-07。
+[target.'cfg(unix)'.dependencies]
+plume-ipc.workspace = true
+plume-vt.workspace = true
+serde_json.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform_apple.workspace = true
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false }
+
+[target.'cfg(unix)'.dev-dependencies]
+plume-daemon.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

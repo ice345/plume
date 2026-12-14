@@ -12,5 +12,8 @@ plume-proto.workspace = true
 portable-pty.workspace = true
 anyhow.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true
