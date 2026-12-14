@@ -1,4 +1,4 @@
-//! Plume M0 探針：多面板終端，加上量測模式。
+//! Plume：多面板終端。
 //!
 //! ```text
 //! plume                          # 一個面板，登入 shell
@@ -8,19 +8,18 @@
 //! plume --bench 10               # 跑 10 秒，每秒印出聚焦面板的幀數與繪製時間，結束時印摘要後退出
 //! ```
 
-use std::time::{Duration, Instant};
+mod workbench;
+
+use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton,
-    Render, SharedString, StyleRefinement, Window, WindowBounds, WindowOptions, actions, div,
-    prelude::*, px, rgb, size,
+    App, AppContext, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
+    point, px, size,
 };
 use gpui_platform::application;
-use plume_proto::{GridSize, SessionId};
 use plume_pty::Spawn;
-use plume_term_view::{TerminalStyle, TerminalTheme, TerminalView, ViewStats};
-
-actions!(plume, [Quit, NextPane, PrevPane]);
+use plume_term_view::{TerminalStyle, TerminalTheme};
+use workbench::{Quit, Spawner, Workbench};
 
 #[derive(Debug, Clone)]
 struct Args {
@@ -85,217 +84,6 @@ fn spawn_spec(cmd: &Option<String>) -> Spawn {
     }
 }
 
-struct Workbench {
-    panes: Vec<Entity<TerminalView>>,
-    focused: usize,
-    focus: FocusHandle,
-    started: Instant,
-    last_tick: Instant,
-    last: ViewStats,
-    bench: Option<Duration>,
-    samples: Vec<(f64, f64)>,
-    /// 視窗畫了幾幀（Workbench 每幀都會 render；面板是快取的，沒變就不重畫）。
-    frames: u64,
-    last_frames: u64,
-}
-
-impl Workbench {
-    fn focus_pane(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.focused;
-        self.focused = i % self.panes.len();
-        let h = self.panes[self.focused].read(cx).focus_handle(cx);
-        window.focus(&h, cx);
-        // 面板是快取的：游標要在實心與空心之間切換，得通知兩邊重畫。
-        for j in [before, self.focused] {
-            self.panes[j].update(cx, |_, cx| cx.notify());
-        }
-        cx.notify();
-    }
-
-    fn next_pane(&mut self, _: &NextPane, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_pane(self.focused + 1, window, cx);
-    }
-
-    fn prev_pane(&mut self, _: &PrevPane, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.panes.len();
-        self.focus_pane(self.focused + n - 1, window, cx);
-    }
-
-    /// 每秒一次：印出聚焦面板的幀數與繪製時間；量測模式到時結束。
-    fn tick(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_tick).as_secs_f64();
-        if dt < 1.0 {
-            return;
-        }
-        self.last_tick = now;
-        let s = self.panes[self.focused].read(cx).stats.clone();
-        let painted = s.frames_painted - self.last.frames_painted;
-        let paint = (s.paint_time - self.last.paint_time).as_secs_f64() * 1000.0;
-        let fps = (self.frames - self.last_frames) as f64 / dt;
-        self.last_frames = self.frames;
-        let avg = if painted > 0 {
-            paint / painted as f64
-        } else {
-            0.0
-        };
-        let mb = (s.bytes - self.last.bytes) as f64 / dt / 1e6;
-        if self.bench.is_some() {
-            eprintln!(
-                "t={:>4.1}s  window fps {:>6.1}  focused pane paint avg {:>5.2}ms max {:>5.2}ms  in {:>6.2} MB/s  checks ok {} failed {}  resets {}",
-                self.started.elapsed().as_secs_f64(),
-                fps,
-                avg,
-                s.max_paint.as_secs_f64() * 1000.0,
-                mb,
-                s.checks_ok,
-                s.checks_failed,
-                s.resets
-            );
-            self.samples.push((fps, avg));
-        }
-        self.last = s;
-        if let Some(limit) = self.bench
-            && self.started.elapsed() >= limit
-        {
-            let (mut failed, mut ok, mut resets, mut healed) = (0, 0, 0, 0);
-            let (mut busy_time, mut bytes) = (Duration::ZERO, 0u64);
-            for p in &self.panes {
-                let s = &p.read(cx).stats;
-                busy_time += s.parse_time + s.paint_time;
-                bytes += s.bytes;
-                failed += s.checks_failed;
-                healed += s.healed_after_resize;
-                ok += s.checks_ok;
-                resets += s.resets;
-            }
-            let busy: Vec<&(f64, f64)> = self.samples.iter().skip(1).collect();
-            let mean_fps = busy.iter().map(|s| s.0).sum::<f64>() / busy.len().max(1) as f64;
-            let min_fps = busy.iter().map(|s| s.0).fold(f64::INFINITY, f64::min);
-            let focused = &self.panes[self.focused].read(cx).stats;
-            let echo = |p| {
-                focused
-                    .echo_percentile(p)
-                    .map(|v| format!("{v:.2}"))
-                    .unwrap_or_else(|| "-".into())
-            };
-            let elapsed = self.started.elapsed().as_secs_f64();
-            let apply = |p| {
-                plume_term_view::percentile_ms(&focused.echo_apply_latency, p)
-                    .map(|v| format!("{v:.2}"))
-                    .unwrap_or_else(|| "-".into())
-            };
-            eprintln!(
-                "BENCH main_thread_busy={:.1}% wire_in={:.1}MB/s echo_apply_p50_ms={} echo_apply_p99_ms={}",
-                busy_time.as_secs_f64() / elapsed * 100.0,
-                bytes as f64 / elapsed / 1e6,
-                apply(0.5),
-                apply(0.99)
-            );
-            eprintln!(
-                "BENCH panes={} mean_fps={:.1} min_fps={:.1} echo_n={} echo_p50_ms={} echo_p99_ms={} checks_ok={} healed_after_resize={} checks_failed={} resets={}",
-                self.panes.len(),
-                mean_fps,
-                if min_fps.is_finite() { min_fps } else { 0.0 },
-                focused.echo_latency.len(),
-                echo(0.5),
-                echo(0.99),
-                ok,
-                healed,
-                failed,
-                resets
-            );
-            cx.quit();
-        }
-    }
-}
-
-impl Render for Workbench {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.frames += 1;
-        self.tick(cx);
-        if self.bench.is_some() {
-            window.request_animation_frame();
-        }
-        let n = self.panes.len();
-        let cols = (n as f64).sqrt().ceil() as usize;
-        let rows = n.div_ceil(cols);
-        let hair = rgb(0xd5dde8);
-        let ink2 = rgb(0x536378);
-        let blue = rgb(0x165dad);
-
-        let mut grid = div().flex().flex_col().size_full().gap(px(1.0)).bg(hair);
-        for r in 0..rows {
-            let mut row = div().flex().flex_row().flex_1().gap(px(1.0));
-            for c in 0..cols {
-                let i = r * cols + c;
-                if i >= n {
-                    row = row.child(div().flex_1());
-                    continue;
-                }
-                let pane = self.panes[i].clone();
-                let (title, exit) = {
-                    let v = pane.read(cx);
-                    (v.title.clone(), v.exit_code)
-                };
-                let label: SharedString = match exit {
-                    Some(code) => format!("{} · 已結束 {code}", roman(i + 1)).into(),
-                    None if title.is_empty() => roman(i + 1).into(),
-                    None => format!("{} · {title}", roman(i + 1)).into(),
-                };
-                let focused = i == self.focused;
-                row = row.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .bg(rgb(0xfafcff))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
-                        )
-                        .child(
-                            div()
-                                .h(px(24.0))
-                                .px(px(10.0))
-                                .flex()
-                                .items_center()
-                                .text_size(px(12.0))
-                                .text_color(if focused { blue } else { ink2 })
-                                .border_b_1()
-                                .border_color(hair)
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .child(pane.cached(StyleRefinement::default().size_full())),
-                        ),
-                );
-            }
-            grid = grid.child(row);
-        }
-        div()
-            .size_full()
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::next_pane))
-            .on_action(cx.listener(Self::prev_pane))
-            .child(grid)
-    }
-}
-
-fn roman(n: usize) -> String {
-    const R: [&str; 16] = [
-        "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV",
-        "XV", "XVI",
-    ];
-    R.get(n - 1)
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| n.to_string())
-}
-
 /// 把 GPUI 的警告與錯誤印到 stderr（`PLUME_LOG=debug` 看更多）。
 struct StderrLog(log::LevelFilter);
 
@@ -327,6 +115,12 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-q", "plume::Quit"),
     ("cmd-]", "plume::NextPane"),
     ("cmd-[", "plume::PrevPane"),
+    ("cmd-alt-left", "plume::FocusLeft"),
+    ("cmd-alt-right", "plume::FocusRight"),
+    ("cmd-alt-up", "plume::FocusUp"),
+    ("cmd-alt-down", "plume::FocusDown"),
+    ("cmd-t", "plume::NewPane"),
+    ("cmd-w", "plume::ClosePane"),
     ("cmd-c", "terminal::Copy"),
     ("cmd-v", "terminal::Paste"),
     ("cmd-a", "terminal::SelectAll"),
@@ -374,11 +168,20 @@ fn main() {
         }
         cx.on_action(|_: &Quit, cx| cx.quit());
 
+        let light = config.ui.light;
+        plume_kit::init(cx, light);
+        let follows_light = config.terminal.theme.is_none() && !args.dark;
+
         let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
         let args2 = args.clone();
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Plume".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.0), px(14.0))),
+                }),
                 ..Default::default()
             },
             move |window, cx| {
@@ -396,31 +199,30 @@ fn main() {
                     fallback: config.font.fallback.clone(),
                     scrollback: config.terminal.scrollback,
                 };
-                let session_options = plume_session::Options {
-                    scrollback_lines: config.terminal.scrollback,
-                    ..Default::default()
+                let mut spawner = Spawner {
+                    style,
+                    options: plume_session::Options {
+                        scrollback_lines: config.terminal.scrollback,
+                        ..Default::default()
+                    },
+                    theme_follows_light: follows_light,
+                    theme,
+                    next_id: 1,
                 };
-                let mut panes = Vec::new();
-                for i in 0..args2.panes {
-                    let (handle, _join) = plume_session::spawn(
-                        SessionId(i as u64 + 1),
-                        spawn_spec(if args2.typing && i == 0 {
-                            &None
-                        } else {
-                            &args2.cmd
-                        }),
-                        GridSize::new(80, 24),
-                        session_options.clone(),
-                    )
-                    .expect("spawn session");
-                    let theme = theme.clone();
-                    panes.push(cx.new(|cx| TerminalView::new(handle, theme, &style, cx)));
-                }
-                let first = panes[0].read(cx).focus_handle(cx);
-                window.focus(&first, cx);
                 let typing = args2.typing && args2.bench.is_some();
                 let bench = args2.bench;
                 cx.new(|cx| {
+                    let mut panes = Vec::new();
+                    for i in 0..args2.panes {
+                        let spec = spawn_spec(if args2.typing && i == 0 {
+                            &None
+                        } else {
+                            &args2.cmd
+                        });
+                        panes.push(spawner.spawn(spec, cx).expect("spawn session"));
+                    }
+                    let first = panes[0].read(cx).focus_handle(cx);
+                    window.focus(&first, cx);
                     if let Some(secs) = bench {
                         // 保險：螢幕鎖定時視窗不重繪、量測不會前進；到時一定結束。
                         cx.spawn(async move |_, cx| {
@@ -456,18 +258,7 @@ fn main() {
                         })
                         .detach();
                     }
-                    Workbench {
-                        panes,
-                        focused: 0,
-                        focus: cx.focus_handle(),
-                        started: Instant::now(),
-                        last_tick: Instant::now(),
-                        last: ViewStats::default(),
-                        bench: args2.bench.map(Duration::from_secs),
-                        samples: Vec::new(),
-                        frames: 0,
-                        last_frames: 0,
-                    }
+                    Workbench::new(panes, spawner, bench.map(Duration::from_secs), cx)
                 })
             },
         );

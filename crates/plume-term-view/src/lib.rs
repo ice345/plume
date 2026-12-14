@@ -49,6 +49,13 @@ pub const KEY_CONTEXT: &str = "Terminal";
 /// 可能直接執行命令的貼上，要在這段時間內再按一次 ⌘V 才送出。
 const PASTE_CONFIRM_WINDOW: Duration = Duration::from_secs(4);
 
+impl Drop for TerminalView {
+    /// 關掉 wire：接收工作手上也有一份，單純丟掉不會讓通道關閉。會話看到通道關了就結束子進程。
+    fn drop(&mut self) {
+        self.session.wire.close();
+    }
+}
+
 /// 字體、行高與 scrollback：來自設定檔。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TerminalStyle {
@@ -227,6 +234,10 @@ impl TerminalView {
             pending_paste: None,
             notice: None,
         }
+    }
+
+    pub fn session_id(&self) -> plume_proto::SessionId {
+        self.session.id
     }
 
     pub fn theme(&self) -> &TerminalTheme {

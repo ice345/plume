@@ -206,6 +206,8 @@ pub mod fonts {
     /// 標題與少量裝飾文字：明朝體。
     pub const DISPLAY: &str = "Hiragino Mincho ProN";
     pub const DISPLAY_FALLBACK: &[&str] = &["Songti TC", "Yu Mincho", "Georgia"];
+    /// 序號（I、II、III）與計數：襯線斜體。
+    pub const NUMERAL: &str = "Georgia";
     /// 數字、路徑、代碼。
     pub const MONO: &str = "Menlo";
     pub const MONO_FALLBACK: &[&str] = &["SF Mono", "Consolas", "PingFang TC"];

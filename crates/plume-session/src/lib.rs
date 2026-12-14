@@ -63,6 +63,9 @@ pub struct SessionReport {
     pub bytes_in: u64,
     pub outbox: OutboxStats,
     pub exit_code: Option<i32>,
+    /// 客戶端先離開（wire 關閉），會話結束了子進程。
+    pub killed: bool,
+    pub pid: Option<u32>,
 }
 
 enum Msg {
@@ -136,7 +139,10 @@ fn run(
     rx: mpsc::Receiver<Msg>,
     wire: async_channel::Sender<Vec<u8>>,
 ) -> SessionReport {
-    let mut report = SessionReport::default();
+    let mut report = SessionReport {
+        pid: pty.pid(),
+        ..Default::default()
+    };
     let mut engine = match GhosttyEngine::new(size, opts.scrollback_lines) {
         Ok(e) => e,
         Err(_) => return report,
@@ -245,13 +251,19 @@ fn run(
                 codec::encode(&f, &mut batch);
             }
             if wire.try_send(batch).is_err() {
-                report.outbox = outbox.stats();
-                return report;
+                break;
             }
         }
         if wire.is_closed() || (closed && outbox.is_empty()) {
             break;
         }
+    }
+    // M1 的會話跑在 GUI 程序裡：客戶端離開（關掉面板）就結束子進程，不留在背景。
+    // M2 改由 daemon 持有會話後，客戶端離開不再代表結束。
+    if !closed {
+        let _ = pty.kill();
+        let _ = pty.wait();
+        report.killed = true;
     }
     report.outbox = outbox.stats();
     report
@@ -361,5 +373,40 @@ mod tests {
         assert!(text.contains("72"), "tput cols after resize: {text}");
         assert!(checks >= 1, "expected at least one checkpoint");
         assert_eq!(report.outbox.overflows, 0);
+    }
+
+    /// 客戶端離開（關掉面板）時，子進程要跟著結束，不留在背景。
+    #[test]
+    fn closing_the_client_ends_the_program() {
+        #[cfg(unix)]
+        let spec = Spawn::new("/bin/sh").arg("-c").arg("sleep 30");
+        #[cfg(windows)]
+        let spec = Spawn::new("cmd.exe")
+            .arg("/c")
+            .arg("ping -n 30 127.0.0.1 >nul");
+        let (h, join) =
+            spawn(SessionId(9), spec, GridSize::new(40, 5), Options::default()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        h.wire.close();
+        drop(h);
+        let report = join.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "session took {:?}",
+            started.elapsed()
+        );
+        assert!(report.killed);
+        assert_eq!(report.exit_code, None);
+        #[cfg(unix)]
+        {
+            let pid = report.pid.expect("pid").to_string();
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .status()
+                .unwrap()
+                .success();
+            assert!(!alive, "child {pid} is still running");
+        }
     }
 }

@@ -17,6 +17,7 @@ plume-session = { path = "crates/plume-session" }
 plume-term-view = { path = "crates/plume-term-view" }
 plume-config = { path = "crates/plume-config" }
 plume-theme = { path = "crates/plume-theme" }
+plume-kit = { path = "crates/plume-kit" }
 # 上游 master（尚未發佈到 crates.io）：對準官方 libghostty-vt 1.0.2 穩定 ABI，連結 GHOSTTY_DIR 的靜態庫。
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "0d92d01ea5da465961d82f33a3eacbdb40b38a56", default-features = false }
 portable-pty = "0.9"

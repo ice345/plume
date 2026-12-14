@@ -1,0 +1,835 @@
+//! 窗口殼（M1-01）與佈局（M1-02）。
+//!
+//! ```text
+//! ┌ app bar：紅綠燈 · Plume · 工作區路徑 ───────────────────────────────┐
+//! │ 側欄 252px   │ 終端區                               │ 詳情 300px    │
+//! │ 工作區        │ 工作區 / 並排        [單欄|並排|網格] │ 變更 交接 筆記 │
+//! │ I  終端 …    │ ┌ I 終端 ──────┐ ┌ II 終端 ─────┐    │               │
+//! │ II 終端 …    │ │              │ │              │    │               │
+//! │ + 新增終端    │ └──────────────┘ └──────────────┘    │               │
+//! └ 狀態列：終端數 · 介面光線 · 終端主題 ─────────────────── 快捷鍵 ─────┘
+//! ```
+//!
+//! 佈局：單欄只顯示焦點面板；並排顯示焦點與上一個焦點；網格顯示全部。
+//! 看不見的面板照常解析輸出，只是不繪製。
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton, SharedString,
+    StyleRefinement, Window, actions, div, prelude::*, px,
+};
+use plume_kit::plume_theme::{Light, fonts};
+use plume_kit::{QuietButton, Row, Segmented, Tabs, Tone, color, hair, numeral, roman};
+use plume_proto::{GridSize, SessionId};
+use plume_pty::Spawn;
+use plume_term_view::{TerminalStyle, TerminalTheme, TerminalView, ViewStats};
+
+actions!(
+    plume,
+    [
+        Quit, NextPane, PrevPane, FocusLeft, FocusRight, FocusUp, FocusDown, NewPane, ClosePane,
+        LayoutSolo, LayoutDuet, LayoutGrid, CycleLight
+    ]
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Solo,
+    Duet,
+    Grid,
+}
+
+impl Layout {
+    const ALL: [Layout; 3] = [Layout::Solo, Layout::Duet, Layout::Grid];
+
+    fn label(self) -> &'static str {
+        match self {
+            Layout::Solo => "單欄",
+            Layout::Duet => "並排",
+            Layout::Grid => "網格",
+        }
+    }
+
+    /// 使用者沒選過時，依面板數決定。
+    fn auto(n: usize) -> Layout {
+        match n {
+            0 | 1 => Layout::Solo,
+            2 => Layout::Duet,
+            _ => Layout::Grid,
+        }
+    }
+}
+
+/// 開新終端需要的東西。
+pub struct Spawner {
+    pub style: TerminalStyle,
+    pub options: plume_session::Options,
+    /// 終端主題跟著介面光線（設定檔的 `terminal.theme = "auto"`）。
+    pub theme_follows_light: bool,
+    pub theme: TerminalTheme,
+    pub next_id: u64,
+}
+
+impl Spawner {
+    pub fn spawn(
+        &mut self,
+        spec: Spawn,
+        cx: &mut Context<Workbench>,
+    ) -> anyhow::Result<Entity<TerminalView>> {
+        let id = SessionId(self.next_id);
+        self.next_id += 1;
+        let (handle, _join) =
+            plume_session::spawn(id, spec, GridSize::new(80, 24), self.options.clone())?;
+        let theme = self.theme.clone();
+        let style = self.style.clone();
+        Ok(cx.new(|cx| TerminalView::new(handle, theme, &style, cx)))
+    }
+}
+
+pub struct Workbench {
+    pub panes: Vec<Entity<TerminalView>>,
+    pub focused: usize,
+    /// 並排時的另一個面板：上一個焦點。
+    partner: usize,
+    layout: Layout,
+    /// 使用者選過佈局就不再自動切換。
+    layout_chosen: bool,
+    inspector_tab: usize,
+    focus: FocusHandle,
+    spawner: Spawner,
+    /// 工作區：目前就是啟動時的目錄。M2 起由 daemon 管理多個工作區。
+    workspace: SharedString,
+    workspace_path: SharedString,
+    // 量測
+    pub started: Instant,
+    pub last_tick: Instant,
+    pub last: ViewStats,
+    pub bench: Option<Duration>,
+    pub samples: Vec<(f64, f64)>,
+    /// 視窗畫了幾幀（Workbench 每幀都會 render；面板是快取的，沒變就不重畫）。
+    pub frames: u64,
+    pub last_frames: u64,
+}
+
+impl Workbench {
+    pub fn new(
+        panes: Vec<Entity<TerminalView>>,
+        spawner: Spawner,
+        bench: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let workspace = cwd
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "工作區".into());
+        let layout = Layout::auto(panes.len());
+        Self {
+            partner: if panes.len() > 1 { 1 } else { 0 },
+            panes,
+            focused: 0,
+            layout,
+            layout_chosen: false,
+            inspector_tab: 0,
+            focus: cx.focus_handle(),
+            spawner,
+            workspace: workspace.into(),
+            workspace_path: tilde(&cwd).into(),
+            started: Instant::now(),
+            last_tick: Instant::now(),
+            last: ViewStats::default(),
+            bench,
+            samples: Vec::new(),
+            frames: 0,
+            last_frames: 0,
+        }
+    }
+
+    // ---------- 焦點 ----------
+
+    pub fn focus_pane(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.focused;
+        let i = i % self.panes.len();
+        if i != before {
+            self.partner = before;
+        }
+        self.focused = i;
+        let h = self.panes[i].read(cx).focus_handle(cx);
+        window.focus(&h, cx);
+        // 面板是快取的：游標要在實心與空心之間切換，得通知兩邊重畫。
+        for j in [before, i] {
+            if let Some(p) = self.panes.get(j) {
+                p.update(cx, |_, cx| cx.notify());
+            }
+        }
+        cx.notify();
+    }
+
+    fn next_pane(&mut self, _: &NextPane, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_pane(self.focused + 1, window, cx);
+    }
+
+    fn prev_pane(&mut self, _: &PrevPane, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.panes.len();
+        self.focus_pane(self.focused + n - 1, window, cx);
+    }
+
+    /// 目前畫出來的面板（索引由小到大）。
+    fn visible(&self) -> Vec<usize> {
+        let n = self.panes.len();
+        match self.layout {
+            Layout::Solo => vec![self.focused],
+            Layout::Duet if n > 1 => {
+                let other = if self.partner != self.focused && self.partner < n {
+                    self.partner
+                } else {
+                    (self.focused + 1) % n
+                };
+                let mut v = vec![self.focused, other];
+                v.sort_unstable();
+                v
+            }
+            Layout::Duet => vec![self.focused],
+            Layout::Grid => (0..n).collect(),
+        }
+    }
+
+    fn grid_cols(visible: usize) -> usize {
+        (visible as f64).sqrt().ceil().max(1.0) as usize
+    }
+
+    /// 方向鍵移動焦點：在畫出來的面板之間按位置移動；單欄時等同上一個、下一個。
+    fn move_focus(&mut self, dx: isize, dy: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout == Layout::Solo {
+            let n = self.panes.len() as isize;
+            let step = if dx + dy > 0 { 1 } else { n - 1 };
+            self.focus_pane((self.focused as isize + step) as usize, window, cx);
+            return;
+        }
+        let vis = self.visible();
+        let cols = if self.layout == Layout::Duet {
+            vis.len()
+        } else {
+            Self::grid_cols(vis.len())
+        } as isize;
+        let Some(at) = vis.iter().position(|&i| i == self.focused) else {
+            return;
+        };
+        let (r, c) = (at as isize / cols, at as isize % cols);
+        let (r, c) = (r + dy, c + dx);
+        if c < 0 || c >= cols || r < 0 {
+            return;
+        }
+        if let Some(&target) = vis.get((r * cols + c) as usize) {
+            self.focus_pane(target, window, cx);
+        }
+    }
+
+    // ---------- 面板 ----------
+
+    fn new_pane(&mut self, _: &NewPane, window: &mut Window, cx: &mut Context<Self>) {
+        let spec = Spawn::login_shell();
+        let spec = match std::env::current_dir() {
+            Ok(d) => spec.cwd(d),
+            Err(_) => spec,
+        };
+        match self.spawner.spawn(spec, cx) {
+            Ok(pane) => {
+                self.panes.push(pane);
+                if !self.layout_chosen {
+                    self.layout = Layout::auto(self.panes.len());
+                }
+                self.focus_pane(self.panes.len() - 1, window, cx);
+            }
+            Err(e) => log::error!("無法開新終端：{e:#}"),
+        }
+    }
+
+    /// 關掉焦點面板（結束裡面的程式）。最後一個面板關掉就結束 Plume。
+    fn close_pane(&mut self, _: &ClosePane, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panes.len() <= 1 {
+            cx.quit();
+            return;
+        }
+        let i = self.focused;
+        self.panes.remove(i);
+        let n = self.panes.len();
+        let fix = |j: usize| if j > i { j - 1 } else { j.min(n - 1) };
+        let next = if self.partner != i {
+            fix(self.partner)
+        } else {
+            i.min(n - 1)
+        };
+        self.partner = fix(self.partner);
+        self.focused = next;
+        if !self.layout_chosen {
+            self.layout = Layout::auto(n);
+        }
+        self.focus_pane(next, window, cx);
+    }
+
+    // ---------- 佈局與光線 ----------
+
+    fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.layout = layout;
+        self.layout_chosen = true;
+        cx.notify();
+    }
+
+    fn cycle_light(&mut self, _: &CycleLight, _: &mut Window, cx: &mut Context<Self>) {
+        let next = match plume_kit::light(cx) {
+            Light::Morning => Light::Afternoon,
+            Light::Afternoon => Light::Night,
+            Light::Night => Light::Morning,
+        };
+        self.set_light(next, cx);
+    }
+
+    pub fn set_light(&mut self, light: Light, cx: &mut Context<Self>) {
+        plume_kit::set_light(cx, light);
+        if self.spawner.theme_follows_light {
+            let theme = if light.dark_terminal() {
+                TerminalTheme::plume_dark()
+            } else {
+                TerminalTheme::plume_light()
+            };
+            if theme.name != self.spawner.theme.name {
+                self.spawner.theme = theme.clone();
+                for p in &self.panes {
+                    let theme = theme.clone();
+                    p.update(cx, |v, cx| v.set_theme(theme, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    // ---------- 畫面 ----------
+
+    fn render_app_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = plume_kit::tokens(cx);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(42.0))
+            // 左邊留給紅綠燈。
+            .pl(px(84.0))
+            .pr(px(12.0))
+            .border_b_1()
+            .border_color(hair(t))
+            .on_mouse_down(MouseButton::Left, |e, window, _| {
+                if e.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(10.0))
+                    .mx_auto()
+                    .child(
+                        div()
+                            .font_family(fonts::DISPLAY)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(18.0))
+                            .text_color(color(t.color.ink_body))
+                            .child("Plume"),
+                    )
+                    .child(plume_kit::mono(t, self.workspace_path.clone())),
+            )
+    }
+
+    fn render_side(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = plume_kit::tokens(cx);
+        let running = self
+            .panes
+            .iter()
+            .filter(|p| p.read(cx).exit_code.is_none())
+            .count();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .pt(px(2.0))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .mx(px(6.0))
+                    .mt(px(14.0))
+                    .mb(px(2.0))
+                    .child(
+                        plume_kit::heading(t, self.workspace.clone(), 14.0)
+                            .text_color(color(t.color.ink_body)),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .child(numeral(t, self.panes.len().to_string(), 13.0)),
+                    ),
+            );
+        for (i, p) in self.panes.iter().enumerate() {
+            let v = p.read(cx);
+            let name: SharedString = if v.title.is_empty() {
+                "終端".into()
+            } else {
+                v.title.clone()
+            };
+            let (status, tone) = match v.exit_code {
+                Some(0) => ("已結束".to_string(), Tone::Quiet),
+                Some(c) => (format!("已結束 {c}"), Tone::Error),
+                None => ("執行中".to_string(), Tone::Quiet),
+            };
+            list = list.child(
+                Row::new(("pane-row", i), roman(i + 1), name)
+                    .status(status, tone)
+                    .current(i == self.focused)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(252.0))
+            .min_h_0()
+            .pt(px(12.0))
+            .pr(px(8.0))
+            .pb(px(10.0))
+            .pl(px(10.0))
+            .border_r_1()
+            .border_color(hair(t))
+            .child(
+                div()
+                    .px(px(6.0))
+                    .pb(px(10.0))
+                    .border_b_1()
+                    .border_color(hair(t))
+                    .child(plume_kit::heading(t, "工作區", 14.0))
+                    .child(
+                        div()
+                            .mt(px(4.0))
+                            .text_size(px(13.0))
+                            .text_color(color(t.color.ink_soft))
+                            .child(format!("{} 個終端 · {running} 執行中", self.panes.len())),
+                    ),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .pt(px(10.0))
+                    .px(px(4.0))
+                    .border_t_1()
+                    .border_color(hair(t))
+                    .child(QuietButton::new("new-pane", "+ 新增終端").on_click(
+                        cx.listener(|this, _, window, cx| this.new_pane(&NewPane, window, cx)),
+                    )),
+            )
+    }
+
+    fn render_pane(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = plume_kit::tokens(cx);
+        let pane = self.panes[i].clone();
+        let v = pane.read(cx);
+        let focused = i == self.focused;
+        let name: SharedString = if v.title.is_empty() {
+            "終端".into()
+        } else {
+            v.title.clone()
+        };
+        let exit = v.exit_code;
+        let term_bg = v.theme().background;
+        plume_kit::card(t, focused)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .px(px(14.0))
+                    .pt(px(8.0))
+                    .pb(px(7.0))
+                    .border_b_1()
+                    .border_color(hair(t))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(numeral(t, roman(i + 1), 15.0))
+                    .child(
+                        div()
+                            .font_family(fonts::DISPLAY)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(14.0))
+                            .text_color(color(if focused {
+                                t.color.ink_body
+                            } else {
+                                t.color.ink_muted
+                            }))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(name),
+                    )
+                    .children(exit.map(|c| {
+                        div().ml_auto().child(plume_kit::status_text(
+                            t,
+                            if c == 0 {
+                                "已結束".to_string()
+                            } else {
+                                format!("已結束 {c}")
+                            },
+                            if c == 0 { Tone::Quiet } else { Tone::Error },
+                        ))
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(10.0))
+                    .pt(px(8.0))
+                    .pb(px(8.0))
+                    .bg(term_bg)
+                    .child(pane.cached(StyleRefinement::default().size_full())),
+            )
+    }
+
+    fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = plume_kit::tokens(cx);
+        let vis = self.visible();
+        let cols = match self.layout {
+            Layout::Grid => Self::grid_cols(vis.len()),
+            _ => vis.len().max(1),
+        };
+        let mut rows = div().flex().flex_col().flex_1().min_h_0().gap(px(12.0));
+        for chunk in vis.chunks(cols) {
+            let mut row = div().flex().flex_1().min_h_0().gap(px(12.0));
+            for &i in chunk {
+                row = row.child(self.render_pane(i, cx));
+            }
+            // 最後一列不滿：補空位，面板寬度和上面一致。
+            for _ in chunk.len()..cols {
+                row = row.child(div().flex_1());
+            }
+            rows = rows.child(row);
+        }
+        let selected = Layout::ALL
+            .iter()
+            .position(|&l| l == self.layout)
+            .unwrap_or(0);
+        let wb = cx.entity().downgrade();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .pt(px(10.0))
+            .px(px(14.0))
+            .pb(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(2.0))
+                    .pb(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(8.0))
+                            .mr_auto()
+                            .whitespace_nowrap()
+                            .child(
+                                plume_kit::heading(t, self.workspace.clone(), 15.0)
+                                    .text_color(color(t.color.ink_body)),
+                            )
+                            .child(div().text_color(color(t.color.line_strong)).child("/"))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .text_color(color(t.color.ink_muted))
+                                    .child(self.layout.label()),
+                            ),
+                    )
+                    .child(
+                        Segmented::new("layout", Layout::ALL.map(Layout::label), selected)
+                            .on_select(move |i, _, cx| {
+                                wb.update(cx, |this, cx| this.set_layout(Layout::ALL[i], cx))
+                                    .ok();
+                            }),
+                    ),
+            )
+            .child(rows)
+    }
+
+    fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = plume_kit::tokens(cx);
+        let wb = cx.entity().downgrade();
+        let empty = match self.inspector_tab {
+            0 => "還沒有變更。代理修改檔案以後，會在這裡依檔案列出。",
+            1 => "還沒有交接。把一段工作交給另一個代理時，交接單會放在這裡。",
+            _ => "這個工作區的筆記與共享上下文會放在這裡，交接時自動附上。",
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(300.0))
+            .min_h_0()
+            .border_l_1()
+            .border_color(hair(t))
+            .child(
+                Tabs::new("inspector", self.inspector_tab)
+                    .tab("變更", None)
+                    .tab("交接", None)
+                    .tab("筆記", None)
+                    .on_select(move |i, _, cx| {
+                        wb.update(cx, |this, cx| {
+                            this.inspector_tab = i;
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+            )
+            .child(
+                div()
+                    .p(px(16.0))
+                    .text_size(px(13.0))
+                    .line_height(px(20.0))
+                    .text_color(color(t.color.ink_soft))
+                    .child(empty),
+            )
+    }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = plume_kit::tokens(cx);
+        let light = plume_kit::light(cx);
+        let term = self.spawner.theme.name;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(18.0))
+            .h(px(32.0))
+            .px(px(14.0))
+            .border_t_1()
+            .border_color(hair(t))
+            .text_size(px(13.0))
+            .text_color(color(t.color.ink_soft))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(format!("焦點 {}", roman(self.focused + 1)))
+            .child(
+                div()
+                    .id("light")
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(color(t.color.voice_a)))
+                    .child(format!("介面 {} · 終端 {term}", light.tokens().label))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.cycle_light(&CycleLight, window, cx)
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .gap(px(12.0))
+                    .child("⌘T 新增")
+                    .child("⌘W 關閉")
+                    .child("⌘[ ⌘] 切換")
+                    .child("⌘⌥←→↑↓ 移動焦點"),
+            )
+    }
+
+    // ---------- 量測 ----------
+
+    /// 每秒一次：印出聚焦面板的幀數與繪製時間；量測模式到時結束。
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f64();
+        if dt < 1.0 {
+            return;
+        }
+        self.last_tick = now;
+        let s = self.panes[self.focused].read(cx).stats.clone();
+        let painted = s.frames_painted - self.last.frames_painted;
+        let paint = (s.paint_time - self.last.paint_time).as_secs_f64() * 1000.0;
+        let fps = (self.frames - self.last_frames) as f64 / dt;
+        self.last_frames = self.frames;
+        let avg = if painted > 0 {
+            paint / painted as f64
+        } else {
+            0.0
+        };
+        let mb = (s.bytes - self.last.bytes) as f64 / dt / 1e6;
+        if self.bench.is_some() {
+            eprintln!(
+                "t={:>4.1}s  window fps {:>6.1}  focused pane paint avg {:>5.2}ms max {:>5.2}ms  in {:>6.2} MB/s  checks ok {} failed {}  resets {}",
+                self.started.elapsed().as_secs_f64(),
+                fps,
+                avg,
+                s.max_paint.as_secs_f64() * 1000.0,
+                mb,
+                s.checks_ok,
+                s.checks_failed,
+                s.resets
+            );
+            self.samples.push((fps, avg));
+        }
+        self.last = s;
+        if let Some(limit) = self.bench
+            && self.started.elapsed() >= limit
+        {
+            self.print_bench_summary(cx);
+            cx.quit();
+        }
+    }
+
+    fn print_bench_summary(&self, cx: &App) {
+        let (mut failed, mut ok, mut resets, mut healed) = (0, 0, 0, 0);
+        let (mut busy_time, mut bytes) = (Duration::ZERO, 0u64);
+        for p in &self.panes {
+            let s = &p.read(cx).stats;
+            busy_time += s.parse_time + s.paint_time;
+            bytes += s.bytes;
+            failed += s.checks_failed;
+            healed += s.healed_after_resize;
+            ok += s.checks_ok;
+            resets += s.resets;
+        }
+        let busy: Vec<&(f64, f64)> = self.samples.iter().skip(1).collect();
+        let mean_fps = busy.iter().map(|s| s.0).sum::<f64>() / busy.len().max(1) as f64;
+        let min_fps = busy.iter().map(|s| s.0).fold(f64::INFINITY, f64::min);
+        let focused = &self.panes[self.focused].read(cx).stats;
+        let echo = |p| {
+            focused
+                .echo_percentile(p)
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "-".into())
+        };
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let apply = |p| {
+            plume_term_view::percentile_ms(&focused.echo_apply_latency, p)
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "-".into())
+        };
+        eprintln!(
+            "BENCH main_thread_busy={:.1}% wire_in={:.1}MB/s echo_apply_p50_ms={} echo_apply_p99_ms={}",
+            busy_time.as_secs_f64() / elapsed * 100.0,
+            bytes as f64 / elapsed / 1e6,
+            apply(0.5),
+            apply(0.99)
+        );
+        eprintln!(
+            "BENCH panes={} mean_fps={:.1} min_fps={:.1} echo_n={} echo_p50_ms={} echo_p99_ms={} checks_ok={} healed_after_resize={} checks_failed={} resets={}",
+            self.panes.len(),
+            mean_fps,
+            if min_fps.is_finite() { min_fps } else { 0.0 },
+            focused.echo_latency.len(),
+            echo(0.5),
+            echo(0.99),
+            ok,
+            healed,
+            failed,
+            resets
+        );
+    }
+}
+
+impl Render for Workbench {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frames += 1;
+        self.tick(cx);
+        if self.bench.is_some() {
+            window.request_animation_frame();
+        }
+        let t = plume_kit::tokens(cx);
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(fonts::SANS)
+            .text_size(px(14.0))
+            .text_color(color(t.color.ink_body))
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::next_pane))
+            .on_action(cx.listener(Self::prev_pane))
+            .on_action(cx.listener(|this, _: &FocusLeft, w, cx| this.move_focus(-1, 0, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusRight, w, cx| this.move_focus(1, 0, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusUp, w, cx| this.move_focus(0, -1, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusDown, w, cx| this.move_focus(0, 1, w, cx)))
+            .on_action(cx.listener(Self::new_pane))
+            .on_action(cx.listener(Self::close_pane))
+            .on_action(cx.listener(|this, _: &LayoutSolo, _, cx| this.set_layout(Layout::Solo, cx)))
+            .on_action(cx.listener(|this, _: &LayoutDuet, _, cx| this.set_layout(Layout::Duet, cx)))
+            .on_action(cx.listener(|this, _: &LayoutGrid, _, cx| this.set_layout(Layout::Grid, cx)))
+            .on_action(cx.listener(Self::cycle_light))
+            .child(plume_kit::paper(t, window.viewport_size()))
+            .child(self.render_app_bar(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_side(cx))
+                    .child(self.render_stage(cx))
+                    .child(self.render_inspector(cx)),
+            )
+            .child(self.render_status(cx))
+    }
+}
+
+/// 家目錄換成 `~`（標題列不顯示使用者名稱）。
+fn tilde(path: &Path) -> String {
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".into()
+        } else {
+            format!("~/{}", rest.display())
+        };
+    }
+    path.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_layout_follows_pane_count() {
+        assert_eq!(Layout::auto(1), Layout::Solo);
+        assert_eq!(Layout::auto(2), Layout::Duet);
+        assert_eq!(Layout::auto(5), Layout::Grid);
+        assert_eq!(Workbench::grid_cols(8), 3);
+        assert_eq!(Workbench::grid_cols(4), 2);
+        assert_eq!(Workbench::grid_cols(1), 1);
+    }
+}

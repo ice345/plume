@@ -1,0 +1,15 @@
+[package]
+name = "plume-kit"
+description = "Plume 的介面基礎組件（GPUI）：套用 plume-theme 的 tokens"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+plume-theme.workspace = true
+
+[lints]
+workspace = true

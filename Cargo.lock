@@ -3501,6 +3501,7 @@ dependencies = [
  "image",
  "log",
  "plume-config",
+ "plume-kit",
  "plume-proto",
  "plume-pty",
  "plume-session",
@@ -3515,6 +3516,14 @@ dependencies = [
  "plume-theme",
  "serde",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "plume-kit"
+version = "0.0.1"
+dependencies = [
+ "gpui",
+ "plume-theme",
 ]
 
 [[package]]
