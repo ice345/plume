@@ -31,7 +31,7 @@ pub use sender::{Outbox, OutboxStats, Sequencer};
 pub struct SessionId(pub u64);
 
 /// 終端的格子尺寸。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct GridSize {
     pub cols: u16,
     pub rows: u16,
