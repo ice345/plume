@@ -91,7 +91,7 @@
 |---|---|---|
 | M1-01 | 窗口殼：工作區列表 · 終端區 · 詳情欄（先空） | [x] |
 | M1-02 | 佈局：單欄 / 並排 / 網格；分割比例可拖；焦點移動鍵位 | [~] |
-| M1-03 | 終端：回滾與捲動、選取與複製、貼上（含 bracketed paste）、連結、搜尋 | [~] |
+| M1-03 | 終端：回滾與捲動、選取與複製、貼上（含 bracketed paste）、連結、搜尋 | [x] |
 | M1-04 | 字體：等寬字體設定、CJK 回退（PingFang TC）、連字開關、行高 | [~] |
 | M1-05 | 終端主題 Plume Light / Plume Dark；介面主題晨 / 午後 / 夜（`xtask tokens` 從 bluebird 生成） | [x] |
 | M1-06 | `plume-kit` 基礎組件：Row、QuietButton、Field、Tabs、Palette（命令面板）、HintBar | [x] |
@@ -106,7 +106,7 @@ M1-06：`plume-kit` 有 QuietButton、Segmented、Tabs、Row、HintBar、kbd、�
 
 M1-07 進度：`~/.config/plume/config.toml`（`plume-config`）：字體、字級、行高、備援字體、終端主題、scrollback、鍵位（覆蓋、新增、空字串取消）；寫錯的項目只警告、沿用預設。待做：改了自動重新載入。M1-04 的字體設定由此完成一部分，待做：CJK 回退順序、連字開關。
 
-M1-03 進度：選取（拖曳、雙擊選字、三擊選行、Shift 延伸）、⌘C 複製（軟換行接回）、⌘V 貼上（libghostty 依 bracketed paste 編碼；可能直接執行的內容要再按一次確認）、⌘A；滑鼠回報給程式（vim、htop：點擊、拖曳、滾輪；按住 Shift 仍可選取）、⌘ 點擊連結（OSC 8 與輸出裡的網址，跨行也認得；只開 http、https、file、mailto）已完成。待做：搜尋。
+M1-03：選取（拖曳、雙擊選字、三擊選行、Shift 延伸）、⌘C 複製（軟換行接回）、⌘V 貼上（libghostty 依 bracketed paste 編碼；可能直接執行的內容要再按一次確認）、⌘A；滑鼠回報給程式（vim、htop：點擊、拖曳、滾輪；按住 Shift 仍可選取）、⌘ 點擊連結（OSC 8 與輸出裡的網址，跨行也認得；只開 http、https、file、mailto）；⌘F 搜尋（含 scrollback；ASCII 不分大小寫；Enter／↑ 往舊的、↓ 往新的，視口自動捲過去；快照重建後自動再找一次）。
 
 **驗收**：自用一週不想換回原本的終端；8 面板捲動時每一次 vsync 都畫出來；輸入處理時間 p99 < 2ms。
 

@@ -136,6 +136,7 @@ fn commands(cx: &App) -> Vec<Command> {
         c("terminal::Copy", "編輯", "複製", "copy"),
         c("terminal::Paste", "編輯", "貼上", "paste"),
         c("terminal::SelectAll", "編輯", "全選", "select all"),
+        c("terminal::Find", "編輯", "搜尋", "find search 尋找"),
         c(
             "plume::LightMorning",
             "光線",

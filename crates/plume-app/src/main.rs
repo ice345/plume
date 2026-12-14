@@ -125,6 +125,7 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-c", "terminal::Copy"),
     ("cmd-v", "terminal::Paste"),
     ("cmd-a", "terminal::SelectAll"),
+    ("cmd-f", "terminal::Find"),
 ];
 
 /// 動作的作用範圍：`terminal::` 只在終端裡、`field::` 只在輸入框裡，其他全域。

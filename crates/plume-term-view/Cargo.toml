@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 plume-proto.workspace = true
+plume-kit.workspace = true
 plume-vt.workspace = true
 plume-session.workspace = true
 gpui.workspace = true

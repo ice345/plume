@@ -15,9 +15,10 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, KeyDownEvent, LayoutId, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, ShapedLine,
-    SharedString, Size, StrikethroughStyle, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
-    actions, div, fill, point, prelude::*, px, relative, size,
+    SharedString, Size, StrikethroughStyle, Style, Subscription, TextRun, UTF16Selection,
+    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
+use plume_kit::{Field, FieldEvent};
 use plume_proto::{ClientMessage, FramePayload, GridSize, Receiver, Verdict, codec};
 use plume_session::SessionHandle;
 use plume_vt::libghostty_vt::{
@@ -27,7 +28,7 @@ use plume_vt::libghostty_vt::{
     style::{StyleColor, Underline},
     terminal::{ScrollViewport, Terminal},
 };
-use plume_vt::{GhosttyEngine, PasteOutcome, SelectUnit, VtEngine};
+use plume_vt::{FindStatus, GhosttyEngine, PasteOutcome, SelectUnit, VtEngine};
 
 pub use theme::TerminalTheme;
 
@@ -36,12 +37,22 @@ actions!(
     [
         /// 複製選取的文字。
         Copy,
+        /// 打開搜尋列（含 scrollback）。
+        Find,
         /// 貼上剪貼簿的文字（依 bracketed paste 模式編碼）。
         Paste,
         /// 選取整個畫面與 scrollback。
         SelectAll
     ]
 );
+
+/// 搜尋列：輸入框、它的事件訂閱、目前的查詢與結果。
+struct FindBar {
+    field: Entity<Field>,
+    _subscription: Subscription,
+    query: String,
+    status: FindStatus,
+}
 
 /// 鍵位用的 context 名稱：`KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT))`。
 pub const KEY_CONTEXT: &str = "Terminal";
@@ -173,6 +184,8 @@ pub struct TerminalView {
     pending_paste: Option<(String, Instant)>,
     /// 畫在終端底部的短暫提示。
     notice: Option<SharedString>,
+    /// 搜尋列（打開時）。
+    find: Option<FindBar>,
 }
 
 impl TerminalView {
@@ -233,6 +246,7 @@ impl TerminalView {
             selecting: None,
             pending_paste: None,
             notice: None,
+            find: None,
         }
     }
 
@@ -307,6 +321,7 @@ impl TerminalView {
                     match GhosttyEngine::restore(vt, self.scrollback) {
                         Ok(e) => {
                             self.engine = Some(e);
+                            self.refind();
                             self.stats.resets += 1;
                             self.resized_since_check = false;
                         }
@@ -363,7 +378,11 @@ impl TerminalView {
         }
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 焦點在搜尋列（子元素）時，按鍵也會經過這裡：只處理終端自己持有焦點的時候。
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let k = &ev.keystroke;
         if self.marked.is_some() || !keys::terminal_handles(k) {
             return; // 文字交給輸入處理器（含輸入法）
@@ -744,6 +763,115 @@ fn mouse_button(b: MouseButton) -> mouse::Button {
     }
 }
 
+impl TerminalView {
+    fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = &self.find {
+            window.focus(&bar.field.focus_handle(cx), cx);
+            return;
+        }
+        let field = cx.new(|cx| Field::new("搜尋（含捲動紀錄）", cx));
+        let sub = cx.subscribe_in(&field, window, Self::on_find_field);
+        window.focus(&field.focus_handle(cx), cx);
+        self.find = Some(FindBar {
+            field,
+            _subscription: sub,
+            query: String::new(),
+            status: FindStatus::default(),
+        });
+        cx.notify();
+    }
+
+    fn on_find_field(
+        &mut self,
+        _: &Entity<Field>,
+        ev: &FieldEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(ev, FieldEvent::Cancel) {
+            self.close_find(window, cx);
+            return;
+        }
+        let (Some(engine), Some(bar)) = (self.engine.as_mut(), self.find.as_mut()) else {
+            return;
+        };
+        let status = match ev {
+            FieldEvent::Changed(q) => {
+                bar.query = q.clone();
+                engine.find(q)
+            }
+            // Enter 與 ↑ 往舊的（往上），↓ 往新的。
+            FieldEvent::Confirm | FieldEvent::Up => engine.find_step(true),
+            FieldEvent::Down => engine.find_step(false),
+            FieldEvent::Cancel => return,
+        };
+        if let Ok(s) = status {
+            bar.status = s;
+        }
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_some() {
+            if let Some(e) = self.engine.as_mut() {
+                let _ = e.find("");
+                let _ = e.terminal_mut().scroll_viewport(ScrollViewport::Bottom);
+            }
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// 快照重建引擎後，搜尋跟著舊引擎消失：用同樣的字再找一次。
+    fn refind(&mut self) {
+        if let (Some(bar), Some(engine)) = (self.find.as_mut(), self.engine.as_mut())
+            && !bar.query.is_empty()
+            && let Ok(s) = engine.find(&bar.query)
+        {
+            bar.status = s;
+        }
+    }
+
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let bar = self.find.as_ref()?;
+        let (field, status) = (&bar.field, &bar.status);
+        let t = plume_kit::tokens(cx);
+        let c = t.color;
+        let text = match (status.total, status.current) {
+            (0, _) => "沒有符合".to_string(),
+            (n, Some(k)) => format!("{k} / {n}"),
+            (n, None) => format!("{n} 個"),
+        };
+        Some(
+            div()
+                .absolute()
+                .top(px(8.0))
+                .right(px(12.0))
+                .w(px(300.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .p(px(6.0))
+                .rounded(px(plume_kit::plume_theme::SHAPE.radius_control + 2.0))
+                .border_1()
+                .border_color(plume_kit::color(c.line_control))
+                .bg(plume_kit::color(c.surface_card))
+                .shadow(plume_kit::panel_shadows(t))
+                .font_family(plume_kit::plume_theme::fonts::SANS)
+                // 點搜尋列不要讓終端開始選取、搶走焦點。
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(div().flex_1().min_w_0().child(field.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.0))
+                        .text_color(plume_kit::color(c.ink_soft))
+                        .child(text),
+                ),
+        )
+    }
+}
+
 impl Focusable for TerminalView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -770,7 +898,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::open_find))
             .child(TerminalElement { view: cx.entity() })
+            .children(self.render_find_bar(cx))
             .children(self.notice.clone().map(|text| {
                 div()
                     .absolute()
@@ -998,6 +1128,10 @@ impl Element for TerminalElement {
             let Some(engine) = view.engine.as_mut() else {
                 return out;
             };
+            // 搜尋的高亮：一般的用淡黃，目前這一個用選取色。
+            let hits = engine.find_highlights().unwrap_or_default();
+            let mut hit_bg = theme.ansi[3];
+            hit_bg.a = 0.3;
             // 用引擎自己的那份渲染狀態（見 GhosttyEngine::render）。
             let Ok((snapshot, rows, cells)) = engine.render() else {
                 return out;
@@ -1064,6 +1198,12 @@ impl Element for TerminalElement {
                                 Some(CellWide::SpacerTail | CellWide::SpacerHead)
                             ),
                         });
+                    }
+                }
+                for h in hits.iter().filter(|h| h.row as usize == y) {
+                    let end = (h.end as usize).min(row_cells.len().saturating_sub(1));
+                    for c in row_cells.iter_mut().take(end + 1).skip(h.start as usize) {
+                        c.bg = Some(if h.current { theme.selection } else { hit_bg });
                     }
                 }
                 if let Some(sel) = selected {

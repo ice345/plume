@@ -9,9 +9,10 @@ use libghostty_vt::Terminal;
 use libghostty_vt::effect::{self, ClipboardMime};
 use libghostty_vt::fmt::{Format, Formatter};
 use libghostty_vt::paste;
-use libghostty_vt::point::{Coordinate, Point};
+use libghostty_vt::point::{Coordinate, Point, Space};
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator, Snapshot};
 use libghostty_vt::screen::CellWide;
+use libghostty_vt::search::{MatchBuffer, Search, Status};
 use libghostty_vt::snapshot::Decoder;
 use plume_proto::GridSize;
 
@@ -26,6 +27,33 @@ pub struct GhosttyEngine {
     rows: RowIterator<'static>,
     cells: CellIterator<'static>,
     size: GridSize,
+    /// 搜尋列打開時的搜尋。會在終端裡掛追蹤標記（pin），resize 後可能和 daemon 分歧，由檢查點修復。
+    find: Option<Find>,
+}
+
+struct Find {
+    search: Search<'static>,
+    buffer: MatchBuffer,
+    /// 目前這一個的起點（整個畫面含 scrollback 的座標），用來在畫面上標出它。
+    current: Option<Coordinate>,
+    index: Option<usize>,
+}
+
+/// 搜尋進度：共幾個、目前是第幾個（從最新的算起，1 起算）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindStatus {
+    pub total: usize,
+    pub current: Option<usize>,
+}
+
+/// 畫面上的一段符合：第 `row` 列、`start..=end` 欄。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindHit {
+    pub row: u16,
+    pub start: u16,
+    pub end: u16,
+    /// 是目前選到的那一個。
+    pub current: bool,
 }
 
 impl std::fmt::Debug for GhosttyEngine {
@@ -83,7 +111,120 @@ impl GhosttyEngine {
             rows: gh(RowIterator::new())?,
             cells: gh(CellIterator::new())?,
             size,
+            find: None,
         })
+    }
+
+    // ---------- 搜尋 ----------
+
+    /// 設定要找的字（ASCII 字母不分大小寫，其他逐位元組比對），找遍 scrollback，
+    /// 並選到最新的一個（視口捲過去）。空字串結束搜尋。
+    pub fn find(&mut self, needle: &str) -> Result<FindStatus> {
+        if needle.is_empty() {
+            self.find = None;
+            return Ok(FindStatus::default());
+        }
+        if self.find.is_none() {
+            self.find = Some(Find {
+                search: gh(Search::new(&self.term))?,
+                buffer: MatchBuffer::new(),
+                current: None,
+                index: None,
+            });
+        }
+        let Self { term, find, .. } = self;
+        let f = find.as_mut().expect("just created");
+        let same =
+            gh(f.search.needle())?.is_some_and(|n| n.eq_ignore_ascii_case(needle.as_bytes()));
+        gh(f.search.set_needle(term, needle.as_bytes()))?;
+        gh(f.search.run(term))?;
+        if same && f.index.is_some() {
+            return self.find_status();
+        }
+        f.current = None;
+        f.index = None;
+        self.find_step(true)
+    }
+
+    /// 選下一個：`older` 往舊的（往上）找，否則往新的；到頭會繞回來。
+    pub fn find_step(&mut self, older: bool) -> Result<FindStatus> {
+        let Self { term, find, .. } = self;
+        let Some(f) = find.as_mut() else {
+            return Ok(FindStatus::default());
+        };
+        let selected = if older {
+            gh(f.search.select_next(term))?
+        } else {
+            gh(f.search.select_prev(term))?
+        };
+        if let Some(m) = selected {
+            let index = gh(m.index())?;
+            let start = gh(m.selection())?.start();
+            f.current = gh(term.point_from_grid_ref(start, Space::Screen))?;
+            f.index = Some(index);
+        }
+        self.find_status()
+    }
+
+    pub fn find_status(&self) -> Result<FindStatus> {
+        let Some(f) = self.find.as_ref() else {
+            return Ok(FindStatus::default());
+        };
+        Ok(FindStatus {
+            total: gh(f.search.total_matches())?,
+            current: f.index.map(|i| i + 1),
+        })
+    }
+
+    pub fn is_finding(&self) -> bool {
+        self.find.is_some()
+    }
+
+    /// 視口裡要高亮的符合，一列一段（跨列的符合拆成幾段）。順便讓搜尋跟上新的輸出。
+    pub fn find_highlights(&mut self) -> Result<Vec<FindHit>> {
+        let Self {
+            term, find, size, ..
+        } = self;
+        let Some(f) = find.as_mut() else {
+            return Ok(Vec::new());
+        };
+        gh(f.search.feed(term))?;
+        for _ in 0..256 {
+            match gh(f.search.tick())? {
+                Status::Running => {}
+                Status::FeedRequired => gh(f.search.feed(term))?,
+                _ => break,
+            }
+        }
+        let rows = size.rows as u32;
+        let last_col = size.cols.saturating_sub(1);
+        let mut hits = Vec::new();
+        for m in gh(f.search.viewport_matches(term, &mut f.buffer))? {
+            let (Ok(Some(a)), Ok(Some(b))) = (
+                term.point_from_grid_ref(m.start(), Space::Viewport),
+                term.point_from_grid_ref(m.end(), Space::Viewport),
+            ) else {
+                continue;
+            };
+            let current = f.current.is_some()
+                && term
+                    .point_from_grid_ref(m.start(), Space::Screen)
+                    .ok()
+                    .flatten()
+                    == f.current;
+            for y in a.y..=b.y.min(rows.saturating_sub(1)) {
+                if y >= rows {
+                    break;
+                }
+                hits.push(FindHit {
+                    row: y as u16,
+                    start: if y == a.y { a.x } else { 0 },
+                    end: if y == b.y { b.x } else { last_col },
+                    current,
+                });
+            }
+        }
+        Ok(hits)
     }
 
     /// 給渲染器用的底層終端。

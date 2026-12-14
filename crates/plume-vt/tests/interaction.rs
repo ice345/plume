@@ -1,6 +1,6 @@
 //! GUI 互動要用到的引擎功能：選取、複製的文字、貼上的編碼。
 
-use plume_vt::{GhosttyEngine, GridSize, PasteOutcome, SelectUnit, VtEngine};
+use plume_vt::{FindStatus, GhosttyEngine, GridSize, PasteOutcome, SelectUnit, VtEngine};
 
 fn term(cols: u16, rows: u16, content: &[u8]) -> GhosttyEngine {
     let mut e = GhosttyEngine::new(GridSize::new(cols, rows), 100).unwrap();
@@ -118,4 +118,59 @@ fn finds_links_across_soft_wraps() {
     assert_eq!(e.link_at((5, 0)).unwrap().as_deref(), url);
     assert_eq!(e.link_at((3, 1)).unwrap().as_deref(), url);
     assert_eq!(e.link_at((15, 1)).unwrap(), None);
+}
+
+#[test]
+fn finds_text_in_scrollback_and_steps_through_matches() {
+    // 10 列的終端寫 40 行：大部分符合都在 scrollback 裡。
+    let mut input = Vec::new();
+    for i in 0..40 {
+        input.extend_from_slice(
+            format!(
+                "line {i:02} {}\r\n",
+                if i % 10 == 3 { "ERROR here" } else { "ok" }
+            )
+            .as_bytes(),
+        );
+    }
+    let mut e = term(30, 10, &input);
+    let s = e.find("error").unwrap();
+    assert_eq!(s.total, 4, "case-insensitive, includes scrollback");
+    assert_eq!(s.current, Some(1), "starts at the newest match");
+    // 最新的一個（line 33）在畫面上：要有一段標成目前。
+    let hits = e.find_highlights().unwrap();
+    assert!(
+        hits.iter()
+            .any(|h| h.current && h.start == 8 && h.end == 12),
+        "{hits:?}"
+    );
+    // 往舊的找：視口會捲到 line 23。
+    assert_eq!(e.find_step(true).unwrap().current, Some(2));
+    let hits = e.find_highlights().unwrap();
+    assert!(
+        hits.iter().any(|h| h.current),
+        "viewport scrolled to the match: {hits:?}"
+    );
+    assert_eq!(e.find_step(true).unwrap().current, Some(3));
+    assert_eq!(
+        e.find_step(false).unwrap().current,
+        Some(2),
+        "back toward newer"
+    );
+    // 同樣的字再設一次（大小寫不同）：保留目前位置。
+    assert_eq!(e.find("ERROR").unwrap().current, Some(2));
+    assert_eq!(e.find("").unwrap(), FindStatus::default());
+    assert!(!e.is_finding());
+}
+
+#[test]
+fn finds_cjk_and_does_not_change_the_grid_hash() {
+    let mut e = term(20, 4, "終端 · リズと青い鳥 · 終端".as_bytes());
+    let before = e.grid_hash().unwrap();
+    let s = e.find("終端").unwrap();
+    assert_eq!(s.total, 2);
+    let hits = e.find_highlights().unwrap();
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert_eq!((hits.iter().filter(|h| h.current).count()), 1);
+    assert_eq!(e.grid_hash().unwrap(), before);
 }

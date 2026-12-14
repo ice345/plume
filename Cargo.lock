@@ -3562,6 +3562,7 @@ dependencies = [
  "async-channel",
  "gpui",
  "log",
+ "plume-kit",
  "plume-proto",
  "plume-session",
  "plume-vt",
