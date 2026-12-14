@@ -11,11 +11,12 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, KeyDownEvent, LayoutId, Pixels, Point, Render, ScrollEvent, ShapedLine,
-    SharedString, Size, StrikethroughStyle, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
-    div, fill, point, prelude::*, px, relative, size,
+    App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString,
+    Size, StrikethroughStyle, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
+    fill, point, prelude::*, px, relative, size,
 };
 use plume_proto::{ClientMessage, FramePayload, GridSize, Receiver, Verdict, codec};
 use plume_session::SessionHandle;
@@ -26,9 +27,27 @@ use plume_vt::libghostty_vt::{
     style::{StyleColor, Underline},
     terminal::ScrollViewport,
 };
-use plume_vt::{GhosttyEngine, VtEngine};
+use plume_vt::{GhosttyEngine, PasteOutcome, SelectUnit, VtEngine};
 
 pub use theme::TerminalTheme;
+
+actions!(
+    terminal,
+    [
+        /// 複製選取的文字。
+        Copy,
+        /// 貼上剪貼簿的文字（依 bracketed paste 模式編碼）。
+        Paste,
+        /// 選取整個畫面與 scrollback。
+        SelectAll
+    ]
+);
+
+/// 鍵位用的 context 名稱：`KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT))`。
+pub const KEY_CONTEXT: &str = "Terminal";
+
+/// 可能直接執行命令的貼上，要在這段時間內再按一次 ⌘V 才送出。
+const PASTE_CONFIRM_WINDOW: Duration = Duration::from_secs(4);
 
 const SCROLLBACK: usize = plume_vt::DEFAULT_SCROLLBACK_LINES;
 
@@ -93,6 +112,15 @@ pub struct TerminalView {
     pending_echo: Option<(Instant, bool)>,
     /// 上次檢查點通過之後套用過 resize。
     resized_since_check: bool,
+    /// 網格左上角與格子大小（視窗座標），prepaint 時更新，滑鼠換算格子用。
+    grid_origin: Point<Pixels>,
+    cell_size: Size<Pixels>,
+    /// 拖曳選取中：錨點（視口的欄, 列）與單位。
+    selecting: Option<((u16, u16), SelectUnit)>,
+    /// 等待確認的貼上。
+    pending_paste: Option<(String, Instant)>,
+    /// 畫在終端底部的短暫提示。
+    notice: Option<SharedString>,
 }
 
 impl TerminalView {
@@ -140,6 +168,11 @@ impl TerminalView {
             last_divergence: None,
             pending_echo: None,
             resized_since_check: false,
+            grid_origin: Point::default(),
+            cell_size: size(px(8.0), px(17.0)),
+            selecting: None,
+            pending_paste: None,
+            notice: None,
         }
     }
 
@@ -193,6 +226,9 @@ impl TerminalView {
                             engine.take_responses();
                         }
                         FramePayload::Resize(s) => {
+                            // 選取是 tracked pin，會讓這一端的 reflow 和 daemon 不同；resize 時清掉。
+                            let _ = engine.clear_selection();
+                            self.selecting = None;
                             let _ = engine.resize(*s);
                             self.resized_since_check = true;
                         }
@@ -339,6 +375,131 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// 視窗座標 → 視口的（欄, 列），夾在網格內。
+    fn cell_at(&self, pos: Point<Pixels>) -> Option<(u16, u16)> {
+        let grid = self.engine.as_ref()?.size();
+        let rel = pos - self.grid_origin;
+        let col = (rel.x / self.cell_size.width).floor().max(0.0) as u16;
+        let row = (rel.y / self.cell_size.height).floor().max(0.0) as u16;
+        Some((
+            col.min(grid.cols.saturating_sub(1)),
+            row.min(grid.rows.saturating_sub(1)),
+        ))
+    }
+
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(at) = self.cell_at(ev.position) else {
+            return;
+        };
+        let unit = match ev.click_count {
+            0 | 1 => SelectUnit::Cell,
+            2 => SelectUnit::Word,
+            _ => SelectUnit::Line,
+        };
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        // Shift 點擊：從原本的錨點延伸。
+        let anchor = match self.selecting {
+            Some((anchor, _)) if ev.modifiers.shift => anchor,
+            _ => at,
+        };
+        self.selecting = Some((anchor, unit));
+        let _ = match unit {
+            // 單擊只放下錨點，拖曳才開始選。
+            SelectUnit::Cell if !ev.modifiers.shift => engine.clear_selection(),
+            _ => engine.select(anchor, at, unit),
+        };
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let (Some((anchor, unit)), Some(at)) = (self.selecting, self.cell_at(ev.position)) else {
+            return;
+        };
+        if let Some(engine) = self.engine.as_mut() {
+            let _ = engine.select(anchor, at, unit);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, _ev: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        // 錨點留著給 Shift 點擊延伸；選取本身留在引擎裡。
+    }
+
+    fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self
+            .engine
+            .as_ref()
+            .and_then(|e| e.selection_text().ok().flatten())
+            .filter(|t| !t.is_empty())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(engine) = self.engine.as_mut() {
+            let _ = engine.select_all();
+            cx.notify();
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        // 4 秒內對同一段文字再按一次 ⌘V，就是確認。
+        let confirmed = matches!(
+            &self.pending_paste,
+            Some((t, at)) if *t == text && at.elapsed() < PASTE_CONFIRM_WINDOW
+        );
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        match engine.paste(&text, confirmed) {
+            Ok(PasteOutcome::Bytes(bytes)) => {
+                self.pending_paste = None;
+                self.notice = None;
+                let _ = engine.clear_selection();
+                let _ = engine
+                    .terminal_mut()
+                    .scroll_viewport(ScrollViewport::Bottom);
+                if !bytes.is_empty() {
+                    self.send_input(bytes);
+                }
+            }
+            Ok(PasteOutcome::NeedsConfirmation) => {
+                self.pending_paste = Some((text, Instant::now()));
+                self.show_notice(
+                    "這段文字含換行，貼上後可能直接執行。4 秒內再按一次 ⌘V 確認。",
+                    cx,
+                );
+            }
+            Err(e) => log::warn!("paste: {e:#}"),
+        }
+        cx.notify();
+    }
+
+    fn show_notice(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        let text = SharedString::from(text);
+        self.notice = Some(text.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PASTE_CONFIRM_WINDOW).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.notice.as_ref() == Some(&text) {
+                    view.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// 送出輸入並開始量測回顯延遲（量測中的上一筆若還沒回顯就放棄）。
     fn send_input(&mut self, bytes: Vec<u8>) {
         self.pending_echo = Some((Instant::now(), false));
@@ -361,11 +522,35 @@ impl Render for TerminalView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
+            .relative()
             .bg(self.theme.background)
+            .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::select_all))
             .child(TerminalElement { view: cx.entity() })
+            .children(self.notice.clone().map(|text| {
+                div()
+                    .absolute()
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .bottom(px(10.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(self.theme.cursor)
+                    .bg(self.theme.selection)
+                    .text_color(self.theme.foreground)
+                    .text_size(px(12.0))
+                    .child(text)
+            }))
     }
 }
 
@@ -576,6 +761,8 @@ impl Element for TerminalElement {
             }
 
             let origin = point(bounds.origin.x + padding, bounds.origin.y + padding);
+            view.grid_origin = origin;
+            view.cell_size = size(cell_w, line_height);
             let theme = view.theme.clone();
             let mut out = Prepainted {
                 backgrounds: Vec::new(),
@@ -617,6 +804,7 @@ impl Element for TerminalElement {
             let mut row_cells: Vec<CellPaint> = Vec::with_capacity(cols as usize);
             while let Some(row) = row_iter.next() {
                 row_cells.clear();
+                let selected = row.selection().ok().flatten();
                 if let Ok(mut it) = cells.update(row) {
                     while let Some(cell) = it.next() {
                         let style = cell.style().unwrap_or_default();
@@ -653,6 +841,16 @@ impl Element for TerminalElement {
                                 Some(CellWide::SpacerTail | CellWide::SpacerHead)
                             ),
                         });
+                    }
+                }
+                if let Some(sel) = selected {
+                    let end = (sel.end_x as usize).min(row_cells.len().saturating_sub(1));
+                    for c in row_cells
+                        .iter_mut()
+                        .take(end + 1)
+                        .skip(sel.start_x as usize)
+                    {
+                        c.bg = Some(theme.selection);
                     }
                 }
                 let row_y = origin.y + line_height * y as f32;

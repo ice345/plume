@@ -329,6 +329,13 @@ fn main() {
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-]", NextPane, None),
             KeyBinding::new("cmd-[", PrevPane, None),
+            KeyBinding::new("cmd-c", plume_term_view::Copy, Some(plume_term_view::KEY_CONTEXT)),
+            KeyBinding::new("cmd-v", plume_term_view::Paste, Some(plume_term_view::KEY_CONTEXT)),
+            KeyBinding::new(
+                "cmd-a",
+                plume_term_view::SelectAll,
+                Some(plume_term_view::KEY_CONTEXT),
+            ),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
 

@@ -6,7 +6,10 @@ use std::hash::{Hash, Hasher};
 
 use anyhow::{Context, Result, anyhow, bail};
 use libghostty_vt::Terminal;
-use libghostty_vt::effect;
+use libghostty_vt::effect::{self, ClipboardMime};
+use libghostty_vt::fmt::{Format, Formatter};
+use libghostty_vt::paste;
+use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator, Snapshot};
 use libghostty_vt::screen::CellWide;
 use libghostty_vt::snapshot::Decoder;
@@ -31,6 +34,24 @@ impl std::fmt::Debug for GhosttyEngine {
             .field("size", &self.size)
             .finish_non_exhaustive()
     }
+}
+
+/// 選取的單位：拖曳按格，雙擊按字，三擊按行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectUnit {
+    Cell,
+    Word,
+    Line,
+}
+
+/// 貼上的結果。
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasteOutcome {
+    /// 要送進 PTY 的位元組：已依 bracketed paste 模式編碼，危險的控制字元換成空白。
+    Bytes(Vec<u8>),
+    /// 內容可能直接執行命令（沒開 bracketed paste 卻含換行，或含 bracketed paste 的結束序列），
+    /// 要先問使用者，確認後以 `allow_unsafe` 再貼一次。
+    NeedsConfirmation,
 }
 
 #[derive(Default)]
@@ -88,6 +109,94 @@ impl GhosttyEngine {
     )> {
         let snapshot = gh(self.render.update(&self.term))?;
         Ok((snapshot, &mut self.rows, &mut self.cells))
+    }
+
+    /// 從 `anchor` 選到 `head`，兩端都含在內。座標是視口的（欄, 列），呼叫端負責夾在範圍內。
+    ///
+    /// 選取只存在 GUI 端的引擎裡。它是 tracked pin，會影響 resize 時的 reflow
+    /// （見 docs/upstream/libghostty-patches.md §6），所以 GUI 在 resize 時清掉選取。
+    pub fn select(&mut self, anchor: (u16, u16), head: (u16, u16), unit: SelectUnit) -> Result<()> {
+        let t = &self.term;
+        let at =
+            |(x, y): (u16, u16)| gh(t.grid_ref(Point::Viewport(Coordinate { x, y: y as u32 })));
+        let forward = (anchor.1, anchor.0) <= (head.1, head.0);
+        let selection = match unit {
+            SelectUnit::Cell => Some(t.select(at(anchor)?, at(head)?, false)),
+            SelectUnit::Word => {
+                // 雙擊後拖曳：兩端各自找「朝對方方向最近的字」，再取外側邊界。
+                let near_anchor = gh(t.select_word_between(at(anchor)?, at(head)?).finish())?;
+                let near_head = gh(t.select_word_between(at(head)?, at(anchor)?).finish())?;
+                match (near_anchor, near_head) {
+                    (Some(a), Some(h)) if forward => Some(t.select(a.start(), h.end(), false)),
+                    (Some(a), Some(h)) => Some(t.select(h.start(), a.end(), false)),
+                    (a, h) => a.or(h),
+                }
+            }
+            SelectUnit::Line => {
+                let (first, last) = if forward {
+                    (anchor, head)
+                } else {
+                    (head, anchor)
+                };
+                let a = gh(t.select_line(at(first)?).finish())?;
+                let b = gh(t.select_line(at(last)?).finish())?;
+                match (a, b) {
+                    (Some(a), Some(b)) => Some(t.select(a.start(), b.end(), false)),
+                    (a, b) => a.or(b),
+                }
+            }
+        };
+        gh(t.set_selection(selection))?;
+        Ok(())
+    }
+
+    pub fn select_all(&mut self) -> Result<()> {
+        let t = &self.term;
+        let all = gh(t.select_all())?;
+        gh(t.set_selection(all))?;
+        Ok(())
+    }
+
+    pub fn clear_selection(&mut self) -> Result<()> {
+        gh(self.term.set_selection(None))?;
+        Ok(())
+    }
+
+    pub fn has_selection(&self) -> bool {
+        matches!(self.term.selection(), Ok(Some(_)))
+    }
+
+    /// 選取內容的純文字：軟換行接回同一行，去掉行尾空白。沒有選取時回傳 `None`。
+    pub fn selection_text(&self) -> Result<Option<String>> {
+        let t = &self.term;
+        let Some(selection) = gh(t.selection())? else {
+            return Ok(None);
+        };
+        let mut f = gh(Formatter::new(t))?;
+        gh(f.set_format(Format::Plain))?;
+        gh(f.set_unwrap(true))?;
+        gh(f.set_trim(true))?;
+        gh(f.set_selection(Some(selection)))?;
+        let bytes = gh(f.format_alloc(None))?;
+        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// 把剪貼簿的文字編碼成要送進 PTY 的位元組。終端目前的模式（bracketed paste）
+    /// 由 GUI 端的引擎決定：它和 daemon 端解析同一串輸出，模式一致。
+    pub fn paste(&mut self, text: &str, allow_unsafe: bool) -> Result<PasteOutcome> {
+        let _ = self.take_responses();
+        let mimes = [ClipboardMime::new(b"text/plain")];
+        let options = paste::Options::new()
+            .with_source(paste::Source::Clipboard)
+            .with_allow_unsafe(allow_unsafe);
+        match self
+            .term
+            .paste(options, &mimes, |_, out| out.write_all(text.as_bytes()))
+        {
+            Ok(_) => Ok(PasteOutcome::Bytes(self.take_responses())),
+            Err(libghostty_vt::Error::Rejected) => Ok(PasteOutcome::NeedsConfirmation),
+            Err(e) => Err(anyhow!("libghostty paste: {e:?}")),
+        }
     }
 
     /// 診斷用：列出作用區裡「有內容或有背景」的格子與游標，一行一格。兩端分歧時拿來 diff。
