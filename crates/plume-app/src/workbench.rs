@@ -19,8 +19,9 @@ use std::time::{Duration, Instant, SystemTime};
 use std::collections::HashMap;
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, Global, MouseButton, SharedString,
-    StyleRefinement, Subscription, Window, actions, div, prelude::*, px,
+    App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, FontWeight, Global,
+    MouseButton, Pixels, SharedString, StyleRefinement, Subscription, Window, actions, div,
+    prelude::*, px,
 };
 use plume_kit::plume_theme::{Light, fonts};
 use plume_kit::{
@@ -213,6 +214,40 @@ impl Spawner {
     }
 }
 
+/// 拖曳中的分隔條：第 `index` 條（在第 index 與 index+1 欄／列之間）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SplitDrag {
+    rows: bool,
+    index: usize,
+}
+
+/// 分隔條的寬度（也就是面板之間的間距）與面板的最小寬高。
+const SPLIT: f32 = 12.0;
+const MIN_PANE_W: f32 = 220.0;
+const MIN_PANE_H: f32 = 120.0;
+
+/// 拖曳後的比例：分隔條 `index` 兩側的兩格按游標位置重新分配，其他格不動。
+/// `weights` 是各格的權重，`origin`、`extent` 是容器的起點與總長，`pos` 是游標位置。
+fn drag_split(weights: &mut [f32], index: usize, origin: f32, extent: f32, pos: f32, min: f32) {
+    let n = weights.len();
+    if index + 1 >= n {
+        return;
+    }
+    let available = extent - SPLIT * (n - 1) as f32;
+    let total: f32 = weights.iter().sum();
+    if available <= 0.0 || total <= 0.0 {
+        return;
+    }
+    let px_of = |w: f32| w / total * available;
+    let left: f32 = weights[..index].iter().map(|&w| px_of(w)).sum::<f32>() + SPLIT * index as f32;
+    let pair = weights[index] + weights[index + 1];
+    let pair_px = px_of(pair);
+    let min = min.min(pair_px / 2.0);
+    let first_px = (pos - origin - left - SPLIT / 2.0).clamp(min, pair_px - min);
+    weights[index] = first_px / available * total;
+    weights[index + 1] = pair - weights[index];
+}
+
 pub struct Workbench {
     pub panes: Vec<Entity<TerminalView>>,
     pub focused: usize,
@@ -222,6 +257,9 @@ pub struct Workbench {
     /// 使用者選過佈局就不再自動切換。
     layout_chosen: bool,
     inspector_tab: usize,
+    /// 欄寬、列高的權重；欄數或列數變了就回到平均。
+    col_weights: Vec<f32>,
+    row_weights: Vec<f32>,
     palette: Option<(Entity<Palette>, Subscription)>,
     /// 目前套用的設定、設定檔的修改時間、寫錯的項目（顯示在狀態列）。
     config: plume_config::Config,
@@ -263,6 +301,8 @@ impl Workbench {
             layout,
             layout_chosen: false,
             inspector_tab: 0,
+            col_weights: Vec::new(),
+            row_weights: Vec::new(),
             palette: None,
             config: plume_config::Config::default(),
             config_stamp: None,
@@ -776,6 +816,109 @@ impl Workbench {
             )
     }
 
+    /// 欄或列的權重；數量對不上（佈局或面板數變了）就是平均。
+    fn weights(&self, rows: bool, n: usize) -> Vec<f32> {
+        let w = if rows {
+            &self.row_weights
+        } else {
+            &self.col_weights
+        };
+        if w.len() == n {
+            w.clone()
+        } else {
+            vec![1.0; n]
+        }
+    }
+
+    /// 面板之間的分隔條：拖曳調整比例，雙擊回到平均。
+    fn render_split(&self, rows: bool, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = plume_kit::tokens(cx);
+        let drag = SplitDrag { rows, index };
+        let line = div()
+            .absolute()
+            .bg(color(t.color.line_control))
+            .invisible()
+            .group_hover("split", |s| s.visible());
+        let bar = div()
+            .id(("split", index + if rows { 1000 } else { 0 }))
+            .group("split")
+            .relative()
+            .flex_none()
+            .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if ev.click_count == 2 {
+                        if rows {
+                            this.row_weights.clear();
+                        } else {
+                            this.col_weights.clear();
+                        }
+                        cx.notify();
+                    }
+                }),
+            );
+        if rows {
+            bar.h(px(SPLIT)).w_full().cursor_row_resize().child(
+                line.left_0()
+                    .right_0()
+                    .top(px(SPLIT / 2.0 - 0.5))
+                    .h(px(1.0)),
+            )
+        } else {
+            bar.w(px(SPLIT)).h_full().cursor_col_resize().child(
+                line.top_0()
+                    .bottom_0()
+                    .left(px(SPLIT / 2.0 - 0.5))
+                    .w(px(1.0)),
+            )
+        }
+    }
+
+    fn on_split_drag(
+        &mut self,
+        ev: &DragMoveEvent<SplitDrag>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drag = *ev.drag(cx);
+        let vis = self.visible().len();
+        let cols = match self.layout {
+            Layout::Grid => Self::grid_cols(vis),
+            _ => vis.max(1),
+        };
+        let n = if drag.rows {
+            vis.div_ceil(cols).max(1)
+        } else {
+            cols
+        };
+        let mut w = self.weights(drag.rows, n);
+        let b = ev.bounds;
+        let f = |p: Pixels| f32::from(p);
+        if drag.rows {
+            drag_split(
+                &mut w,
+                drag.index,
+                f(b.origin.y),
+                f(b.size.height),
+                f(ev.event.position.y),
+                MIN_PANE_H,
+            );
+            self.row_weights = w;
+        } else {
+            drag_split(
+                &mut w,
+                drag.index,
+                f(b.origin.x),
+                f(b.size.width),
+                f(ev.event.position.x),
+                MIN_PANE_W,
+            );
+            self.col_weights = w;
+        }
+        cx.notify();
+    }
+
     fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = plume_kit::tokens(cx);
         let vis = self.visible();
@@ -783,15 +926,40 @@ impl Workbench {
             Layout::Grid => Self::grid_cols(vis.len()),
             _ => vis.len().max(1),
         };
-        let mut rows = div().flex().flex_col().flex_1().min_h_0().gap(px(12.0));
-        for chunk in vis.chunks(cols) {
-            let mut row = div().flex().flex_1().min_h_0().gap(px(12.0));
-            for &i in chunk {
-                row = row.child(self.render_pane(i, cx));
+        let n_rows = vis.len().div_ceil(cols).max(1);
+        let col_w = self.weights(false, cols);
+        let row_w = self.weights(true, n_rows);
+        let mut rows = div()
+            .id("stage-grid")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .on_drag_move(cx.listener(Self::on_split_drag));
+        for (r, chunk) in vis.chunks(cols).enumerate() {
+            if r > 0 {
+                rows = rows.child(self.render_split(true, r - 1, cx));
             }
-            // 最後一列不滿：補空位，面板寬度和上面一致。
-            for _ in chunk.len()..cols {
-                row = row.child(div().flex_1());
+            let mut row = div()
+                .flex()
+                .flex_basis(px(0.0))
+                .flex_grow(row_w[r])
+                .min_h_0();
+            for (c, &weight) in col_w.iter().enumerate() {
+                if c > 0 {
+                    row = row.child(self.render_split(false, c - 1, cx));
+                }
+                // 最後一列不滿：補空位，面板寬度和上面一致。
+                let cell = div()
+                    .flex()
+                    .flex_basis(px(0.0))
+                    .flex_grow(weight)
+                    .min_w_0()
+                    .min_h_0();
+                row = row.child(match chunk.get(c) {
+                    Some(&i) => cell.child(self.render_pane(i, cx)),
+                    None => cell,
+                });
             }
             rows = rows.child(row);
         }
@@ -1121,6 +1289,22 @@ mod tests {
         assert_eq!(pretty_keys("cmd-]"), "⌘]");
         assert_eq!(pretty_keys("cmd--"), "⌘-");
         assert_eq!(pretty_keys("ctrl-a k"), "⌃A K");
+    }
+
+    #[test]
+    fn dragging_a_split_moves_only_its_two_neighbours() {
+        // 三欄、總寬 1024：可分配 1000，每欄 333.3。
+        let mut w = vec![1.0, 1.0, 1.0];
+        // 把第 0 條拖到 x=400：第 0 欄變 394，第 1 欄補差，第 2 欄不動。
+        drag_split(&mut w, 0, 0.0, 1024.0, 400.0, 220.0);
+        let px: Vec<f32> = w.iter().map(|x| x / 3.0 * 1000.0).collect();
+        assert!((px[0] - 394.0).abs() < 0.5, "{px:?}");
+        assert!((px[2] - 333.33).abs() < 0.5, "{px:?}");
+        assert!((w.iter().sum::<f32>() - 3.0).abs() < 1e-4);
+        // 拖過頭：留最小寬度給右邊。
+        drag_split(&mut w, 0, 0.0, 1024.0, 2000.0, 220.0);
+        let px: Vec<f32> = w.iter().map(|x| x / 3.0 * 1000.0).collect();
+        assert!((px[1] - 220.0).abs() < 0.5, "{px:?}");
     }
 
     #[test]
