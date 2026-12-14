@@ -220,6 +220,9 @@ pub struct SpawnRequest {
     pub env: Vec<(String, String)>,
     pub cols: u16,
     pub rows: u16,
+    /// 保留的 scrollback 行數（要和客戶端還原快照時用的一致）。不給用 daemon 的預設。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrollback: Option<usize>,
 }
 
 /// daemon 送給客戶端的控制訊息。

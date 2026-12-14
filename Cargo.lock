@@ -3495,17 +3495,20 @@ name = "plume-app"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui",
  "gpui_platform",
  "gpui_platform_apple",
  "image",
  "log",
  "plume-config",
+ "plume-ipc",
  "plume-kit",
  "plume-proto",
  "plume-pty",
  "plume-session",
  "plume-term-view",
+ "serde_json",
 ]
 
 [[package]]

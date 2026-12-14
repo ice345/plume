@@ -147,6 +147,12 @@ impl Client {
         Ok(self.stream.try_clone()?)
     }
 
+    /// 拆開：socket、解碼器（可能已有讀進來的位元組）、等回覆時收到的信封。
+    /// GUI 握手後改用自己的讀寫執行緒。
+    pub fn into_parts(self) -> (UnixStream, Decoder, VecDeque<Envelope>) {
+        (self.stream, self.decoder, self.pending)
+    }
+
     fn read_envelope(&mut self) -> Result<Envelope> {
         let mut buf = [0u8; 64 * 1024];
         loop {

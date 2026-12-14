@@ -100,11 +100,15 @@ impl State {
         }
         let program = spec.program.to_string_lossy().into_owned();
         let size = GridSize::new(req.cols.max(2), req.rows.max(1));
+        let mut opts = self.opts.clone();
+        if let Some(lines) = req.scrollback {
+            opts.scrollback_lines = lines.clamp(100, 1_000_000);
+        }
         let session = Session::start(
             SessionId(id),
             spec,
             size,
-            self.opts.clone(),
+            opts,
             Some(self.session_events.clone()),
         )?;
         self.sessions.lock().unwrap().insert(
@@ -283,7 +287,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
     // 控制訊息優先、不限量；終端幀有上限：socket 寫不動時，壓力一路傳回會話，
     // 讓這個客戶端的佇列溢位、改收快照，而不是在 daemon 裡無限堆積。
     let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let (frames_tx, mut frames_rx) = mpsc::channel::<Vec<u8>>(16);
+    let (frames_tx, mut frames_rx) = mpsc::channel::<Vec<u8>>(4);
     let writer = tokio::spawn(async move {
         loop {
             let bytes = tokio::select! {

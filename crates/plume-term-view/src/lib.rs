@@ -64,6 +64,7 @@ impl Drop for TerminalView {
     /// 關掉 wire：接收工作手上也有一份，單純丟掉不會讓通道關閉。會話看到通道關了就結束子進程。
     fn drop(&mut self) {
         self.session.wire.close();
+        self.session.control.detach();
     }
 }
 

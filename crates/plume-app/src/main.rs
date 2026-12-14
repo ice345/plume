@@ -6,8 +6,14 @@
 //! plume --dark                   # 終端用 Plume Dark
 //! plume --cmd 'cat big.txt'      # 每個面板先跑這個指令（之後回到 shell）
 //! plume --bench 10               # 跑 10 秒，每秒印出聚焦面板的幀數與繪製時間，結束時印摘要後退出
+//! plume --bench 10 --daemon      # 同上，但會話經過 plumed
 //! ```
+//!
+//! 會話平常跑在 `plumed` 裡（找不到時自動啟動）：關掉 Plume，終端與代理繼續跑，下次打開接回來。
+//! `--bench`、`PLUME_DAEMON=0`，或 `plumed` 不在 `plume` 旁邊時，會話跑在 GUI 程序裡。
 
+#[cfg(unix)]
+mod remote;
 mod workbench;
 
 use std::time::Duration;
@@ -19,7 +25,7 @@ use gpui::{
 use gpui_platform::application;
 use plume_pty::Spawn;
 use plume_term_view::{TerminalStyle, TerminalTheme};
-use workbench::{KeyHints, Quit, Spawner, Workbench};
+use workbench::{Backend, KeyHints, Quit, Spawner, Workbench};
 
 #[derive(Debug, Clone)]
 struct Args {
@@ -29,6 +35,8 @@ struct Args {
     bench: Option<u64>,
     /// 量測打字延遲：焦點面板跑 shell，每 50ms 自動輸入一個字元（其他面板跑 --cmd）。
     typing: bool,
+    /// 量測時也經過 plumed（預設量測在 GUI 程序裡跑，和 M0、M1 的數字可比）。
+    daemon: bool,
 }
 
 fn parse_args() -> Args {
@@ -38,6 +46,7 @@ fn parse_args() -> Args {
         cmd: None,
         bench: None,
         typing: false,
+        daemon: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -53,9 +62,10 @@ fn parse_args() -> Args {
             "--cmd" => a.cmd = it.next(),
             "--bench" => a.bench = it.next().and_then(|v| v.parse().ok()),
             "--type" => a.typing = true,
+            "--daemon" => a.daemon = true,
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: plume [--panes N] [--dark] [--cmd CMD] [--bench SECONDS [--type]]"
+                    "usage: plume [--panes N] [--dark] [--cmd CMD] [--bench SECONDS [--type] [--daemon]]"
                 );
                 std::process::exit(0);
             }
@@ -63,6 +73,31 @@ fn parse_args() -> Args {
         }
     }
     a
+}
+
+/// 連上 plumed；不該或不能用 daemon 時回 None（會話改在 GUI 程序裡跑）。
+#[cfg(unix)]
+fn connect_daemon(
+    bench: bool,
+) -> Option<(remote::Remote, async_channel::Receiver<plume_ipc::Event>)> {
+    if bench || std::env::var("PLUME_DAEMON").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let plumed = std::env::current_exe().ok()?.with_file_name("plumed");
+    if !plumed.exists() {
+        log::warn!(
+            "找不到 {}：會話改在 Plume 裡跑，關掉就結束（`cargo build -p plume-daemon` 可以編出來）",
+            plumed.display()
+        );
+        return None;
+    }
+    match remote::Remote::connect(&plume_ipc::socket_path(), &plumed) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            log::error!("連不上 plumed，會話改在 Plume 裡跑：{e:#}");
+            None
+        }
+    }
 }
 
 fn spawn_spec(cmd: &Option<String>) -> Spawn {
@@ -240,12 +275,20 @@ fn main() {
                     terminal_theme_of(&config)
                 };
                 let style = style_of(&config);
+                let local = Backend::Local(plume_session::Options {
+                    scrollback_lines: config.terminal.scrollback,
+                    ..Default::default()
+                });
+                #[cfg(unix)]
+                let (backend, daemon_events) = match connect_daemon(args2.bench.is_some() && !args2.daemon) {
+                    Some((r, ev)) => (Backend::Daemon(r), Some(ev)),
+                    None => (local, None),
+                };
+                #[cfg(not(unix))]
+                let backend = local;
                 let mut spawner = Spawner {
                     style,
-                    options: plume_session::Options {
-                        scrollback_lines: config.terminal.scrollback,
-                        ..Default::default()
-                    },
+                    backend,
                     theme_follows_light: follows_light,
                     theme,
                     next_id: 1,
@@ -254,7 +297,30 @@ fn main() {
                 let bench = args2.bench;
                 cx.new(|cx| {
                     let mut panes = Vec::new();
+                    // 上次關掉 Plume 時 daemon 裡留下的會話：先接回來。
+                    #[cfg(unix)]
+                    if let Backend::Daemon(r) = &spawner.backend
+                        && bench.is_none()
+                    {
+                        let r = r.clone();
+                        let existing = r.list().unwrap_or_else(|e| {
+                            log::error!("無法列出會話：{e:#}");
+                            Vec::new()
+                        });
+                        for info in &existing {
+                            match spawner.reattach(info, cx) {
+                                Ok(p) => panes.push(p),
+                                Err(e) => log::error!("無法接回會話 {}：{e:#}", info.id),
+                            }
+                        }
+                        if !panes.is_empty() {
+                            log::info!("接回 {} 個會話（plumed pid {}）", panes.len(), r.daemon_pid());
+                        }
+                    }
                     for i in 0..args2.panes {
+                        if !panes.is_empty() && args2.cmd.is_none() && args2.panes == 1 {
+                            break;
+                        }
                         let spec = spawn_spec(if args2.typing && i == 0 {
                             &None
                         } else {
@@ -302,6 +368,10 @@ fn main() {
                     let mut wb =
                         Workbench::new(panes, spawner, bench.map(Duration::from_secs), cx);
                     wb.watch_config(config.clone(), &warnings, cx);
+                    #[cfg(unix)]
+                    if let Some(ev) = daemon_events {
+                        wb.watch_daemon(ev, window, cx);
+                    }
                     wb
                 })
             },

@@ -188,10 +188,19 @@ impl Layout {
     }
 }
 
+/// 會話跑在哪裡。
+pub enum Backend {
+    /// 在 GUI 程序裡（量測、找不到 plumed 時）：關掉 Plume，會話跟著結束。
+    Local(plume_session::Options),
+    /// 在 plumed 裡：關掉 Plume，會話與代理繼續跑，下次打開再接回來。
+    #[cfg(unix)]
+    Daemon(crate::remote::Remote),
+}
+
 /// 開新終端需要的東西。
 pub struct Spawner {
     pub style: TerminalStyle,
-    pub options: plume_session::Options,
+    pub backend: Backend,
     /// 終端主題跟著介面光線（設定檔的 `terminal.theme = "auto"`）。
     pub theme_follows_light: bool,
     pub theme: TerminalTheme,
@@ -204,13 +213,58 @@ impl Spawner {
         spec: Spawn,
         cx: &mut Context<Workbench>,
     ) -> anyhow::Result<Entity<TerminalView>> {
-        let id = SessionId(self.next_id);
-        self.next_id += 1;
-        let (handle, _join) =
-            plume_session::spawn(id, spec, GridSize::new(80, 24), self.options.clone())?;
+        let handle = match &self.backend {
+            Backend::Local(opts) => {
+                let id = SessionId(self.next_id);
+                self.next_id += 1;
+                plume_session::spawn(id, spec, GridSize::new(80, 24), opts.clone())?.0
+            }
+            #[cfg(unix)]
+            Backend::Daemon(r) => {
+                let id = r.spawn(&spec, self.style.scrollback)?;
+                r.attach(id)?
+            }
+        };
+        Ok(self.view(handle, None, cx))
+    }
+
+    /// 接回 daemon 裡已有的會話（上次關掉 Plume 時留下的）。
+    #[cfg(unix)]
+    pub fn reattach(
+        &mut self,
+        info: &plume_ipc::SessionInfo,
+        cx: &mut Context<Workbench>,
+    ) -> anyhow::Result<Entity<TerminalView>> {
+        let Backend::Daemon(r) = &self.backend else {
+            anyhow::bail!("沒有連上 plumed");
+        };
+        let handle = r.attach(info.id)?;
+        Ok(self.view(handle, info.exit_code, cx))
+    }
+
+    fn view(
+        &self,
+        handle: plume_session::SessionHandle,
+        exit_code: Option<i32>,
+        cx: &mut Context<Workbench>,
+    ) -> Entity<TerminalView> {
         let theme = self.theme.clone();
         let style = self.style.clone();
-        Ok(cx.new(|cx| TerminalView::new(handle, theme, &style, cx)))
+        cx.new(|cx| {
+            let mut v = TerminalView::new(handle, theme, &style, cx);
+            // 在 Plume 關著的時候就結束了：快照之後不會再收到結束幀。
+            v.exit_code = exit_code;
+            v
+        })
+    }
+
+    /// 使用者關掉面板：結束裡面的程式。進程內的會話在面板丟掉時自己結束。
+    pub fn close(&self, session: SessionId) {
+        match &self.backend {
+            Backend::Local(_) => {}
+            #[cfg(unix)]
+            Backend::Daemon(r) => r.kill(session.0),
+        }
     }
 }
 
@@ -265,6 +319,8 @@ pub struct Workbench {
     config: plume_config::Config,
     config_stamp: Option<SystemTime>,
     config_note: Option<SharedString>,
+    /// plumed 的連線斷了（會話還在 daemon 裡，重開 Plume 會接回來）。
+    daemon_lost: bool,
     focus: FocusHandle,
     spawner: Spawner,
     /// 工作區：目前就是啟動時的目錄。M2 起由 daemon 管理多個工作區。
@@ -310,6 +366,7 @@ impl Workbench {
             config: plume_config::Config::default(),
             config_stamp: None,
             config_note: None,
+            daemon_lost: false,
             focus: cx.focus_handle(),
             spawner,
             workspace: workspace.into(),
@@ -429,11 +486,18 @@ impl Workbench {
 
     /// 關掉焦點面板（結束裡面的程式）。最後一個面板關掉就結束 Plume。
     fn close_pane(&mut self, _: &ClosePane, window: &mut Window, cx: &mut Context<Self>) {
+        let i = self.focused;
+        let session = self.panes[i].read(cx).session_id();
+        self.spawner.close(session);
+        self.remove_pane(i, window, cx);
+    }
+
+    /// 拿掉第 i 個面板（不碰裡面的程式）。最後一個面板拿掉就結束 Plume。
+    fn remove_pane(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.panes.len() <= 1 {
             cx.quit();
             return;
         }
-        let i = self.focused;
         self.panes.remove(i);
         let n = self.panes.len();
         let fix = |j: usize| if j > i { j - 1 } else { j.min(n - 1) };
@@ -448,6 +512,41 @@ impl Workbench {
             self.layout = Layout::auto(n);
         }
         self.focus_pane(next, window, cx);
+    }
+
+    // ---------- plumed ----------
+
+    /// daemon 的事件：別處關掉的會話，面板跟著拿掉；連線斷了就在狀態列說。
+    #[cfg(unix)]
+    pub fn watch_daemon(
+        &mut self,
+        events: async_channel::Receiver<plume_ipc::Event>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(ev) = events.recv().await {
+                if let plume_ipc::Event::SessionClosed { session } = ev {
+                    let alive = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                        let found = wb
+                            .panes
+                            .iter()
+                            .position(|p| p.read(cx).session_id().0 == session);
+                        if let Some(i) = found {
+                            wb.remove_pane(i, window, cx);
+                        }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                }
+            }
+            let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                wb.daemon_lost = true;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ---------- 設定檔 ----------
@@ -516,7 +615,9 @@ impl Workbench {
                 p.update(cx, |v, cx| v.set_style(&style, cx));
             }
         }
-        self.spawner.options.scrollback_lines = new.terminal.scrollback;
+        if let Backend::Local(opts) = &mut self.spawner.backend {
+            opts.scrollback_lines = new.terminal.scrollback;
+        }
         if new.ui.light != plume_kit::light(cx) {
             self.set_light(new.ui.light, cx);
         }
@@ -1078,6 +1179,11 @@ impl Workbench {
             .whitespace_nowrap()
             .overflow_hidden()
             .child(format!("焦點 {}", roman(self.focused + 1)))
+            .children(self.daemon_lost.then(|| {
+                div()
+                    .text_color(color(t.color.state_error))
+                    .child("plumed 連線中斷：會話仍在背景，重開 Plume 會接回來")
+            }))
             .children(self.config_note.clone().map(|note| {
                 div()
                     .min_w_0()
@@ -1152,6 +1258,10 @@ impl Workbench {
             && self.started.elapsed() >= limit
         {
             self.print_bench_summary(cx);
+            // 量測開的會話不留在 daemon 裡。
+            for p in &self.panes {
+                self.spawner.close(p.read(cx).session_id());
+            }
             cx.quit();
         }
     }
