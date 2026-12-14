@@ -93,10 +93,12 @@
 | M1-02 | 佈局：單欄 / 並排 / 網格；分割比例可拖；焦點移動鍵位 | [ ] |
 | M1-03 | 終端：回滾與捲動、選取與複製、貼上（含 bracketed paste）、連結、搜尋 | [~] |
 | M1-04 | 字體：等寬字體設定、CJK 回退（PingFang TC）、連字開關、行高 | [~] |
-| M1-05 | 終端主題 Plume Light / Plume Dark；介面主題晨 / 午後 / 夜（`xtask tokens` 從 bluebird 生成） | [ ] |
+| M1-05 | 終端主題 Plume Light / Plume Dark；介面主題晨 / 午後 / 夜（`xtask tokens` 從 bluebird 生成） | [~] |
 | M1-06 | `plume-kit` 基礎組件：Row、QuietButton、Field、Tabs、Palette（命令面板）、HintBar | [ ] |
 | M1-07 | 設定檔（TOML）與鍵位表 | [~] |
 | M1-08 | 性能：非聚焦面板降頻、看不見的只解析不繪製；吞吐與幀時間基準進 CI | [ ] |
+
+M1-05 進度：`cargo xtask tokens` 呼叫 bluebird skill 的 `resolve.mjs --json`，生成 `plume-theme/src/tokens.rs`（晨、午後、夜的色票、光暈、窗光層、間距、圓角、陰影、動效）；`--check` 檢查漂移（skill 不在 git 裡，只能在本機跑）。設定檔 `[ui] light` 選光線，終端主題預設跟著走（只有夜用 Plume Dark）。字體手動對應到系統字型（skill 給的是網頁字體）。待做：介面套用 tokens（隨 M1-01、M1-06）。
 
 M1-07 進度：`~/.config/plume/config.toml`（`plume-config`）：字體、字級、行高、備援字體、終端主題、scrollback、鍵位（覆蓋、新增、空字串取消）；寫錯的項目只警告、沿用預設。待做：改了自動重新載入。M1-04 的字體設定由此完成一部分，待做：CJK 回退順序、連字開關。
 

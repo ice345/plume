@@ -51,6 +51,9 @@ GPUI 只出現在 `plume-term-view` 與 `plume-app`（之後加上 `plume-kit`�
 `~/.config/plume/config.toml`（Windows：`%APPDATA%\Plume\config.toml`），每一項都可以省略：
 
 ```toml
+[ui]
+light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）
+
 [font]
 family = "Menlo"
 size = 13
@@ -58,7 +61,7 @@ line_height = 1.35
 fallback = ["Symbols Nerd Font Mono"]
 
 [terminal]
-theme = "plume-light"   # 或 "plume-dark"
+theme = "auto"          # 跟著介面光線（只有夜用 plume-dark）；或 "plume-light"、"plume-dark"
 scrollback = 10000
 
 [keys]                  # 動作：plume::Quit / NextPane / PrevPane，terminal::Copy / Paste / SelectAll
@@ -67,4 +70,13 @@ scrollback = 10000
 ```
 
 寫錯的項目會在啟動時警告（`PLUME_LOG=warn`，預設就會印），並沿用預設值。
+
+## 介面 tokens
+
+`crates/plume-theme/src/tokens.rs` 由 bluebird 設計 skill 生成，不要手改：
+
+```sh
+cargo xtask tokens          # 重新生成（需要 Node ≥ 18，skill 放在 .agents/skills/bluebird-design-skill）
+cargo xtask tokens --check  # 檢查有沒有漂移
+```
 

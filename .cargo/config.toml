@@ -1,3 +1,7 @@
 # libghostty-vt：連結 scripts/bootstrap.sh 編譯好的官方 1.0.2 靜態庫（穩定 C ABI）。
 [env]
 GHOSTTY_DIR = { value = ".tools/ghostty-vt", relative = true }
+
+[alias]
+# cargo xtask tokens [--check]：從 bluebird 設計 skill 生成介面 tokens。
+xtask = "run -q -p xtask --"

@@ -13,8 +13,11 @@
 //! line_height = 1.35
 //! fallback = ["Symbols Nerd Font Mono"]
 //!
+//! [ui]
+//! light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）
+//!
 //! [terminal]
-//! theme = "plume-light"   # 或 "plume-dark"
+//! theme = "auto"          # auto：跟著介面光線（只有夜用 plume-dark）；或 "plume-light"、"plume-dark"
 //! scrollback = 10000
 //!
 //! [keys]
@@ -25,14 +28,21 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use plume_theme::Light;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
+    pub ui: UiConfig,
     pub font: FontConfig,
     pub terminal: TerminalConfig,
     /// 使用者的鍵位：按鍵 → 動作名稱（例如 `terminal::Copy`）；空字串表示取消預設鍵位。
     pub keys: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UiConfig {
+    pub light: Light,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,7 +64,8 @@ pub enum ThemeName {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TerminalConfig {
-    pub theme: ThemeName,
+    /// `None`：跟著介面光線（見 [`Config::terminal_theme`]）。
+    pub theme: Option<ThemeName>,
     /// 每個終端保留的 scrollback 行數。
     pub scrollback: usize,
 }
@@ -80,9 +91,22 @@ impl Default for FontConfig {
 impl Default for TerminalConfig {
     fn default() -> Self {
         Self {
-            theme: ThemeName::PlumeLight,
+            theme: None,
             scrollback: 10_000,
         }
+    }
+}
+
+impl Config {
+    /// 實際使用的終端主題：設定檔指定的，否則跟著介面光線（只有夜用深色）。
+    pub fn terminal_theme(&self) -> ThemeName {
+        self.terminal
+            .theme
+            .unwrap_or(if self.ui.light.dark_terminal() {
+                ThemeName::PlumeDark
+            } else {
+                ThemeName::PlumeLight
+            })
     }
 }
 
@@ -145,6 +169,7 @@ pub fn parse(text: &str) -> Loaded {
     };
     for (key, value) in root {
         match key.as_str() {
+            "ui" => read_ui(&mut config.ui, value, &mut warnings),
             "font" => read_font(&mut config.font, value, &mut warnings),
             "terminal" => read_terminal(&mut config.terminal, value, &mut warnings),
             "keys" => read_keys(&mut config.keys, value, &mut warnings),
@@ -199,6 +224,24 @@ fn in_range(
     }
 }
 
+fn read_ui(ui: &mut UiConfig, value: toml::Value, warnings: &mut Vec<String>) {
+    for (key, value) in table("ui", value, warnings) {
+        match key.as_str() {
+            "light" => {
+                if let Some(name) = get::<String>("ui", &key, value, warnings) {
+                    match Light::from_name(&name) {
+                        Some(l) => ui.light = l,
+                        None => warnings.push(format!(
+                            "ui.light = \"{name}\" 不存在（可用：morning、afternoon、night）"
+                        )),
+                    }
+                }
+            }
+            other => warnings.push(format!("不認得的設定 ui.{other}")),
+        }
+    }
+}
+
 fn read_font(font: &mut FontConfig, value: toml::Value, warnings: &mut Vec<String>) {
     for (key, value) in table("font", value, warnings) {
         match key.as_str() {
@@ -237,10 +280,11 @@ fn read_terminal(term: &mut TerminalConfig, value: toml::Value, warnings: &mut V
     for (key, value) in table("terminal", value, warnings) {
         match key.as_str() {
             "theme" => match get::<String>("terminal", &key, value, warnings).as_deref() {
-                Some("plume-light") => term.theme = ThemeName::PlumeLight,
-                Some("plume-dark") => term.theme = ThemeName::PlumeDark,
+                Some("auto") => term.theme = None,
+                Some("plume-light") => term.theme = Some(ThemeName::PlumeLight),
+                Some("plume-dark") => term.theme = Some(ThemeName::PlumeDark),
                 Some(other) => warnings.push(format!(
-                    "terminal.theme = \"{other}\" 不存在（可用：plume-light、plume-dark）"
+                    "terminal.theme = \"{other}\" 不存在（可用：auto、plume-light、plume-dark）"
                 )),
                 None => {}
             },
@@ -279,6 +323,9 @@ mod tests {
     fn reads_every_section() {
         let l = parse(
             r#"
+            [ui]
+            light = "afternoon"
+
             [font]
             family = "JetBrains Mono"
             size = 14
@@ -300,7 +347,9 @@ mod tests {
         assert_eq!(c.font.size, 14.0);
         assert_eq!(c.font.line_height, 1.2);
         assert_eq!(c.font.fallback, ["PingFang TC"]);
-        assert_eq!(c.terminal.theme, ThemeName::PlumeDark);
+        assert_eq!(c.ui.light, Light::Afternoon);
+        assert_eq!(c.terminal.theme, Some(ThemeName::PlumeDark));
+        assert_eq!(c.terminal_theme(), ThemeName::PlumeDark, "explicit wins");
         assert_eq!(c.terminal.scrollback, 50_000);
         assert_eq!(c.keys["cmd-shift-c"], "terminal::Copy");
         assert_eq!(c.keys["cmd-a"], "");
@@ -327,6 +376,19 @@ mod tests {
         assert_eq!(l.config.font.family, "Iosevka", "valid keys still apply");
         assert_eq!(l.config.terminal, d.terminal);
         assert_eq!(l.warnings.len(), 6, "{:#?}", l.warnings);
+    }
+
+    #[test]
+    fn terminal_theme_follows_the_light() {
+        let t = |text: &str| parse(text).config.terminal_theme();
+        assert_eq!(t(""), ThemeName::PlumeLight);
+        assert_eq!(t("[ui]\nlight = \"afternoon\""), ThemeName::PlumeLight);
+        assert_eq!(t("[ui]\nlight = \"night\""), ThemeName::PlumeDark);
+        assert_eq!(
+            t("[ui]\nlight = \"night\"\n[terminal]\ntheme = \"plume-light\""),
+            ThemeName::PlumeLight
+        );
+        assert_eq!(parse("[ui]\nlight = \"noon\"").warnings.len(), 1);
     }
 
     #[test]

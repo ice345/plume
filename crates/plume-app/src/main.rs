@@ -383,7 +383,7 @@ fn main() {
             },
             move |window, cx| {
                 let theme = if args2.dark
-                    || config.terminal.theme == plume_config::ThemeName::PlumeDark
+                    || config.terminal_theme() == plume_config::ThemeName::PlumeDark
                 {
                     TerminalTheme::plume_dark()
                 } else {
