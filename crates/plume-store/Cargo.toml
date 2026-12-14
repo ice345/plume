@@ -1,0 +1,17 @@
+[package]
+name = "plume-store"
+description = "Plume 的持久資料：工作區、終端、筆記（SQLite）與回滾快照（zstd）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+zstd.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true
