@@ -19,7 +19,7 @@ use gpui::{
 use gpui_platform::application;
 use plume_pty::Spawn;
 use plume_term_view::{TerminalStyle, TerminalTheme};
-use workbench::{Quit, Spawner, Workbench};
+use workbench::{KeyHints, Quit, Spawner, Workbench};
 
 #[derive(Debug, Clone)]
 struct Args {
@@ -119,6 +119,7 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-alt-right", "plume::FocusRight"),
     ("cmd-alt-up", "plume::FocusUp"),
     ("cmd-alt-down", "plume::FocusDown"),
+    ("cmd-k", "plume::OpenPalette"),
     ("cmd-t", "plume::NewPane"),
     ("cmd-w", "plume::ClosePane"),
     ("cmd-c", "terminal::Copy"),
@@ -126,34 +127,57 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-a", "terminal::SelectAll"),
 ];
 
+/// 動作的作用範圍：`terminal::` 只在終端裡、`field::` 只在輸入框裡，其他全域。
+fn scope(action: &str) -> &'static str {
+    if action.starts_with("terminal::") {
+        plume_term_view::KEY_CONTEXT
+    } else if action.starts_with("field::") {
+        plume_kit::field::KEY_CONTEXT
+    } else {
+        ""
+    }
+}
+
 /// 合併預設與使用者的鍵位並綁定；回傳寫錯的項目。
+///
+/// 同一個按鍵在不同範圍可以綁不同動作（終端的 ⌘C 與輸入框的 ⌘C）。使用者的鍵位覆蓋同範圍、
+/// 同按鍵的預設；空字串取消這個按鍵在所有範圍的預設。
 fn bind_keys(cx: &mut App, user: &std::collections::BTreeMap<String, String>) -> Vec<String> {
-    let mut map: std::collections::BTreeMap<String, String> = DEFAULT_KEYS
+    let mut map: std::collections::BTreeMap<(&'static str, String), String> = DEFAULT_KEYS
         .iter()
-        .map(|(k, a)| (k.to_string(), a.to_string()))
+        .chain(plume_kit::field::KEYS)
+        .map(|(k, a)| ((scope(a), k.to_string()), a.to_string()))
         .collect();
-    map.extend(user.iter().map(|(k, a)| (k.clone(), a.clone())));
-    let terminal = std::rc::Rc::new(
-        gpui::KeyBindingContextPredicate::parse(plume_term_view::KEY_CONTEXT)
-            .expect("valid key context"),
-    );
+    for (keys, action) in user {
+        if action.is_empty() {
+            map.retain(|(_, k), _| k != keys);
+        } else {
+            map.insert((scope(action), keys.clone()), action.clone());
+        }
+    }
     let mut warnings = Vec::new();
     let mut bindings = Vec::new();
-    for (keys, name) in map {
-        if name.is_empty() {
-            continue; // 取消這個預設鍵位
-        }
+    let mut hints = std::collections::HashMap::new();
+    for ((context, keys), name) in map {
         let Ok(action) = cx.build_action(&name, None) else {
             warnings.push(format!("[keys] \"{keys}\"：不認得的動作 {name}"));
             continue;
         };
-        let context = name.starts_with("terminal::").then(|| terminal.clone());
-        match KeyBinding::load(&keys, action, context, false, None, cx) {
-            Ok(b) => bindings.push(b),
+        let predicate = (!context.is_empty()).then(|| {
+            std::rc::Rc::new(
+                gpui::KeyBindingContextPredicate::parse(context).expect("valid key context"),
+            )
+        });
+        match KeyBinding::load(&keys, action, predicate, false, None, cx) {
+            Ok(b) => {
+                bindings.push(b);
+                hints.entry(name).or_insert(keys);
+            }
             Err(e) => warnings.push(format!("[keys] \"{keys}\"：按鍵寫法不對（{e}）")),
         }
     }
     cx.bind_keys(bindings);
+    cx.set_global(KeyHints(hints));
     warnings
 }
 

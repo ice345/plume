@@ -16,12 +16,17 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use std::collections::HashMap;
+
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton, SharedString,
-    StyleRefinement, Window, actions, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, FontWeight, Global, MouseButton, SharedString,
+    StyleRefinement, Subscription, Window, actions, div, prelude::*, px,
 };
 use plume_kit::plume_theme::{Light, fonts};
-use plume_kit::{QuietButton, Row, Segmented, Tabs, Tone, color, hair, numeral, roman};
+use plume_kit::{
+    Command, Palette, PaletteEvent, QuietButton, Row, Segmented, Tabs, Tone, color, hair, numeral,
+    roman,
+};
 use plume_proto::{GridSize, SessionId};
 use plume_pty::Spawn;
 use plume_term_view::{TerminalStyle, TerminalTheme, TerminalView, ViewStats};
@@ -29,10 +34,129 @@ use plume_term_view::{TerminalStyle, TerminalTheme, TerminalView, ViewStats};
 actions!(
     plume,
     [
-        Quit, NextPane, PrevPane, FocusLeft, FocusRight, FocusUp, FocusDown, NewPane, ClosePane,
-        LayoutSolo, LayoutDuet, LayoutGrid, CycleLight
+        Quit,
+        NextPane,
+        PrevPane,
+        FocusLeft,
+        FocusRight,
+        FocusUp,
+        FocusDown,
+        NewPane,
+        ClosePane,
+        LayoutSolo,
+        LayoutDuet,
+        LayoutGrid,
+        CycleLight,
+        LightMorning,
+        LightAfternoon,
+        LightNight,
+        OpenPalette
     ]
 );
+
+/// 動作 → 快捷鍵（`cmd-t`），由 app 綁定鍵位時記下，命令面板與狀態列顯示用。
+#[derive(Default)]
+pub struct KeyHints(pub HashMap<String, String>);
+
+impl Global for KeyHints {}
+
+/// `cmd-shift-t` → `⌘⇧T`；多段按鍵以空白分隔。
+pub fn pretty_keys(keys: &str) -> String {
+    keys.split(' ')
+        .map(|stroke| {
+            // 最後一段是鍵本身（可能就是 `-`），前面是修飾鍵。
+            let (mods, key) = match stroke.rsplit_once('-') {
+                Some((m, "")) => (m.strip_suffix('-').unwrap_or(m), "-"),
+                Some((m, k)) => (m, k),
+                None => ("", stroke),
+            };
+            let mut out: String = mods
+                .split('-')
+                .filter(|m| !m.is_empty())
+                .map(|m| match m {
+                    "cmd" => "⌘",
+                    "ctrl" => "⌃",
+                    "alt" => "⌥",
+                    "shift" => "⇧",
+                    "fn" => "fn ",
+                    _ => "",
+                })
+                .collect();
+            out.push_str(&match key {
+                "left" => "←".to_string(),
+                "right" => "→".to_string(),
+                "up" => "↑".to_string(),
+                "down" => "↓".to_string(),
+                "enter" => "↵".to_string(),
+                "escape" => "Esc".to_string(),
+                "space" => "Space".to_string(),
+                "backspace" => "⌫".to_string(),
+                k => k.to_uppercase(),
+            });
+            out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn hint(cx: &App, action: &str) -> Option<String> {
+    cx.try_global::<KeyHints>()
+        .and_then(|h| h.0.get(action))
+        .map(|k| pretty_keys(k))
+}
+
+/// 命令面板裡的命令。
+fn commands(cx: &App) -> Vec<Command> {
+    let c =
+        |action: &'static str, group: &'static str, title: &'static str, words: &'static str| {
+            let cmd = Command::new(action, group, title).keywords(words);
+            match hint(cx, action) {
+                Some(k) => cmd.keys(k),
+                None => cmd,
+            }
+        };
+    vec![
+        c(
+            "plume::NewPane",
+            "終端",
+            "新增終端",
+            "new terminal pane tab",
+        ),
+        c("plume::ClosePane", "終端", "關閉終端", "close kill"),
+        c("plume::NextPane", "終端", "下一個終端", "next focus"),
+        c("plume::PrevPane", "終端", "上一個終端", "previous focus"),
+        c("plume::LayoutSolo", "佈局", "單欄", "solo single layout"),
+        c(
+            "plume::LayoutDuet",
+            "佈局",
+            "並排",
+            "duet split side divisi layout",
+        ),
+        c("plume::LayoutGrid", "佈局", "網格", "grid tutti layout"),
+        c("terminal::Copy", "編輯", "複製", "copy"),
+        c("terminal::Paste", "編輯", "貼上", "paste"),
+        c("terminal::SelectAll", "編輯", "全選", "select all"),
+        c(
+            "plume::LightMorning",
+            "光線",
+            "晨",
+            "morning glass light theme",
+        ),
+        c(
+            "plume::LightAfternoon",
+            "光線",
+            "午後",
+            "afternoon warm light theme",
+        ),
+        c(
+            "plume::LightNight",
+            "光線",
+            "夜",
+            "night dusk dark theme 深色",
+        ),
+        c("plume::Quit", "Plume", "結束 Plume", "quit exit"),
+    ]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
@@ -97,6 +221,7 @@ pub struct Workbench {
     /// 使用者選過佈局就不再自動切換。
     layout_chosen: bool,
     inspector_tab: usize,
+    palette: Option<(Entity<Palette>, Subscription)>,
     focus: FocusHandle,
     spawner: Spawner,
     /// 工作區：目前就是啟動時的目錄。M2 起由 daemon 管理多個工作區。
@@ -133,6 +258,7 @@ impl Workbench {
             layout,
             layout_chosen: false,
             inspector_tab: 0,
+            palette: None,
             focus: cx.focus_handle(),
             spawner,
             workspace: workspace.into(),
@@ -268,6 +394,51 @@ impl Workbench {
             self.layout = Layout::auto(n);
         }
         self.focus_pane(next, window, cx);
+    }
+
+    // ---------- 命令面板 ----------
+
+    fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((p, _)) = &self.palette {
+            window.focus(&p.focus_handle(cx), cx);
+            return;
+        }
+        let commands = commands(cx);
+        let palette = cx.new(|cx| Palette::new(commands, window, cx));
+        let sub = cx.subscribe_in(
+            &palette,
+            window,
+            |this, _, ev: &PaletteEvent, window, cx| match ev {
+                PaletteEvent::Run(name) => this.run_command(name, window, cx),
+                PaletteEvent::Dismiss => this.close_palette(window, cx),
+            },
+        );
+        window.focus(&palette.focus_handle(cx), cx);
+        self.palette = Some((palette, sub));
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            let h = self.panes[self.focused].read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+            cx.notify();
+        }
+    }
+
+    /// 關掉面板，把動作送到焦點面板（終端的動作在那裡處理，其他的往上傳到 Workbench）。
+    fn run_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        match cx.build_action(name, None) {
+            Ok(action) => {
+                // 延後到這次更新結束：動作可能冒泡回 Workbench 自己，同步送會重入。
+                let h = self.panes[self.focused].read(cx).focus_handle(cx);
+                window.defer(cx, move |window, cx| {
+                    h.dispatch_action(&*action, window, cx)
+                });
+            }
+            Err(e) => log::warn!("命令面板：無法執行 {name}：{e}"),
+        }
     }
 
     // ---------- 佈局與光線 ----------
@@ -655,14 +826,16 @@ impl Workbench {
                     ),
             )
             .child(
-                div()
-                    .ml_auto()
-                    .flex()
-                    .gap(px(12.0))
-                    .child("⌘T 新增")
-                    .child("⌘W 關閉")
-                    .child("⌘[ ⌘] 切換")
-                    .child("⌘⌥←→↑↓ 移動焦點"),
+                div().ml_auto().flex().gap(px(12.0)).children(
+                    [
+                        ("plume::OpenPalette", "命令"),
+                        ("plume::NewPane", "新增"),
+                        ("plume::ClosePane", "關閉"),
+                        ("plume::NextPane", "下一個"),
+                    ]
+                    .into_iter()
+                    .filter_map(|(a, label)| hint(cx, a).map(|k| format!("{k} {label}"))),
+                ),
             )
     }
 
@@ -790,6 +963,14 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &LayoutDuet, _, cx| this.set_layout(Layout::Duet, cx)))
             .on_action(cx.listener(|this, _: &LayoutGrid, _, cx| this.set_layout(Layout::Grid, cx)))
             .on_action(cx.listener(Self::cycle_light))
+            .on_action(
+                cx.listener(|this, _: &LightMorning, _, cx| this.set_light(Light::Morning, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &LightAfternoon, _, cx| this.set_light(Light::Afternoon, cx)),
+            )
+            .on_action(cx.listener(|this, _: &LightNight, _, cx| this.set_light(Light::Night, cx)))
+            .on_action(cx.listener(Self::open_palette))
             .child(plume_kit::paper(t, window.viewport_size()))
             .child(self.render_app_bar(cx))
             .child(
@@ -802,6 +983,16 @@ impl Render for Workbench {
                     .child(self.render_inspector(cx)),
             )
             .child(self.render_status(cx))
+            .children(self.palette.as_ref().map(|(p, _)| {
+                div()
+                    .absolute()
+                    .top(px(60.0))
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(p.clone())
+            }))
     }
 }
 
@@ -822,6 +1013,16 @@ fn tilde(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_pretty() {
+        assert_eq!(pretty_keys("cmd-t"), "⌘T");
+        assert_eq!(pretty_keys("cmd-shift-c"), "⌘⇧C");
+        assert_eq!(pretty_keys("cmd-alt-left"), "⌘⌥←");
+        assert_eq!(pretty_keys("cmd-]"), "⌘]");
+        assert_eq!(pretty_keys("cmd--"), "⌘-");
+        assert_eq!(pretty_keys("ctrl-a k"), "⌃A K");
+    }
 
     #[test]
     fn auto_layout_follows_pane_count() {

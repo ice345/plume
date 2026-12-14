@@ -64,9 +64,9 @@ fallback = ["Symbols Nerd Font Mono"]
 theme = "auto"          # 跟著介面光線（只有夜用 plume-dark）；或 "plume-light"、"plume-dark"
 scrollback = 10000
 
-[keys]                  # 動作：plume::Quit / NextPane / PrevPane，terminal::Copy / Paste / SelectAll
+[keys]                  # 動作名稱見 crates/plume-app/src/main.rs 的 DEFAULT_KEYS 與 plume-kit 的 field::KEYS
 "cmd-shift-c" = "terminal::Copy"
-"cmd-a" = ""            # 空字串：取消預設鍵位
+"cmd-a" = ""            # 空字串：取消這個按鍵的預設鍵位（終端與輸入框都取消）
 ```
 
 寫錯的項目會在啟動時警告（`PLUME_LOG=warn`，預設就會印），並沿用預設值。

@@ -5,13 +5,18 @@
 //!
 //! 樣式對照原型 `design/prototype/index.html`：`.quiet`、`.seg`、`.tabs`、`.trow`、`.hint`、`kbd`、`.pane`。
 
+pub mod field;
+pub mod palette;
+
 use std::rc::Rc;
 
+pub use field::{Field, FieldEvent};
 use gpui::{
     App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Global, Hsla, IntoElement, Pixels,
     RenderOnce, SharedString, Size, Window, div, linear_color_stop, linear_gradient, point,
     prelude::*, px, transparent_black,
 };
+pub use palette::{Command, Palette, PaletteEvent};
 pub use plume_theme;
 use plume_theme::{Light, Rgb, SHAPE, Shadow, Tint, UiTokens, fonts};
 
