@@ -1,12 +1,28 @@
 //! `plumed`：Plume 的常駐程序。通常由 GUI 或 CLI 在需要時自動啟動。
 //!
-//! 用法：`plumed [--version]`。socket 位置見 `plume_ipc::socket_path`（`PLUME_SOCKET` 可覆蓋）。
-//! log 層級由 `PLUME_LOG` 決定（預設 info）。
+//! 用法：
+//!
+//! ```text
+//! plumed [--version]
+//! plumed launchagent print|install|uninstall|status   # macOS：登入時啟動、當掉自動重啟
+//! ```
+//!
+//! socket 位置見 `plume_ipc::socket_path`（`PLUME_SOCKET` 可覆蓋）。log 層級由 `PLUME_LOG` 決定（預設 info）。
 
 fn main() {
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("plumed {}", env!("CARGO_PKG_VERSION"));
         return;
+    }
+    if args.first().map(String::as_str) == Some("launchagent") {
+        #[cfg(target_os = "macos")]
+        std::process::exit(launchagent(args.get(1).map(String::as_str)));
+        #[cfg(not(target_os = "macos"))]
+        {
+            eprintln!("plumed launchagent 只在 macOS 上有");
+            std::process::exit(2);
+        }
     }
     init_log();
     #[cfg(unix)]
@@ -63,6 +79,83 @@ mod unix {
                 log::error!("{e:#}");
                 1
             }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn launchagent(cmd: Option<&str>) -> i32 {
+    use plume_daemon::launchagent as la;
+    let socket = plume_ipc::socket_path();
+    let (plumed, dir) = match (std::env::current_exe(), la::agents_dir()) {
+        (Ok(p), Ok(d)) => (p, d),
+        (Err(e), _) => {
+            eprintln!("找不到 plumed 自己的路徑：{e}");
+            return 1;
+        }
+        (_, Err(e)) => {
+            eprintln!("{e:#}");
+            return 1;
+        }
+    };
+    match cmd {
+        Some("print") => {
+            let custom = std::env::var_os("PLUME_SOCKET").is_some();
+            let log = plume_ipc::sibling(&socket, "plumed.log");
+            print!(
+                "{}",
+                la::plist(&plumed, &log, custom.then_some(socket.as_path()))
+            );
+            0
+        }
+        Some("install") => match la::install(&plumed, &dir, &socket, true) {
+            Ok(p) => {
+                println!(
+                    "已安裝 {}：登入時啟動 plumed，當掉時自動重啟。",
+                    p.display()
+                );
+                println!("移除：plumed launchagent uninstall");
+                0
+            }
+            Err(e) => {
+                eprintln!("plumed launchagent install：{e:#}");
+                1
+            }
+        },
+        Some("uninstall") => match la::uninstall(&dir, true) {
+            Ok(true) => {
+                println!(
+                    "已移除 {}（plumed 與它的會話已結束）。",
+                    la::plist_path(&dir).display()
+                );
+                0
+            }
+            Ok(false) => {
+                println!("沒有安裝。");
+                0
+            }
+            Err(e) => {
+                eprintln!("plumed launchagent uninstall：{e:#}");
+                1
+            }
+        },
+        Some("status") => {
+            let installed = la::plist_path(&dir).is_file();
+            println!(
+                "plist {}：{}；launchd：{}",
+                la::plist_path(&dir).display(),
+                if installed { "有" } else { "沒有" },
+                if la::loaded() {
+                    "已載入"
+                } else {
+                    "未載入"
+                }
+            );
+            0
+        }
+        _ => {
+            eprintln!("用法：plumed launchagent print|install|uninstall|status");
+            2
         }
     }
 }

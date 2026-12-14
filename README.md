@@ -13,7 +13,8 @@
 ```bash
 scripts/bootstrap.sh      # 一次即可：下載 Zig 0.17.1，編譯官方 libghostty-vt 1.0.2 到 .tools/ghostty-vt
 cargo test --workspace    # 協議、PTY、引擎一致性、會話端到端
-cargo run -p plume-app --release -- --panes 4
+cargo build --release -p plume-app -p plume-daemon   # plume 與 plumed 要放在同一個目錄
+target/release/plume --panes 4
 ```
 
 `bootstrap.sh` 不動系統環境，所有工具都在 `.tools/`（已列入 `.gitignore`）；libghostty 用官方依賴包離線建置。
@@ -29,9 +30,31 @@ plume --dark                   終端用 Plume Dark
 plume --cmd 'cat big.txt'      每個面板先跑這個指令，之後回到 shell
 plume --bench 10               跑 10 秒，每秒印出聚焦面板的幀數、繪製時間、檢查點結果
 plume --bench 10 --type        同上，焦點面板自動打字，量測「輸入 → 回顯上屏」延遲（p50 / p99）
+plume --bench 10 --daemon      同上，但會話經過 plumed（不加時量測在 GUI 程序裡跑，和 M0、M1 的數字可比）
 ```
 
 `scripts/m0-measure.sh` 一次跑完 M0 的 GUI 量測與截圖（8 面板 + 打字延遲、設計可行性範例），結果寫到 `docs/m0/`。需要解鎖的螢幕與「螢幕錄製」權限。
+
+## plumed 與命令列
+
+終端會話跑在 `plumed` 裡：關掉 Plume，終端與代理繼續跑，下次打開自動接回（⌘W 關面板才會結束程式）。
+`plume` 找不到 daemon 時會自己啟動同一個目錄裡的 `plumed`。socket 在 `~/Library/Application Support/Plume/plumed.sock`
+（目錄 0700、socket 0600），`PLUME_SOCKET` 可以改；`PLUME_DAEMON=0` 讓 GUI 不用 daemon。
+
+想在登入時就啟動 plumed（當掉時 launchd 會重新啟動它）：`plumed launchagent install`，移除用 `plumed launchagent uninstall`。
+
+命令列給代理與腳本用（`plume help` 看全部）：
+
+```sh
+id=$(plume spawn -- cargo test)       # 開一個會話，印出 ID；開著的 Plume 會多一個面板
+plume wait $id --text "test result"   # 等畫面出現某段字
+plume capture $id --json              # 畫面文字（--all 含 scrollback）
+plume send $id --enter "q"            # 輸入
+plume wait $id; echo $?               # 等程式結束，傳回它的結束碼
+plume kill $id                        # 結束程式並關閉會話
+```
+
+結束碼：0 成功、1 錯誤、2 用法錯誤、3 plumed 沒有在跑、4 沒有這個會話、124 逾時；`wait` 傳回程式的結束碼（被訊號結束是 128 + 訊號編號）。
 
 ## 結構
 
@@ -40,9 +63,11 @@ plume --bench 10 --type        同上，焦點面板自動打字，量測「輸�
 | `plume-proto` | `TerminalFrame`（sequence / generation / 檢查點）、編解碼、送出端佇列、接收端狀態機 | — |
 | `plume-pty` | PTY：macOS openpty、Windows ConPTY | — |
 | `plume-vt` | `VtEngine` trait 與 libghostty-vt 實作（快照、網格雜湊） | — |
-| `plume-session` | 一個終端會話：PTY + 權威引擎 + 序號器 + 佇列（M2 搬進 `plumed`） | — |
+| `plume-session` | 一個終端會話：PTY + 權威引擎 + 序號器 + 每個客戶端一個佇列 | — |
+| `plume-ipc` | 和 plumed 說話的協議（控制 JSON、終端幀、輸入）與阻塞式客戶端 | — |
+| `plume-daemon` | `plumed`：持有所有會話、多客戶端、LaunchAgent | — |
 | `plume-term-view` | GPUI 終端元素：網格、游標、輸入法、鍵盤編碼、終端主題 | ✓ |
-| `plume-app` | GUI（目前是 M0 探針） | ✓ |
+| `plume-app` | GUI 與 `plume` 命令列 | ✓ |
 
 GPUI 只出現在 `plume-term-view` 與 `plume-app`（之後加上 `plume-kit`）。
 
