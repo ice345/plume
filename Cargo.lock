@@ -3500,10 +3500,20 @@ dependencies = [
  "gpui_platform_apple",
  "image",
  "log",
+ "plume-config",
  "plume-proto",
  "plume-pty",
  "plume-session",
  "plume-term-view",
+]
+
+[[package]]
+name = "plume-config"
+version = "0.0.1"
+dependencies = [
+ "dirs",
+ "serde",
+ "toml 0.8.23",
 ]
 
 [[package]]

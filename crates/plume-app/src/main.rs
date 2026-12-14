@@ -18,7 +18,7 @@ use gpui::{
 use gpui_platform::application;
 use plume_proto::{GridSize, SessionId};
 use plume_pty::Spawn;
-use plume_term_view::{TerminalTheme, TerminalView, ViewStats};
+use plume_term_view::{TerminalStyle, TerminalTheme, TerminalView, ViewStats};
 
 actions!(plume, [Quit, NextPane, PrevPane]);
 
@@ -321,22 +321,57 @@ pub fn init_log() {
     }
 }
 
+/// 預設鍵位：(按鍵, 動作名稱)。`terminal::` 開頭的動作只在終端裡有效。
+/// 設定檔的 `[keys]` 可以覆蓋（同一個按鍵）、新增，或用空字串取消。
+const DEFAULT_KEYS: &[(&str, &str)] = &[
+    ("cmd-q", "plume::Quit"),
+    ("cmd-]", "plume::NextPane"),
+    ("cmd-[", "plume::PrevPane"),
+    ("cmd-c", "terminal::Copy"),
+    ("cmd-v", "terminal::Paste"),
+    ("cmd-a", "terminal::SelectAll"),
+];
+
+/// 合併預設與使用者的鍵位並綁定；回傳寫錯的項目。
+fn bind_keys(cx: &mut App, user: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    let mut map: std::collections::BTreeMap<String, String> = DEFAULT_KEYS
+        .iter()
+        .map(|(k, a)| (k.to_string(), a.to_string()))
+        .collect();
+    map.extend(user.iter().map(|(k, a)| (k.clone(), a.clone())));
+    let terminal = std::rc::Rc::new(
+        gpui::KeyBindingContextPredicate::parse(plume_term_view::KEY_CONTEXT)
+            .expect("valid key context"),
+    );
+    let mut warnings = Vec::new();
+    let mut bindings = Vec::new();
+    for (keys, name) in map {
+        if name.is_empty() {
+            continue; // 取消這個預設鍵位
+        }
+        let Ok(action) = cx.build_action(&name, None) else {
+            warnings.push(format!("[keys] \"{keys}\"：不認得的動作 {name}"));
+            continue;
+        };
+        let context = name.starts_with("terminal::").then(|| terminal.clone());
+        match KeyBinding::load(&keys, action, context, false, None, cx) {
+            Ok(b) => bindings.push(b),
+            Err(e) => warnings.push(format!("[keys] \"{keys}\"：按鍵寫法不對（{e}）")),
+        }
+    }
+    cx.bind_keys(bindings);
+    warnings
+}
+
 fn main() {
     init_log();
     let args = parse_args();
+    let loaded = plume_config::load();
     application().run(move |cx: &mut App| {
-        cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-]", NextPane, None),
-            KeyBinding::new("cmd-[", PrevPane, None),
-            KeyBinding::new("cmd-c", plume_term_view::Copy, Some(plume_term_view::KEY_CONTEXT)),
-            KeyBinding::new("cmd-v", plume_term_view::Paste, Some(plume_term_view::KEY_CONTEXT)),
-            KeyBinding::new(
-                "cmd-a",
-                plume_term_view::SelectAll,
-                Some(plume_term_view::KEY_CONTEXT),
-            ),
-        ]);
+        let config = loaded.config.clone();
+        for w in loaded.warnings.iter().chain(&bind_keys(cx, &config.keys)) {
+            log::warn!("設定：{w}");
+        }
         cx.on_action(|_: &Quit, cx| cx.quit());
 
         let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
@@ -347,10 +382,23 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                let theme = if args2.dark {
+                let theme = if args2.dark
+                    || config.terminal.theme == plume_config::ThemeName::PlumeDark
+                {
                     TerminalTheme::plume_dark()
                 } else {
                     TerminalTheme::plume_light()
+                };
+                let style = TerminalStyle {
+                    font_family: config.font.family.clone(),
+                    font_size: config.font.size,
+                    line_height: config.font.line_height,
+                    fallback: config.font.fallback.clone(),
+                    scrollback: config.terminal.scrollback,
+                };
+                let session_options = plume_session::Options {
+                    scrollback_lines: config.terminal.scrollback,
+                    ..Default::default()
                 };
                 let mut panes = Vec::new();
                 for i in 0..args2.panes {
@@ -362,11 +410,11 @@ fn main() {
                             &args2.cmd
                         }),
                         GridSize::new(80, 24),
-                        plume_session::Options::default(),
+                        session_options.clone(),
                     )
                     .expect("spawn session");
                     let theme = theme.clone();
-                    panes.push(cx.new(|cx| TerminalView::new(handle, theme, cx)));
+                    panes.push(cx.new(|cx| TerminalView::new(handle, theme, &style, cx)));
                 }
                 let first = panes[0].read(cx).focus_handle(cx);
                 window.focus(&first, cx);

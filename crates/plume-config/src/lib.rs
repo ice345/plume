@@ -1,0 +1,338 @@
+//! 設定檔。
+//!
+//! 位置：macOS 與 Linux 是 `~/.config/plume/config.toml`（有 `XDG_CONFIG_HOME` 就用它），
+//! Windows 是 `%APPDATA%\Plume\config.toml`。檔案不存在就全用預設值。
+//!
+//! 每一項都可以省略。寫錯的項目（型別不對、超出範圍、不認得的鍵）只會產生警告並沿用預設值，
+//! 不會讓程式起不來。
+//!
+//! ```toml
+//! [font]
+//! family = "Menlo"
+//! size = 13
+//! line_height = 1.35
+//! fallback = ["Symbols Nerd Font Mono"]
+//!
+//! [terminal]
+//! theme = "plume-light"   # 或 "plume-dark"
+//! scrollback = 10000
+//!
+//! [keys]
+//! "cmd-shift-c" = "terminal::Copy"
+//! "cmd-a" = ""            # 空字串：取消這個預設鍵位
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Config {
+    pub font: FontConfig,
+    pub terminal: TerminalConfig,
+    /// 使用者的鍵位：按鍵 → 動作名稱（例如 `terminal::Copy`）；空字串表示取消預設鍵位。
+    pub keys: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontConfig {
+    pub family: String,
+    /// 點數。
+    pub size: f32,
+    /// 行高是字級的幾倍。
+    pub line_height: f32,
+    /// 主字體缺字時依序找的字體（例如 Nerd Font 的圖示）。
+    pub fallback: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeName {
+    PlumeLight,
+    PlumeDark,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalConfig {
+    pub theme: ThemeName,
+    /// 每個終端保留的 scrollback 行數。
+    pub scrollback: usize,
+}
+
+impl Default for FontConfig {
+    fn default() -> Self {
+        Self {
+            family: "Menlo".into(),
+            size: 13.0,
+            line_height: 1.35,
+            fallback: [
+                "Symbols Nerd Font Mono",
+                "Hack Nerd Font Mono",
+                "JetBrainsMono Nerd Font Mono",
+                "MesloLGS NF",
+            ]
+            .map(String::from)
+            .to_vec(),
+        }
+    }
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeName::PlumeLight,
+            scrollback: 10_000,
+        }
+    }
+}
+
+/// 讀進來的設定，加上給使用者看的警告。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    pub config: Config,
+    pub warnings: Vec<String>,
+}
+
+/// 設定檔的位置。
+pub fn path() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return dirs::config_dir().map(|d| d.join("Plume").join("config.toml"));
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+        .map(|d| d.join("plume").join("config.toml"))
+}
+
+/// 讀設定檔；不存在就回傳預設值。
+pub fn load() -> Loaded {
+    let Some(path) = path() else {
+        return Loaded {
+            config: Config::default(),
+            warnings: vec!["找不到家目錄，使用預設設定".into()],
+        };
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let mut loaded = parse(&text);
+            for w in &mut loaded.warnings {
+                *w = format!("{}：{w}", path.display());
+            }
+            loaded
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded {
+            config: Config::default(),
+            warnings: Vec::new(),
+        },
+        Err(e) => Loaded {
+            config: Config::default(),
+            warnings: vec![format!("{}：讀不到（{e}），使用預設設定", path.display())],
+        },
+    }
+}
+
+/// 解析設定檔內容。
+pub fn parse(text: &str) -> Loaded {
+    let mut warnings = Vec::new();
+    let mut config = Config::default();
+    let root: toml::Table = match text.parse() {
+        Ok(t) => t,
+        Err(e) => {
+            warnings.push(format!("TOML 格式錯誤，使用預設設定：{}", e.message()));
+            return Loaded { config, warnings };
+        }
+    };
+    for (key, value) in root {
+        match key.as_str() {
+            "font" => read_font(&mut config.font, value, &mut warnings),
+            "terminal" => read_terminal(&mut config.terminal, value, &mut warnings),
+            "keys" => read_keys(&mut config.keys, value, &mut warnings),
+            other => warnings.push(format!("不認得的區段 [{other}]")),
+        }
+    }
+    Loaded { config, warnings }
+}
+
+fn table(section: &str, value: toml::Value, warnings: &mut Vec<String>) -> toml::Table {
+    match value {
+        toml::Value::Table(t) => t,
+        _ => {
+            warnings.push(format!("[{section}] 應該是一個區段"));
+            toml::Table::new()
+        }
+    }
+}
+
+/// 讀一個值；型別不對就記警告、回傳 None（沿用預設值）。
+fn get<T: for<'de> Deserialize<'de>>(
+    section: &str,
+    key: &str,
+    value: toml::Value,
+    warnings: &mut Vec<String>,
+) -> Option<T> {
+    match value.try_into() {
+        Ok(v) => Some(v),
+        Err(_) => {
+            warnings.push(format!("{section}.{key} 的型別不對，沿用預設值"));
+            None
+        }
+    }
+}
+
+fn in_range(
+    section: &str,
+    key: &str,
+    v: f32,
+    range: std::ops::RangeInclusive<f32>,
+    warnings: &mut Vec<String>,
+) -> Option<f32> {
+    if range.contains(&v) {
+        Some(v)
+    } else {
+        warnings.push(format!(
+            "{section}.{key} = {v} 超出範圍 {}–{}，沿用預設值",
+            range.start(),
+            range.end()
+        ));
+        None
+    }
+}
+
+fn read_font(font: &mut FontConfig, value: toml::Value, warnings: &mut Vec<String>) {
+    for (key, value) in table("font", value, warnings) {
+        match key.as_str() {
+            "family" => {
+                if let Some(v) =
+                    get::<String>("font", &key, value, warnings).filter(|v| !v.trim().is_empty())
+                {
+                    font.family = v;
+                }
+            }
+            "size" => {
+                if let Some(v) = get::<f32>("font", &key, value, warnings)
+                    .and_then(|v| in_range("font", "size", v, 6.0..=72.0, warnings))
+                {
+                    font.size = v;
+                }
+            }
+            "line_height" => {
+                if let Some(v) = get::<f32>("font", &key, value, warnings)
+                    .and_then(|v| in_range("font", "line_height", v, 1.0..=2.5, warnings))
+                {
+                    font.line_height = v;
+                }
+            }
+            "fallback" => {
+                if let Some(v) = get::<Vec<String>>("font", &key, value, warnings) {
+                    font.fallback = v;
+                }
+            }
+            other => warnings.push(format!("不認得的設定 font.{other}")),
+        }
+    }
+}
+
+fn read_terminal(term: &mut TerminalConfig, value: toml::Value, warnings: &mut Vec<String>) {
+    for (key, value) in table("terminal", value, warnings) {
+        match key.as_str() {
+            "theme" => match get::<String>("terminal", &key, value, warnings).as_deref() {
+                Some("plume-light") => term.theme = ThemeName::PlumeLight,
+                Some("plume-dark") => term.theme = ThemeName::PlumeDark,
+                Some(other) => warnings.push(format!(
+                    "terminal.theme = \"{other}\" 不存在（可用：plume-light、plume-dark）"
+                )),
+                None => {}
+            },
+            "scrollback" => match get::<i64>("terminal", &key, value, warnings) {
+                Some(v) if (0..=1_000_000).contains(&v) => term.scrollback = v as usize,
+                Some(v) => warnings.push(format!(
+                    "terminal.scrollback = {v} 超出範圍 0–1000000，沿用預設值"
+                )),
+                None => {}
+            },
+            other => warnings.push(format!("不認得的設定 terminal.{other}")),
+        }
+    }
+}
+
+fn read_keys(keys: &mut BTreeMap<String, String>, value: toml::Value, warnings: &mut Vec<String>) {
+    for (key, value) in table("keys", value, warnings) {
+        if let Some(action) = get::<String>("keys", &key, value, warnings) {
+            keys.insert(key, action);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_file_is_all_defaults() {
+        let l = parse("");
+        assert_eq!(l.config, Config::default());
+        assert!(l.warnings.is_empty());
+    }
+
+    #[test]
+    fn reads_every_section() {
+        let l = parse(
+            r#"
+            [font]
+            family = "JetBrains Mono"
+            size = 14
+            line_height = 1.2
+            fallback = ["PingFang TC"]
+
+            [terminal]
+            theme = "plume-dark"
+            scrollback = 50000
+
+            [keys]
+            "cmd-shift-c" = "terminal::Copy"
+            "cmd-a" = ""
+            "#,
+        );
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        let c = l.config;
+        assert_eq!(c.font.family, "JetBrains Mono");
+        assert_eq!(c.font.size, 14.0);
+        assert_eq!(c.font.line_height, 1.2);
+        assert_eq!(c.font.fallback, ["PingFang TC"]);
+        assert_eq!(c.terminal.theme, ThemeName::PlumeDark);
+        assert_eq!(c.terminal.scrollback, 50_000);
+        assert_eq!(c.keys["cmd-shift-c"], "terminal::Copy");
+        assert_eq!(c.keys["cmd-a"], "");
+    }
+
+    #[test]
+    fn mistakes_warn_and_keep_defaults() {
+        let l = parse(
+            r#"
+            colour = "red"
+            [font]
+            size = 200
+            line_height = "tall"
+            weight = 500
+            family = "Iosevka"
+            [terminal]
+            theme = "solarized"
+            scrollback = -1
+            "#,
+        );
+        let d = Config::default();
+        assert_eq!(l.config.font.size, d.font.size);
+        assert_eq!(l.config.font.line_height, d.font.line_height);
+        assert_eq!(l.config.font.family, "Iosevka", "valid keys still apply");
+        assert_eq!(l.config.terminal, d.terminal);
+        assert_eq!(l.warnings.len(), 6, "{:#?}", l.warnings);
+    }
+
+    #[test]
+    fn broken_toml_is_defaults_with_one_warning() {
+        let l = parse("[font\nsize = 3");
+        assert_eq!(l.config, Config::default());
+        assert_eq!(l.warnings.len(), 1);
+    }
+}

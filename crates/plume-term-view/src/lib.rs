@@ -49,7 +49,48 @@ pub const KEY_CONTEXT: &str = "Terminal";
 /// 可能直接執行命令的貼上，要在這段時間內再按一次 ⌘V 才送出。
 const PASTE_CONFIRM_WINDOW: Duration = Duration::from_secs(4);
 
-const SCROLLBACK: usize = plume_vt::DEFAULT_SCROLLBACK_LINES;
+/// 字體、行高與 scrollback：來自設定檔。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalStyle {
+    pub font_family: String,
+    /// 點數。
+    pub font_size: f32,
+    /// 行高是字級的幾倍。
+    pub line_height: f32,
+    /// 主字體缺字時依序找的字體（例如 Nerd Font 的圖示）。
+    pub fallback: Vec<String>,
+    /// 從快照還原時保留的 scrollback 行數（要和 daemon 端一致）。
+    pub scrollback: usize,
+}
+
+impl Default for TerminalStyle {
+    fn default() -> Self {
+        Self {
+            font_family: "Menlo".into(),
+            font_size: 13.0,
+            line_height: 1.35,
+            fallback: [
+                "Symbols Nerd Font Mono",
+                "Hack Nerd Font Mono",
+                "JetBrainsMono Nerd Font Mono",
+                "MesloLGS NF",
+            ]
+            .map(String::from)
+            .to_vec(),
+            scrollback: plume_vt::DEFAULT_SCROLLBACK_LINES,
+        }
+    }
+}
+
+impl TerminalStyle {
+    fn font(&self) -> Font {
+        Font {
+            fallbacks: (!self.fallback.is_empty())
+                .then(|| gpui::FontFallbacks::from_fonts(self.fallback.clone())),
+            ..gpui::font(SharedString::from(self.font_family.clone()))
+        }
+    }
+}
 
 /// 給狀態列與 `--bench` 的統計。
 #[derive(Debug, Clone, Default)]
@@ -101,6 +142,9 @@ pub struct TerminalView {
     theme: TerminalTheme,
     font: Font,
     font_size: Pixels,
+    /// 行高是字級的幾倍。
+    line_height_ratio: f32,
+    scrollback: usize,
     requested: Option<GridSize>,
     marked: Option<String>,
     cursor_bounds: Option<Bounds<Pixels>>,
@@ -125,7 +169,12 @@ pub struct TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(session: SessionHandle, theme: TerminalTheme, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: SessionHandle,
+        theme: TerminalTheme,
+        style: &TerminalStyle,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let wire = session.wire.clone();
         cx.spawn(async move |this, cx| {
             while let Ok(first) = wire.recv().await {
@@ -159,8 +208,10 @@ impl TerminalView {
             mouse: mouse::Encoder::new().expect("mouse encoder"),
             focus: cx.focus_handle(),
             theme,
-            font: terminal_font(),
-            font_size: px(13.0),
+            font: style.font(),
+            font_size: px(style.font_size),
+            line_height_ratio: style.line_height,
+            scrollback: style.scrollback,
             requested: None,
             marked: None,
             cursor_bounds: None,
@@ -242,7 +293,7 @@ impl TerminalView {
                     let FramePayload::Snapshot { vt, .. } = &frame.payload else {
                         continue;
                     };
-                    match GhosttyEngine::restore(vt, SCROLLBACK) {
+                    match GhosttyEngine::restore(vt, self.scrollback) {
                         Ok(e) => {
                             self.engine = Some(e);
                             self.stats.resets += 1;
@@ -350,7 +401,7 @@ impl TerminalView {
     }
 
     fn on_scroll(&mut self, ev: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let line = (self.font_size * 1.35).round();
+        let line = self.line_height();
         let dy = ev.delta.pixel_delta(line).y;
         let lines = -(dy / line).round() as isize;
         // 程式開了滑鼠回報：滾輪是第 4、5 鍵，一行一次。
@@ -396,6 +447,10 @@ impl TerminalView {
         }
         self.send_input(text.as_bytes().to_vec());
         cx.notify();
+    }
+
+    fn line_height(&self) -> Pixels {
+        (self.font_size * self.line_height_ratio).round()
     }
 
     /// 視窗座標 → 視口的（欄, 列），夾在網格內。
@@ -825,19 +880,6 @@ impl EntityInputHandler for TerminalView {
     }
 }
 
-/// 終端字型：Menlo，缺字時依序找 Nerd Font（提示列的圖示）。M1 改為可設定。
-fn terminal_font() -> Font {
-    Font {
-        fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![
-            "Symbols Nerd Font Mono".into(),
-            "Hack Nerd Font Mono".into(),
-            "JetBrainsMono Nerd Font Mono".into(),
-            "MesloLGS NF".into(),
-        ])),
-        ..gpui::font("Menlo")
-    }
-}
-
 /// 一個格子在繪製時需要的資料。
 struct CellPaint {
     text: String,
@@ -917,7 +959,7 @@ impl Element for TerminalElement {
                 .advance(font_id, view.font_size, 'm')
                 .map(|s| s.width)
                 .unwrap_or(px(8.0));
-            let line_height = (view.font_size * 1.35).round();
+            let line_height = view.line_height();
             let inner = Size {
                 width: bounds.size.width - padding * 2.0,
                 height: bounds.size.height - padding * 2.0,

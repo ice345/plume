@@ -15,6 +15,7 @@ plume-vt = { path = "crates/plume-vt" }
 plume-pty = { path = "crates/plume-pty" }
 plume-session = { path = "crates/plume-session" }
 plume-term-view = { path = "crates/plume-term-view" }
+plume-config = { path = "crates/plume-config" }
 # 上游 master（尚未發佈到 crates.io）：對準官方 libghostty-vt 1.0.2 穩定 ABI，連結 GHOSTTY_DIR 的靜態庫。
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "0d92d01ea5da465961d82f33a3eacbdb40b38a56", default-features = false }
 portable-pty = "0.9"
@@ -27,6 +28,9 @@ gpui_platform_apple = { version = "=0.3.0", features = ["runtime_shaders"] }
 proptest = "1"
 anyhow = "1"
 log = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+dirs = "6"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

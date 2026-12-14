@@ -45,3 +45,26 @@ plume --bench 10 --type        同上，焦點面板自動打字，量測「輸�
 | `plume-app` | GUI（目前是 M0 探針） | ✓ |
 
 GPUI 只出現在 `plume-term-view` 與 `plume-app`（之後加上 `plume-kit`）。
+
+## 設定
+
+`~/.config/plume/config.toml`（Windows：`%APPDATA%\Plume\config.toml`），每一項都可以省略：
+
+```toml
+[font]
+family = "Menlo"
+size = 13
+line_height = 1.35
+fallback = ["Symbols Nerd Font Mono"]
+
+[terminal]
+theme = "plume-light"   # 或 "plume-dark"
+scrollback = 10000
+
+[keys]                  # 動作：plume::Quit / NextPane / PrevPane，terminal::Copy / Paste / SelectAll
+"cmd-shift-c" = "terminal::Copy"
+"cmd-a" = ""            # 空字串：取消預設鍵位
+```
+
+寫錯的項目會在啟動時警告（`PLUME_LOG=warn`，預設就會印），並沿用預設值。
+
