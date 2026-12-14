@@ -200,7 +200,14 @@ pub struct TerminalView {
     notice: Option<SharedString>,
     /// 搜尋列（打開時）。
     find: Option<FindBar>,
+    /// 不是焦點的面板：輸出照樣立刻解析，畫面最多每 `BACKGROUND_FRAME` 更新一次。
+    active: bool,
+    last_paint_request: Instant,
+    paint_scheduled: bool,
 }
+
+/// 非焦點面板的畫面更新間隔（20fps）。
+const BACKGROUND_FRAME: Duration = Duration::from_millis(50);
 
 impl TerminalView {
     pub fn new(
@@ -223,7 +230,7 @@ impl TerminalView {
                             view.stats.bytes += chunk.len() as u64;
                         }
                         view.drain_frames();
-                        cx.notify();
+                        view.request_paint(cx);
                     })
                     .is_ok();
                 if !alive {
@@ -261,7 +268,45 @@ impl TerminalView {
             pending_paste: None,
             notice: None,
             find: None,
+            active: true,
+            last_paint_request: Instant::now(),
+            paint_scheduled: false,
         }
+    }
+
+    /// 焦點面板每批輸出都重畫；其他面板合併成最多每 50ms 一次。
+    fn request_paint(&mut self, cx: &mut Context<Self>) {
+        if self.active {
+            self.last_paint_request = Instant::now();
+            cx.notify();
+            return;
+        }
+        if self.paint_scheduled {
+            return;
+        }
+        let since = self.last_paint_request.elapsed();
+        if since >= BACKGROUND_FRAME {
+            self.last_paint_request = Instant::now();
+            cx.notify();
+            return;
+        }
+        self.paint_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(BACKGROUND_FRAME - since)
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.paint_scheduled = false;
+                view.last_paint_request = Instant::now();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 是不是工作台的焦點面板（決定畫面更新頻率）。
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
     }
 
     pub fn session_id(&self) -> plume_proto::SessionId {

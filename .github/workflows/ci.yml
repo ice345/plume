@@ -76,3 +76,46 @@ jobs:
       - name: Test
         timeout-minutes: 25
         run: cargo test --workspace
+
+  # 性能基準（M1-08）：無介面，只編 plume-session 與它的依賴；退步超過門檻就失敗，結果寫進工作摘要。
+  bench:
+    name: bench (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Restore libghostty-vt
+        id: ghostty-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .tools/ghostty-vt
+          key: ghostty-vt-${{ runner.os }}-${{ hashFiles('scripts/bootstrap.sh', 'scripts/patches/**') }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ghostty-${{ hashFiles('scripts/bootstrap.sh', 'scripts/patches/**') }}
+          cache-on-failure: true
+
+      - name: Build libghostty-vt
+        shell: bash
+        run: PLUME_ZIG=zig scripts/bootstrap.sh
+
+      - name: Save libghostty-vt
+        if: steps.ghostty-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .tools/ghostty-vt
+          key: ${{ steps.ghostty-cache.outputs.cache-primary-key }}
+
+      - name: Bench
+        timeout-minutes: 10
+        run: cargo run --release -p plume-session --example bench -- --check

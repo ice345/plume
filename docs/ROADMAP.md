@@ -56,7 +56,7 @@
 | M0-09 | IME：中文、日文輸入法的預編輯文字畫在游標處，確認後送出 | 手測紀錄 | [ ] |
 | M0-10 | 多面板與幀時間：8 個面板同時 `cat` 大檔，量測聚焦面板 fps 與打字延遲 | 量測數據 | [x] |
 | M0-11 | 設計可行性：紙紋（160px 平鋪、3%）、暈染光、髮絲線、襯線字體、不透明度過渡 | 截圖 | [x] |
-| M0-12 | Windows CI：GitHub Actions `windows-latest` 編譯 + 無頭測試（含 ConPTY） | CI 綠燈 | [~] |
+| M0-12 | Windows CI：GitHub Actions `windows-latest` 編譯 + 無頭測試（含 ConPTY） | CI 綠燈 | [x] |
 | M0-13 | M0 報告：數據、問題、換軌判斷 | `docs/M0-REPORT.md` | [~] |
 
 **驗收**
@@ -96,7 +96,7 @@
 | M1-05 | 終端主題 Plume Light / Plume Dark；介面主題晨 / 午後 / 夜（`xtask tokens` 從 bluebird 生成） | [x] |
 | M1-06 | `plume-kit` 基礎組件：Row、QuietButton、Field、Tabs、Palette（命令面板）、HintBar | [x] |
 | M1-07 | 設定檔（TOML）與鍵位表 | [x] |
-| M1-08 | 性能：非聚焦面板降頻、看不見的只解析不繪製；吞吐與幀時間基準進 CI | [ ] |
+| M1-08 | 性能：非聚焦面板降頻、看不見的只解析不繪製；吞吐與幀時間基準進 CI | [x] |
 
 M1-01、M1-02：三欄窗口殼（工作區列表、終端區、詳情欄先放空狀態），自繪標題列；佈局單欄、並排、網格（看不見的面板照常解析、不繪製）；⌘T 新增、⌘W 關閉（結束子程式）、⌘[ ⌘] 與 ⌘⌥ 方向鍵移動焦點；點狀態列切換光線。8 面板滿載仍 60fps、處理 p99 0.49ms。面板之間的分隔條可拖曳調整欄寬、列高（只動兩側兩格，留最小寬高），雙擊回到平均。
 
@@ -113,6 +113,8 @@ M1-03：選取（拖曳、雙擊選字、三擊選行、Shift 延伸）、⌘C �
 **驗收**：自用一週不想換回原本的終端；8 面板捲動時每一次 vsync 都畫出來；輸入處理時間 p99 < 2ms。
 
 ---
+
+M1-08：非焦點面板的輸出照樣立刻解析，畫面合併成最多每 50ms 更新一次；看不見的面板只解析不繪製。8 面板滿載（159 MB/s）主執行緒 66.5% → 58.4%，處理 p99 0.49 → 0.28ms，焦點面板仍 60fps。無介面基準 `cargo run --release -p plume-session --example bench -- --check`（解析吞吐、一幀的走訪 p99、整條 PTY 管線、檢查點）在 CI 的 Linux 工作上跑，低於門檻就失敗；開發機：365 MB/s、0.13 ms、182 MB/s。
 
 ## M2 Daemon 與 CLI（第 7–10 週）
 
@@ -205,3 +207,5 @@ M1-03：選取（拖曳、雙擊選字、三擊選行、Shift 延伸）、⌘C �
 - 重量（關掉低電量模式）：開發機是 60Hz 螢幕，8 面板滿載 60fps 一幀不掉；輸入處理 p99 0.6ms，打字延遲受 vsync 限制（p99 16.4ms）。驗收改為「每次 vsync 都畫出、處理 p99 < 2ms」。面板改為快取視圖，閒置時主執行緒 22% → 0.8%。M0-07、08、10 完成。
 - 找到 libghostty 1.0.2 的兩個缺陷並以補丁修正（`scripts/patches/`，`bootstrap.sh` 自動套用；分析見 `docs/upstream/libghostty-patches.md`）：reflow 丟掉空白續行的換行；覆寫跨行寬字元時漏標髒行。resize 後的分歧從每 2,900 次 1 次降到每 16,600 次 1 次（仍由檢查點修好），沒有 resize 時 0 分歧。
 - rustc 會把靜態庫打包進 sys crate 的 rlib：`bootstrap.sh` 換庫後會清掉 `libghostty-vt-sys`，CI 的 target 快取鍵也帶補丁雜湊。
+- Windows CI 第一輪卡在 ConPTY（啟動時送 `ESC[6n` 等回覆；子進程結束後讀端不會 EOF）→ 測試回覆 DSR、會話在 Windows 上輪詢子進程並關閉 pseudoconsole。第二輪 fmt、clippy、全部測試綠燈（M0-12 完成）。
+- M1 全部完成：窗口殼與佈局（可拖分割）、選取複製貼上、連結、⌘F 搜尋、字體與連字、Plume Light / Dark 與晨 / 午後 / 夜、plume-kit 組件與命令面板、設定檔熱重新載入、非焦點面板降頻、CI 性能基準。

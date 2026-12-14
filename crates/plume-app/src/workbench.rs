@@ -294,6 +294,9 @@ impl Workbench {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "工作區".into());
         let layout = Layout::auto(panes.len());
+        for (j, p) in panes.iter().enumerate() {
+            p.update(cx, |v, _| v.set_active(j == 0));
+        }
         Self {
             partner: if panes.len() > 1 { 1 } else { 0 },
             panes,
@@ -330,6 +333,9 @@ impl Workbench {
             self.partner = before;
         }
         self.focused = i;
+        for (j, p) in self.panes.iter().enumerate() {
+            p.update(cx, |v, _| v.set_active(j == i));
+        }
         let h = self.panes[i].read(cx).focus_handle(cx);
         window.focus(&h, cx);
         // 面板是快取的：游標要在實心與空心之間切換，得通知兩邊重畫。

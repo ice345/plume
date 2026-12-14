@@ -1,6 +1,6 @@
 # M0 技術驗證報告（草稿）
 
-> 狀態：**進行中**（2026-12-14）。無頭部分與 GUI 量測已完成。還差：輸入法手測、Windows CI 綠燈。
+> 狀態：**進行中**（2026-12-14）。無頭部分、GUI 量測、Windows CI 都已完成。還差：輸入法手測。
 > 對應 `docs/ROADMAP.md` 的 M0 四個問題。
 
 ## 結論先行
@@ -10,9 +10,9 @@
 | 1. GPUI + libghostty 撐得住多面板嗎？ | **撐得住** | 8 面板、每個面板 20 MB/s 滿載輸出：60 fps 一幀不掉（這台是 60 Hz 螢幕，60 就是上限）；輸入到回顯的處理只要 0.09 ms（p50）/ 0.6 ms（p99），剩下的時間都在等下一次 vsync |
 | 2. 雙端解析能保持一致嗎？ | **能，有一個前提**：resize 之後立刻送檢查點 | 沒有 resize 時 0 次分歧。測試找到 libghostty 的兩個缺陷，已用補丁修正（`docs/upstream/libghostty-patches.md`）。剩下約每 16,600 次 resize 一次的分歧，全部被檢查點偵測並由快照修好 |
 | 3. 設計做得出來嗎？ | **做得出來** | 截圖 `docs/m0/design.png`：襯線標題、宋體、紙條卡片、髮絲線、雙線、暈染光、紙紋、淡入都到位。GPUI 沒有放射漸層 → 暈染光用程序生成的柔光紋理 |
-| 4. Windows 能編譯、能測試嗎？ | **待 CI** | 私有倉庫已建立，CI 在 Windows 上跑（見 §5） |
+| 4. Windows 能編譯、能測試嗎？ | **能** | `windows-latest` 上 fmt、clippy、全部測試綠燈（含 ConPTY 的會話測試）。ConPTY 有兩個和 Unix PTY 不同的行為，已處理（見 §5） |
 
-**不需要換軌。** GPUI 與雙端解析都繼續；剩下的是輸入法手測與 Windows CI。
+**不需要換軌。** GPUI 與雙端解析都繼續；剩下的是輸入法手測。
 
 另外，**檢查點機制抓到了三個真的 bug**：Plume 自己的 RenderState 用法（§3.2），以及 libghostty 的兩個缺陷（§2）。這正是雙端解析需要它的理由。
 
@@ -142,4 +142,7 @@
 ## 5. 尚未完成
 
 1. 輸入法與實際鍵盤手測（需要人）。
-2. Windows CI 綠燈（私有倉庫已建立，見 ROADMAP 進度日誌）。
+2. ~~Windows CI 綠燈~~：已完成。第一輪卡住 28 分鐘，查到 ConPTY 兩個和 Unix PTY 不同的行為：
+   - portable-pty 開了 `PSUEDOCONSOLE_INHERIT_CURSOR`，ConPTY 啟動時先送 `ESC[6n` 問游標位置，收到回覆前不往下跑。正式路徑上 daemon 的引擎會回覆；只讀不回的測試要自己回 `ESC[1;1R`。
+   - 子進程結束後讀端不會 EOF，要關掉 pseudoconsole（drop master）才會。會話在 Windows 上每 100 ms 檢查一次子進程，結束就關閉。
+   第二輪 fmt、clippy、全部測試綠燈。
