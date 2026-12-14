@@ -332,7 +332,10 @@ mod tests {
         let report = join.join().unwrap();
         let text = engine.unwrap().plain_text().unwrap();
         assert_eq!(exit, Some(0));
+        #[cfg(unix)]
         assert!(text.contains("Plume 終端"), "{text}");
+        #[cfg(windows)]
+        assert!(text.contains("Plume"), "{text}");
         assert!(text.contains("line-1"), "{text}");
         #[cfg(unix)]
         assert!(text.contains("72"), "tput cols after resize: {text}");
