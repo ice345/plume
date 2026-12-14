@@ -145,6 +145,7 @@ fn run(
     let mut outbox = Outbox::new(id, opts.outbox_limit);
     let mut last_output: Option<Instant> = None;
     let mut closed = false;
+    let mut last_exit_poll = Instant::now();
 
     loop {
         // 等下一個訊息；有未送的檢查點時最多等到該送的時候。
@@ -207,6 +208,19 @@ fn run(
             }
         }
 
+        // ConPTY 在子進程結束後不會自己關閉輸出：發現子進程結束，就關掉 pseudoconsole，
+        // 讀端吐完剩下的輸出後收到 EOF，照常走 PtyClosed。Unix 的讀端本來就會 EOF。
+        if cfg!(windows)
+            && !closed
+            && !pty.is_closed()
+            && last_exit_poll.elapsed() >= Duration::from_millis(100)
+        {
+            last_exit_poll = Instant::now();
+            if let Ok(Some(_)) = pty.try_wait() {
+                pty.close();
+            }
+        }
+
         if let Some(t) = last_output
             && t.elapsed() >= opts.checkpoint_after
         {
@@ -260,6 +274,12 @@ mod tests {
     /// 端到端：真 PTY → 會話 → 編碼幀 → 客戶端引擎；中途 resize；兩端網格一致。
     #[test]
     fn client_mirrors_the_session() {
+        // 卡住時讓 CI 盡快失敗，不要等到整個工作逾時。
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(60));
+            eprintln!("client_mirrors_the_session: no exit after 60s");
+            std::process::exit(1);
+        });
         #[cfg(unix)]
         let spec = Spawn::new("/bin/sh").arg("-c").arg(
             "printf '\\033[1;34mPlume\\033[0m 終端\\n'; sleep 0.3; tput cols; for i in 1 2 3; do echo line-$i; done; sleep 0.3",

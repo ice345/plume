@@ -1,6 +1,12 @@
 //! PTY 封裝。macOS 走 openpty，Windows 走 ConPTY（Win10 1809+），都經由 `portable-pty`。
 //!
 //! 讀端單獨交還給呼叫端：daemon 會在專屬執行緒上阻塞讀取，再把位元組送進序號器與權威引擎。
+//!
+//! Windows（ConPTY）和 Unix 有兩個不同，呼叫端要處理：
+//! - 啟動時 ConPTY 會送出游標位置查詢 `ESC[6n`，**收到回覆前不會往下跑**（portable-pty 開了
+//!   `PSEUDOCONSOLE_INHERIT_CURSOR`）。daemon 的終端引擎會自動回覆；直接用 PTY 的程式要自己回。
+//! - 子進程結束時讀端**不會**收到 EOF，要等 pseudoconsole 關閉。發現子進程結束（[`Pty::try_wait`]）
+//!   之後呼叫 [`Pty::close`]，讀端吐完剩下的輸出就會收到 EOF。
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -69,8 +75,9 @@ impl Spawn {
 
 /// 一個執行中的 PTY 會話（不含讀端）。
 pub struct Pty {
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// `None`：已經 [`Pty::close`]。
+    master: Option<Box<dyn MasterPty + Send>>,
+    writer: Option<Box<dyn Write + Send>>,
     child: Box<dyn Child + Send + Sync>,
     size: GridSize,
 }
@@ -120,8 +127,8 @@ impl Pty {
         let writer = pair.master.take_writer().context("take pty writer")?;
         Ok((
             Pty {
-                master: pair.master,
-                writer,
+                master: Some(pair.master),
+                writer: Some(writer),
                 child,
                 size,
             },
@@ -139,17 +146,30 @@ impl Pty {
 
     /// 寫入鍵盤輸入（已由終端引擎編碼過的位元組）。
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
-        self.writer.write_all(bytes)?;
-        self.writer.flush()?;
+        let w = self.writer.as_mut().context("pty is closed")?;
+        w.write_all(bytes)?;
+        w.flush()?;
         Ok(())
     }
 
     pub fn resize(&mut self, size: GridSize) -> Result<()> {
         if size != self.size {
-            self.master.resize(pty_size(size)).context("resize pty")?;
+            let m = self.master.as_ref().context("pty is closed")?;
+            m.resize(pty_size(size)).context("resize pty")?;
             self.size = size;
         }
         Ok(())
+    }
+
+    /// 關掉主控端與寫端。Windows 上這會關閉 pseudoconsole，讀端吐完剩下的輸出後收到 EOF。
+    /// Unix 上讀端持有自己的檔案描述元，不受影響（子進程結束時本來就會收到 EOF）。
+    pub fn close(&mut self) {
+        self.writer = None;
+        self.master = None;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.master.is_none()
     }
 
     /// 子進程已結束則回傳結束碼。
@@ -171,24 +191,50 @@ impl Pty {
 mod tests {
     use super::*;
 
-    /// 在背景執行緒讀到 EOF；等子進程結束後關掉 PTY（ConPTY 要關閉 pseudoconsole 讀端才會 EOF）。
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 跑到結束，回傳輸出與結束碼。照 daemon 的做法：回覆 ConPTY 的游標查詢、
+    /// 子進程結束就關掉 PTY（Windows 上讀端這時才會 EOF）。最多等 30 秒。
     fn run(spec: Spawn) -> (String, i32) {
         let (mut pty, mut reader) = Pty::spawn(&spec, GridSize::new(97, 31)).unwrap();
-        let t = std::thread::spawn(move || {
-            let mut out = Vec::new();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             // macOS 在 slave 關閉後回 EIO，視同 EOF。
             while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
                     break;
                 }
-                out.extend_from_slice(&buf[..n]);
             }
-            out
         });
-        let code = pty.wait().unwrap();
-        drop(pty);
-        let out = t.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut out = Vec::new();
+        let mut code = None;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(chunk) => {
+                    if chunk.windows(4).any(|w| w == b"\x1b[6n") {
+                        let _ = pty.write_all(b"\x1b[1;1R");
+                    }
+                    out.extend_from_slice(&chunk);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if code.is_none()
+                && let Some(c) = pty.try_wait().unwrap()
+            {
+                code = Some(c);
+                pty.close();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out (exit {code:?}); output so far: {:?}",
+                String::from_utf8_lossy(&out)
+            );
+        }
+        let code = code.unwrap_or_else(|| pty.wait().unwrap());
         (String::from_utf8_lossy(&out).into_owned(), code)
     }
 

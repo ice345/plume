@@ -41,20 +41,31 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Cache libghostty-vt
-        uses: actions/cache@v4
+      # 編好就存，不等整個工作成功：測試失敗時下一輪不必重編 libghostty。
+      - name: Restore libghostty-vt
+        id: ghostty-cache
+        uses: actions/cache/restore@v4
         with:
           path: .tools/ghostty-vt
           key: ghostty-vt-${{ runner.os }}-${{ hashFiles('scripts/bootstrap.sh', 'scripts/patches/**') }}
 
       # rustc 把 libghostty 靜態庫打包進 libghostty-vt-sys 的 rlib：庫一換，target 快取就得跟著換。
+      # 測試失敗也存快取：Windows 冷編譯要 25 分鐘。
       - uses: Swatinem/rust-cache@v2
         with:
           key: ghostty-${{ hashFiles('scripts/bootstrap.sh', 'scripts/patches/**') }}
+          cache-on-failure: true
 
       - name: Build libghostty-vt
         shell: bash
         run: PLUME_ZIG=zig scripts/bootstrap.sh
+
+      - name: Save libghostty-vt
+        if: steps.ghostty-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .tools/ghostty-vt
+          key: ${{ steps.ghostty-cache.outputs.cache-primary-key }}
 
       - name: Format
         run: cargo fmt --all --check
@@ -63,4 +74,5 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
+        timeout-minutes: 25
         run: cargo test --workspace
