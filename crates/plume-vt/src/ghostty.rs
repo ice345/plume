@@ -199,6 +199,60 @@ impl GhosttyEngine {
         }
     }
 
+    /// 視口 (欄, 列) 上的連結：先看 OSC 8 超連結，再找輸出文字裡的網址（軟換行接起來找）。
+    /// 只回傳 [`LINK_SCHEMES`] 裡的協定，其他（例如 `vscode://`）一律不開。
+    pub fn link_at(&self, at: (u16, u16)) -> Result<Option<String>> {
+        let t = &self.term;
+        let cell = |x: u16, y: u32| gh(t.grid_ref(Point::Viewport(Coordinate { x, y })));
+        let here = cell(at.0, at.1 as u32)?;
+        let mut buf = vec![0u8; 4096];
+        if let Ok(n) = here.hyperlink_uri(&mut buf)
+            && n > 0
+        {
+            let uri = String::from_utf8_lossy(&buf[..n]).into_owned();
+            return Ok(allowed_link(&uri).then_some(uri));
+        }
+
+        // 收集這個邏輯行（往上找到行首、往下找到行尾），記下每個字對應的格子。
+        let rows = self.size.rows as u32;
+        let mut top = at.1 as u32;
+        while top > 0 && gh(gh(cell(0, top)?.row())?.is_wrap_continuation())? {
+            top -= 1;
+        }
+        let mut bottom = at.1 as u32;
+        while bottom + 1 < rows && gh(gh(cell(0, bottom)?.row())?.is_wrapped())? {
+            bottom += 1;
+        }
+        let mut chars: Vec<char> = Vec::new();
+        let mut owner: Vec<(u16, u32)> = Vec::new();
+        for y in top..=bottom {
+            for x in 0..self.size.cols {
+                let r = cell(x, y)?;
+                let c = gh(r.cell())?;
+                if matches!(gh(c.wide())?, CellWide::SpacerTail | CellWide::SpacerHead) {
+                    continue;
+                }
+                let mut g = ['\0'; 16];
+                let n = gh(r.graphemes(&mut g)).unwrap_or(0);
+                if n == 0 {
+                    chars.push(' ');
+                    owner.push((x, y));
+                }
+                for &ch in &g[..n] {
+                    chars.push(ch);
+                    owner.push((x, y));
+                }
+            }
+        }
+        let Some(i) = owner
+            .iter()
+            .position(|&(x, y)| (x, y) == (at.0, at.1 as u32))
+        else {
+            return Ok(None);
+        };
+        Ok(url_around(&chars, i))
+    }
+
     /// 診斷用：列出作用區裡「有內容或有背景」的格子與游標，一行一格。兩端分歧時拿來 diff。
     pub fn grid_dump(&mut self) -> Result<Vec<String>> {
         let mut out = Vec::new();
@@ -271,6 +325,53 @@ impl GhosttyEngine {
         }
         Ok(())
     }
+}
+
+/// ⌘ 點擊可以開啟的協定。
+pub const LINK_SCHEMES: &[&str] = &["http://", "https://", "file://", "mailto:"];
+
+fn allowed_link(uri: &str) -> bool {
+    let lower = uri.to_ascii_lowercase();
+    LINK_SCHEMES.iter().any(|s| lower.starts_with(s)) && uri.len() > 8
+}
+
+/// 在 `chars[i]` 所在的詞裡找網址：詞以空白與引號、角括號為界，去掉結尾的標點與不成對的右括號。
+fn url_around(chars: &[char], i: usize) -> Option<String> {
+    let stop = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`');
+    if stop(chars[i]) {
+        return None;
+    }
+    let mut start = i;
+    while start > 0 && !stop(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = i + 1;
+    while end < chars.len() && !stop(chars[end]) {
+        end += 1;
+    }
+    let word: String = chars[start..end].iter().collect();
+    // 網址可能前面黏著別的字（例如 `(https://…`）：從協定開始的地方切。
+    let lower = word.to_ascii_lowercase();
+    let offset = LINK_SCHEMES.iter().filter_map(|s| lower.find(s)).min()?;
+    if start + word[..offset].chars().count() > i {
+        return None; // 點的是協定前面的字
+    }
+    let mut url = word[offset..].to_owned();
+    while let Some(last) = url.chars().last() {
+        let unbalanced = |open: char, close: char| {
+            last == close && url.matches(open).count() < url.matches(close).count()
+        };
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?')
+            || unbalanced('(', ')')
+            || unbalanced('[', ']')
+            || unbalanced('{', '}')
+        {
+            url.pop();
+        } else {
+            break;
+        }
+    }
+    allowed_link(&url).then_some(url)
 }
 
 #[derive(Hash)]

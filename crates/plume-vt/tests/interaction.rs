@@ -84,3 +84,38 @@ fn selection_does_not_change_the_grid_hash() {
     e.select((0, 0), (4, 0), SelectUnit::Cell).unwrap();
     assert_eq!(e.grid_hash().unwrap(), before);
 }
+
+#[test]
+fn finds_links_under_the_pointer() {
+    let e = term(
+        40,
+        6,
+        b"see https://example.com/a_(b). ok\r\n\x1b]8;;https://plume.test/x\x1b\\here\x1b]8;;\x1b\\ vscode://x\r\nmailto:me@example.com",
+    );
+    assert_eq!(
+        e.link_at((10, 0)).unwrap().as_deref(),
+        Some("https://example.com/a_(b)")
+    );
+    assert_eq!(e.link_at((1, 0)).unwrap(), None, "plain word");
+    assert_eq!(e.link_at((31, 0)).unwrap(), None, "after the URL");
+    assert_eq!(
+        e.link_at((2, 1)).unwrap().as_deref(),
+        Some("https://plume.test/x"),
+        "OSC 8"
+    );
+    assert_eq!(e.link_at((8, 1)).unwrap(), None, "scheme not allowed");
+    assert_eq!(
+        e.link_at((3, 2)).unwrap().as_deref(),
+        Some("mailto:me@example.com")
+    );
+}
+
+#[test]
+fn finds_links_across_soft_wraps() {
+    // 20 欄：網址被自動換行切成兩列，點哪一段都要拿到完整網址。
+    let e = term(20, 4, b"go https://example.com/long/path end");
+    let url = Some("https://example.com/long/path");
+    assert_eq!(e.link_at((5, 0)).unwrap().as_deref(), url);
+    assert_eq!(e.link_at((3, 1)).unwrap().as_deref(), url);
+    assert_eq!(e.link_at((15, 1)).unwrap(), None);
+}

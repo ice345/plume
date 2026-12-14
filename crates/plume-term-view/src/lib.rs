@@ -456,6 +456,18 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // ⌘ 點擊連結：OSC 8 超連結或輸出裡的網址。
+        if ev.modifiers.platform
+            && ev.button == MouseButton::Left
+            && let Some(at) = self.cell_at(ev.position)
+            && let Some(url) = self
+                .engine
+                .as_ref()
+                .and_then(|e| e.link_at(at).ok().flatten())
+        {
+            cx.open_url(&url);
+            return;
+        }
         if self.report_mouse(
             mouse::Action::Press,
             Some(mouse_button(ev.button)),
