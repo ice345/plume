@@ -11,7 +11,8 @@
 //! family = "Menlo"
 //! size = 13
 //! line_height = 1.35
-//! fallback = ["Symbols Nerd Font Mono"]
+//! fallback = ["Symbols Nerd Font Mono", "PingFang TC"]
+//! ligatures = true        # 連字（例如 JetBrains Mono 的 ->、!=）
 //!
 //! [ui]
 //! light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）
@@ -52,8 +53,10 @@ pub struct FontConfig {
     pub size: f32,
     /// 行高是字級的幾倍。
     pub line_height: f32,
-    /// 主字體缺字時依序找的字體（例如 Nerd Font 的圖示）。
+    /// 主字體缺字時依序找的字體：Nerd Font 的圖示，再來是中日文。
     pub fallback: Vec<String>,
+    /// 連字（calt、liga）。
+    pub ligatures: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,9 +84,14 @@ impl Default for FontConfig {
                 "Hack Nerd Font Mono",
                 "JetBrainsMono Nerd Font Mono",
                 "MesloLGS NF",
+                // 中日文：繁體中文優先；Windows 用微軟正黑體。
+                "PingFang TC",
+                "Hiragino Sans",
+                "Microsoft JhengHei",
             ]
             .map(String::from)
             .to_vec(),
+            ligatures: true,
         }
     }
 }
@@ -271,6 +279,11 @@ fn read_font(font: &mut FontConfig, value: toml::Value, warnings: &mut Vec<Strin
                     font.fallback = v;
                 }
             }
+            "ligatures" => {
+                if let Some(v) = get::<bool>("font", &key, value, warnings) {
+                    font.ligatures = v;
+                }
+            }
             other => warnings.push(format!("不認得的設定 font.{other}")),
         }
     }
@@ -331,6 +344,7 @@ mod tests {
             size = 14
             line_height = 1.2
             fallback = ["PingFang TC"]
+            ligatures = false
 
             [terminal]
             theme = "plume-dark"
@@ -347,6 +361,7 @@ mod tests {
         assert_eq!(c.font.size, 14.0);
         assert_eq!(c.font.line_height, 1.2);
         assert_eq!(c.font.fallback, ["PingFang TC"]);
+        assert!(!c.font.ligatures);
         assert_eq!(c.ui.light, Light::Afternoon);
         assert_eq!(c.terminal.theme, Some(ThemeName::PlumeDark));
         assert_eq!(c.terminal_theme(), ThemeName::PlumeDark, "explicit wins");

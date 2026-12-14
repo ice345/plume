@@ -58,7 +58,8 @@ light = "morning"       # 介面光線：morning（晨）、afternoon（午後�
 family = "Menlo"
 size = 13
 line_height = 1.35
-fallback = ["Symbols Nerd Font Mono"]
+fallback = ["Symbols Nerd Font Mono", "PingFang TC"]
+ligatures = true        # 連字
 
 [terminal]
 theme = "auto"          # 跟著介面光線（只有夜用 plume-dark）；或 "plume-light"、"plume-dark"
@@ -69,7 +70,7 @@ scrollback = 10000
 "cmd-a" = ""            # 空字串：取消這個按鍵的預設鍵位（終端與輸入框都取消）
 ```
 
-寫錯的項目會在啟動時警告（`PLUME_LOG=warn`，預設就會印），並沿用預設值。
+存檔後一秒內自動套用。寫錯的項目會顯示在狀態列（也會印到 stderr），並沿用預設值。
 
 ## 介面 tokens
 

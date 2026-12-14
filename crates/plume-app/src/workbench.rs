@@ -14,7 +14,7 @@
 //! 看不見的面板照常解析輸出，只是不繪製。
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use std::collections::HashMap;
 
@@ -223,6 +223,10 @@ pub struct Workbench {
     layout_chosen: bool,
     inspector_tab: usize,
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// 目前套用的設定、設定檔的修改時間、寫錯的項目（顯示在狀態列）。
+    config: plume_config::Config,
+    config_stamp: Option<SystemTime>,
+    config_note: Option<SharedString>,
     focus: FocusHandle,
     spawner: Spawner,
     /// 工作區：目前就是啟動時的目錄。M2 起由 daemon 管理多個工作區。
@@ -260,6 +264,9 @@ impl Workbench {
             layout_chosen: false,
             inspector_tab: 0,
             palette: None,
+            config: plume_config::Config::default(),
+            config_stamp: None,
+            config_note: None,
             focus: cx.focus_handle(),
             spawner,
             workspace: workspace.into(),
@@ -395,6 +402,89 @@ impl Workbench {
             self.layout = Layout::auto(n);
         }
         self.focus_pane(next, window, cx);
+    }
+
+    // ---------- 設定檔 ----------
+
+    fn config_stamp() -> Option<SystemTime> {
+        plume_config::path()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok())
+    }
+
+    /// 記下啟動時的設定，之後每秒檢查設定檔，改了就重新載入。
+    pub fn watch_config(
+        &mut self,
+        config: plume_config::Config,
+        warnings: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        self.config = config;
+        self.config_stamp = Self::config_stamp();
+        self.set_config_note(warnings);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = this.update(cx, |wb: &mut Workbench, cx| {
+                    let stamp = Self::config_stamp();
+                    if stamp != wb.config_stamp {
+                        wb.config_stamp = stamp;
+                        wb.reload_config(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn set_config_note(&mut self, warnings: &[String]) {
+        self.config_note = match warnings {
+            [] => None,
+            [one] => Some(format!("設定：{one}").into()),
+            many => Some(format!("設定有 {} 個問題，第一個：{}", many.len(), many[0]).into()),
+        };
+    }
+
+    /// 套用新的設定：光線、終端主題、字體、鍵位。scrollback 只影響之後新開的終端。
+    fn reload_config(&mut self, cx: &mut Context<Self>) {
+        let loaded = plume_config::load();
+        let new = loaded.config;
+        let mut warnings = loaded.warnings;
+        if new.keys != self.config.keys {
+            cx.clear_key_bindings();
+            warnings.extend(crate::bind_keys(cx, &new.keys));
+        }
+        for w in &warnings {
+            log::warn!("設定：{w}");
+        }
+        self.set_config_note(&warnings);
+
+        self.spawner.theme_follows_light = new.terminal.theme.is_none();
+        let style = crate::style_of(&new);
+        if style != self.spawner.style {
+            self.spawner.style = style.clone();
+            for p in &self.panes {
+                p.update(cx, |v, cx| v.set_style(&style, cx));
+            }
+        }
+        self.spawner.options.scrollback_lines = new.terminal.scrollback;
+        if new.ui.light != plume_kit::light(cx) {
+            self.set_light(new.ui.light, cx);
+        }
+        let theme = crate::terminal_theme_of(&new);
+        if theme.name != self.spawner.theme.name {
+            self.spawner.theme = theme.clone();
+            for p in &self.panes {
+                let theme = theme.clone();
+                p.update(cx, |v, cx| v.set_theme(theme, cx));
+            }
+        }
+        self.config = new;
+        log::info!("設定已重新載入");
+        cx.notify();
     }
 
     // ---------- 命令面板 ----------
@@ -814,6 +904,14 @@ impl Workbench {
             .whitespace_nowrap()
             .overflow_hidden()
             .child(format!("焦點 {}", roman(self.focused + 1)))
+            .children(self.config_note.clone().map(|note| {
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(color(t.color.state_error))
+                    .child(note)
+            }))
             .child(
                 div()
                     .id("light")

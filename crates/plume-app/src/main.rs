@@ -128,6 +128,25 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-f", "terminal::Find"),
 ];
 
+/// 設定檔裡和終端外觀有關的部分。
+pub(crate) fn style_of(config: &plume_config::Config) -> TerminalStyle {
+    TerminalStyle {
+        font_family: config.font.family.clone(),
+        font_size: config.font.size,
+        line_height: config.font.line_height,
+        fallback: config.font.fallback.clone(),
+        scrollback: config.terminal.scrollback,
+        ligatures: config.font.ligatures,
+    }
+}
+
+pub(crate) fn terminal_theme_of(config: &plume_config::Config) -> TerminalTheme {
+    match config.terminal_theme() {
+        plume_config::ThemeName::PlumeDark => TerminalTheme::plume_dark(),
+        plume_config::ThemeName::PlumeLight => TerminalTheme::plume_light(),
+    }
+}
+
 /// 動作的作用範圍：`terminal::` 只在終端裡、`field::` 只在輸入框裡，其他全域。
 fn scope(action: &str) -> &'static str {
     if action.starts_with("terminal::") {
@@ -143,7 +162,10 @@ fn scope(action: &str) -> &'static str {
 ///
 /// 同一個按鍵在不同範圍可以綁不同動作（終端的 ⌘C 與輸入框的 ⌘C）。使用者的鍵位覆蓋同範圍、
 /// 同按鍵的預設；空字串取消這個按鍵在所有範圍的預設。
-fn bind_keys(cx: &mut App, user: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+pub(crate) fn bind_keys(
+    cx: &mut App,
+    user: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
     let mut map: std::collections::BTreeMap<(&'static str, String), String> = DEFAULT_KEYS
         .iter()
         .chain(plume_kit::field::KEYS)
@@ -188,7 +210,9 @@ fn main() {
     let loaded = plume_config::load();
     application().run(move |cx: &mut App| {
         let config = loaded.config.clone();
-        for w in loaded.warnings.iter().chain(&bind_keys(cx, &config.keys)) {
+        let mut warnings = loaded.warnings.clone();
+        warnings.extend(bind_keys(cx, &config.keys));
+        for w in &warnings {
             log::warn!("設定：{w}");
         }
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -210,20 +234,12 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                let theme = if args2.dark
-                    || config.terminal_theme() == plume_config::ThemeName::PlumeDark
-                {
+                let theme = if args2.dark {
                     TerminalTheme::plume_dark()
                 } else {
-                    TerminalTheme::plume_light()
+                    terminal_theme_of(&config)
                 };
-                let style = TerminalStyle {
-                    font_family: config.font.family.clone(),
-                    font_size: config.font.size,
-                    line_height: config.font.line_height,
-                    fallback: config.font.fallback.clone(),
-                    scrollback: config.terminal.scrollback,
-                };
+                let style = style_of(&config);
                 let mut spawner = Spawner {
                     style,
                     options: plume_session::Options {
@@ -283,7 +299,10 @@ fn main() {
                         })
                         .detach();
                     }
-                    Workbench::new(panes, spawner, bench.map(Duration::from_secs), cx)
+                    let mut wb =
+                        Workbench::new(panes, spawner, bench.map(Duration::from_secs), cx);
+                    wb.watch_config(config.clone(), &warnings, cx);
+                    wb
                 })
             },
         );

@@ -79,6 +79,8 @@ pub struct TerminalStyle {
     pub fallback: Vec<String>,
     /// 從快照還原時保留的 scrollback 行數（要和 daemon 端一致）。
     pub scrollback: usize,
+    /// 連字（calt、liga）。
+    pub ligatures: bool,
 }
 
 impl Default for TerminalStyle {
@@ -92,10 +94,14 @@ impl Default for TerminalStyle {
                 "Hack Nerd Font Mono",
                 "JetBrainsMono Nerd Font Mono",
                 "MesloLGS NF",
+                "PingFang TC",
+                "Hiragino Sans",
+                "Microsoft JhengHei",
             ]
             .map(String::from)
             .to_vec(),
             scrollback: plume_vt::DEFAULT_SCROLLBACK_LINES,
+            ligatures: true,
         }
     }
 }
@@ -105,6 +111,14 @@ impl TerminalStyle {
         Font {
             fallbacks: (!self.fallback.is_empty())
                 .then(|| gpui::FontFallbacks::from_fonts(self.fallback.clone())),
+            features: if self.ligatures {
+                gpui::FontFeatures::default()
+            } else {
+                gpui::FontFeatures(std::sync::Arc::new(vec![
+                    ("calt".into(), 0),
+                    ("liga".into(), 0),
+                ]))
+            },
             ..gpui::font(SharedString::from(self.font_family.clone()))
         }
     }
@@ -256,6 +270,14 @@ impl TerminalView {
 
     pub fn theme(&self) -> &TerminalTheme {
         &self.theme
+    }
+
+    /// 換字體、字級、行高（設定檔重新載入時）。格子大小變了，下次繪製會自動 resize。
+    pub fn set_style(&mut self, style: &TerminalStyle, cx: &mut Context<Self>) {
+        self.font = style.font();
+        self.font_size = px(style.font_size);
+        self.line_height_ratio = style.line_height;
+        cx.notify();
     }
 
     pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
