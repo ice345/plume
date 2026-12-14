@@ -120,7 +120,7 @@ M1-08：非焦點面板的輸出照樣立刻解析，畫面合併成最多每 50
 
 | ID | 任務 | 狀態 |
 |---|---|---|
-| M2-01 | `plumed`：tokio、UDS（0600）、生命週期（LaunchAgent）、單實例 | [ ] |
+| M2-01 | `plumed`：tokio、UDS（0600）、生命週期（LaunchAgent）、單實例 | [~] |
 | M2-02 | session manager 搬進 daemon；GUI 經 `TerminalFrame` 接收；多客戶端、PTY 尺寸由最近輸入的客戶端決定 | [ ] |
 | M2-03 | 重連：快照 + 增量；落後的客戶端改發快照；客戶端定期上報網格雜湊 | [ ] |
 | M2-04 | `plume-store`：SQLite（工作區、終端、會話 ID、筆記）+ 回滾快照（zstd） | [ ] |
@@ -130,6 +130,8 @@ M1-08：非焦點面板的輸出照樣立刻解析，畫面合併成最多每 50
 
 **驗收**：關閉 GUI 後代理繼續跑，重開後畫面一致；daemon 重啟後佈局與回滾恢復；daemon 常駐記憶體 < 80MB（8 面板 × 1 萬行回滾）。
 
+
+M2-01 進度：`plume-ipc`（信封：控制 JSON、終端幀、輸入；socket 路徑；阻塞式客戶端）與 `plume-daemon`（`plumed`）。單實例鎖（`<socket>.lock`，程序結束自動釋放）、目錄 0700 與 socket 0600、再比對連線者的 uid；第一個呼叫必須是 hello，協議版本不同就拒絕；過期的 socket 會被取代；SIGTERM、SIGINT、`shutdown` 都會刪掉 socket 再結束。客戶端找不到 daemon 時自動啟動它（獨立程序群組、log 寫到 `plumed.log`），GUI 關掉也不會跟著結束。待做：LaunchAgent（登入時啟動、當掉自動重啟）。
 ---
 
 ## M3 代理狀態（第 11–13 週）

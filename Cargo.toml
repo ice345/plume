@@ -18,6 +18,7 @@ plume-term-view = { path = "crates/plume-term-view" }
 plume-config = { path = "crates/plume-config" }
 plume-theme = { path = "crates/plume-theme" }
 plume-kit = { path = "crates/plume-kit" }
+plume-ipc = { path = "crates/plume-ipc" }
 # 上游 master（尚未發佈到 crates.io）：對準官方 libghostty-vt 1.0.2 穩定 ABI，連結 GHOSTTY_DIR 的靜態庫。
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "0d92d01ea5da465961d82f33a3eacbdb40b38a56", default-features = false }
 portable-pty = "0.9"
@@ -35,6 +36,8 @@ toml = "0.8"
 serde_json = "1"
 unicode-segmentation = "1"
 dirs = "6"
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "macros", "time", "signal"] }
+libc = "0.2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

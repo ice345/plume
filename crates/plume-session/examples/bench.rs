@@ -10,9 +10,9 @@
 //! 用法：`cargo run --release -p plume-session --example bench -- [--mb 32] [--check]`
 //! `--check` 時任何一項低於下限就以 1 結束；有 `GITHUB_STEP_SUMMARY` 就把表格寫進去。
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use plume_proto::{GridSize, SessionId};
+use plume_proto::GridSize;
 use plume_vt::{GhosttyEngine, VtEngine};
 
 /// 門檻：開發機（M 系列 MacBook Air）上是解析 365 MB/s、走訪 p99 0.13 ms、管線 182 MB/s。
@@ -207,8 +207,9 @@ struct Pipeline {
 /// 用真的 PTY 跑 `cat`，客戶端照 GUI 的方式解碼、套用、比對檢查點。
 #[cfg(unix)]
 fn pipeline(data: &[u8]) -> Pipeline {
-    use plume_proto::{FramePayload, Receiver, Verdict, codec};
+    use plume_proto::{FramePayload, Receiver, SessionId, Verdict, codec};
     use plume_pty::Spawn;
+    use std::time::Duration;
 
     let dir = std::env::temp_dir().join(format!("plume-bench-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

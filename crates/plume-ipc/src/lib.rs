@@ -1,0 +1,431 @@
+//! daemon（`plumed`）與客戶端（GUI、CLI）之間的連線協議。
+//!
+//! 一條連線上是一串信封：
+//!
+//! ```text
+//! u32  len    // 之後的位元組數（小端）
+//! u8   tag    // 'C' 控制 · 'F' 終端幀 · 'I' 輸入
+//! ...  body
+//! ```
+//!
+//! - **控制**（雙向）：UTF-8 JSON。客戶端送 [`Call`]，daemon 回 [`ServerMessage`]。
+//!   量小、好除錯，CLI 的 `--json` 直接沿用同一套型別。
+//! - **終端幀**（daemon → 客戶端）：`u64 session` + 一批 [`plume_proto::codec`] 編碼過的幀。
+//!   客戶端照會話分流後原樣交給終端視圖，和進程內時一樣。
+//! - **輸入**（客戶端 → daemon）：`u64 session` + 已編碼的鍵盤、貼上、輸入法位元組。
+//!   打字頻繁，不走 JSON。
+//!
+//! 連線建立後，客戶端的第一個呼叫必須是 [`Request::Hello`]，協議版本不同就被拒絕。
+
+use std::path::PathBuf;
+
+use plume_proto::SessionId;
+use serde::{Deserialize, Serialize};
+
+#[cfg(unix)]
+mod client;
+#[cfg(unix)]
+pub use client::{Client, connect, ensure_daemon, private_dir};
+
+/// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
+pub const PROTOCOL: u32 = 1;
+
+/// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
+pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
+
+const TAG_CONTROL: u8 = b'C';
+const TAG_FRAMES: u8 = b'F';
+const TAG_INPUT: u8 = b'I';
+
+// ---------- 信封 ----------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Envelope {
+    /// JSON 控制訊息。
+    Control(Vec<u8>),
+    /// 某個會話的一批已編碼幀。
+    Frames { session: SessionId, bytes: Vec<u8> },
+    /// 送給某個會話的輸入。
+    Input { session: SessionId, bytes: Vec<u8> },
+}
+
+impl Envelope {
+    pub fn control<T: Serialize>(msg: &T) -> Self {
+        Envelope::Control(serde_json::to_vec(msg).expect("control messages serialize"))
+    }
+
+    /// 附加到 `out`。
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        let (tag, session, body) = match self {
+            Envelope::Control(b) => (TAG_CONTROL, None, b),
+            Envelope::Frames { session, bytes } => (TAG_FRAMES, Some(*session), bytes),
+            Envelope::Input { session, bytes } => (TAG_INPUT, Some(*session), bytes),
+        };
+        let len = 1 + session.map_or(0, |_| 8) + body.len();
+        out.reserve(4 + len);
+        out.extend_from_slice(&(len as u32).to_le_bytes());
+        out.push(tag);
+        if let Some(s) = session {
+            out.extend_from_slice(&s.0.to_le_bytes());
+        }
+        out.extend_from_slice(body);
+    }
+
+    pub fn to_vec(&self) -> Vec<u8> {
+        let mut v = Vec::new();
+        self.encode(&mut v);
+        v
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeError {
+    TooLarge(usize),
+    UnknownTag(u8),
+    Malformed(&'static str),
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DecodeError::TooLarge(n) => write!(f, "envelope of {n} bytes exceeds the limit"),
+            DecodeError::UnknownTag(t) => write!(f, "unknown envelope tag {t:#04x}"),
+            DecodeError::Malformed(what) => write!(f, "malformed envelope: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// 累積位元組串流，切出完整的信封。串流可能在任何位置被切開。
+#[derive(Debug, Default)]
+pub struct Decoder {
+    buf: Vec<u8>,
+    start: usize,
+}
+
+impl Decoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) {
+        if self.start > 0 && self.start == self.buf.len() {
+            self.buf.clear();
+            self.start = 0;
+        }
+        self.buf.extend_from_slice(bytes);
+    }
+
+    pub fn next_envelope(&mut self) -> Result<Option<Envelope>, DecodeError> {
+        let avail = &self.buf[self.start..];
+        if avail.len() < 4 {
+            return Ok(None);
+        }
+        let len = u32::from_le_bytes(avail[..4].try_into().unwrap()) as usize;
+        if len > MAX_ENVELOPE {
+            return Err(DecodeError::TooLarge(len));
+        }
+        if len == 0 {
+            return Err(DecodeError::Malformed("empty envelope"));
+        }
+        if avail.len() < 4 + len {
+            return Ok(None);
+        }
+        let body = &avail[4..4 + len];
+        let env = match body[0] {
+            TAG_CONTROL => Envelope::Control(body[1..].to_vec()),
+            tag @ (TAG_FRAMES | TAG_INPUT) => {
+                if body.len() < 9 {
+                    return Err(DecodeError::Malformed("missing session id"));
+                }
+                let session = SessionId(u64::from_le_bytes(body[1..9].try_into().unwrap()));
+                let bytes = body[9..].to_vec();
+                if tag == TAG_FRAMES {
+                    Envelope::Frames { session, bytes }
+                } else {
+                    Envelope::Input { session, bytes }
+                }
+            }
+            t => return Err(DecodeError::UnknownTag(t)),
+        };
+        self.start += 4 + len;
+        // 前面消化掉的部分夠多時才搬移，避免每個信封都複製。
+        if self.start > 1024 * 1024 && self.start * 2 > self.buf.len() {
+            self.buf.drain(..self.start);
+            self.start = 0;
+        }
+        Ok(Some(env))
+    }
+}
+
+// ---------- 控制訊息 ----------
+
+/// 客戶端的一次呼叫；daemon 以同一個 `id` 回覆。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Call {
+    pub id: u64,
+    #[serde(flatten)]
+    pub request: Request,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    /// 連線後的第一個呼叫。
+    Hello {
+        proto: u32,
+        client: String,
+    },
+    Ping,
+    /// 列出所有會話。
+    List,
+    /// 開一個新會話。
+    Spawn(SpawnRequest),
+    /// 開始接收某個會話的幀：daemon 先送快照，之後接著送增量。
+    Attach {
+        session: u64,
+    },
+    Detach {
+        session: u64,
+    },
+    /// 這個客戶端希望的尺寸。PTY 的尺寸由最近有輸入的客戶端決定。
+    Resize {
+        session: u64,
+        cols: u16,
+        rows: u16,
+    },
+    /// 缺號或檢查點不一致：請 daemon 送新快照。
+    Resync {
+        session: u64,
+    },
+    /// 結束會話的子程式。
+    Kill {
+        session: u64,
+    },
+    /// 請 daemon 結束（所有會話跟著結束）。
+    Shutdown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnRequest {
+    /// 不給就用使用者的登入 shell。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// daemon 送給客戶端的控制訊息。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ServerMessage {
+    Reply {
+        id: u64,
+        #[serde(flatten)]
+        result: Reply,
+    },
+    Event {
+        #[serde(flatten)]
+        event: Event,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Ok(Response),
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Welcome {
+        proto: u32,
+        version: String,
+        pid: u32,
+    },
+    Pong,
+    Sessions {
+        sessions: Vec<SessionInfo>,
+    },
+    Spawned {
+        session: u64,
+    },
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: u64,
+    pub program: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    pub title: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// 子程式已結束時的結束碼。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// 目前接收這個會話的客戶端數。
+    pub clients: usize,
+}
+
+/// daemon 主動通知（所有連線都會收到）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    SessionAdded { session: u64 },
+    SessionExited { session: u64, code: i32 },
+    SessionClosed { session: u64 },
+}
+
+// ---------- 路徑 ----------
+
+/// daemon 的 socket。`PLUME_SOCKET` 可覆蓋（測試、同時跑兩套環境時用）。
+///
+/// - macOS：`~/Library/Application Support/Plume/plumed.sock`
+/// - Linux：`$XDG_RUNTIME_DIR/plume/plumed.sock`（沒有就用 `~/.local/state/plume`）
+/// - Windows：M2-07 改用 named pipe。
+pub fn socket_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("PLUME_SOCKET") {
+        return PathBuf::from(p);
+    }
+    runtime_dir().join("plumed.sock")
+}
+
+fn runtime_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        dirs::data_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Plume")
+    } else if cfg!(windows) {
+        dirs::data_local_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Plume")
+    } else {
+        dirs::runtime_dir()
+            .or_else(dirs::state_dir)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("plume")
+    }
+}
+
+/// 和 socket 放在一起的檔案：單實例鎖、daemon 的 log。
+pub fn sibling(socket: &std::path::Path, name: &str) -> PathBuf {
+    socket
+        .parent()
+        .map(|d| d.join(name))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelopes_survive_arbitrary_splits() {
+        let msgs = vec![
+            Envelope::control(&Call {
+                id: 1,
+                request: Request::Hello {
+                    proto: PROTOCOL,
+                    client: "test".into(),
+                },
+            }),
+            Envelope::Frames {
+                session: SessionId(7),
+                bytes: (0..=255).collect(),
+            },
+            Envelope::Input {
+                session: SessionId(u64::MAX),
+                bytes: "終端\r".into(),
+            },
+            Envelope::Input {
+                session: SessionId(1),
+                bytes: Vec::new(),
+            },
+        ];
+        let mut wire = Vec::new();
+        for m in &msgs {
+            m.encode(&mut wire);
+        }
+        for step in [1, 2, 3, 5, 7, 64, wire.len()] {
+            let mut d = Decoder::new();
+            let mut got = Vec::new();
+            for chunk in wire.chunks(step) {
+                d.push(chunk);
+                while let Some(e) = d.next_envelope().unwrap() {
+                    got.push(e);
+                }
+            }
+            assert_eq!(got, msgs, "step {step}");
+        }
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        let mut d = Decoder::new();
+        d.push(&[2, 0, 0, 0, b'X', 0]);
+        assert_eq!(d.next_envelope(), Err(DecodeError::UnknownTag(b'X')));
+        let mut d = Decoder::new();
+        d.push(&u32::MAX.to_le_bytes());
+        assert!(matches!(d.next_envelope(), Err(DecodeError::TooLarge(_))));
+        let mut d = Decoder::new();
+        d.push(&[3, 0, 0, 0, b'F', 1, 2]);
+        assert_eq!(
+            d.next_envelope(),
+            Err(DecodeError::Malformed("missing session id"))
+        );
+    }
+
+    #[test]
+    fn control_messages_are_readable_json() {
+        let call = Call {
+            id: 3,
+            request: Request::Spawn(SpawnRequest {
+                program: Some("/bin/zsh".into()),
+                cols: 80,
+                rows: 24,
+                ..Default::default()
+            }),
+        };
+        let json = serde_json::to_string(&call).unwrap();
+        assert_eq!(
+            json,
+            r#"{"id":3,"op":"spawn","program":"/bin/zsh","cols":80,"rows":24}"#
+        );
+        assert_eq!(serde_json::from_str::<Call>(&json).unwrap(), call);
+
+        let reply = ServerMessage::Reply {
+            id: 3,
+            result: Reply::Ok(Response::Spawned { session: 9 }),
+        };
+        let json = serde_json::to_string(&reply).unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"reply","id":3,"ok":{"type":"spawned","session":9}}"#
+        );
+        assert_eq!(serde_json::from_str::<ServerMessage>(&json).unwrap(), reply);
+
+        let ev = ServerMessage::Event {
+            event: Event::SessionExited {
+                session: 9,
+                code: 0,
+            },
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"event","event":"session_exited","session":9,"code":0}"#
+        );
+        assert_eq!(serde_json::from_str::<ServerMessage>(&json).unwrap(), ev);
+    }
+}

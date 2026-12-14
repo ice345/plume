@@ -1,0 +1,26 @@
+[package]
+name = "plume-daemon"
+description = "plumed：持有 PTY 與終端會話的常駐程序（M2）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "plumed"
+path = "src/bin/plumed.rs"
+
+[dependencies]
+plume-ipc.workspace = true
+plume-proto.workspace = true
+anyhow.workspace = true
+log = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true
