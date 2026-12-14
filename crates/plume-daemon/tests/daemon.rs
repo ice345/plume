@@ -175,3 +175,202 @@ fn ensure_daemon_starts_plumed_detached() {
     assert!(log.contains("plumed 結束"), "{log}");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// 經 socket 收幀、照 GUI 的方式還原畫面的客戶端。
+struct Viewer {
+    c: plume_ipc::Client,
+    dec: plume_proto::codec::Decoder,
+    rx: plume_proto::Receiver,
+    engine: Option<plume_vt::GhosttyEngine>,
+    events: Vec<plume_ipc::Event>,
+    exit: Option<i32>,
+    checks_failed: u32,
+}
+
+impl Viewer {
+    fn new(path: &Path) -> Self {
+        let c = plume_ipc::connect(path, "test").unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        Self {
+            c,
+            dec: plume_proto::codec::Decoder::new(),
+            rx: plume_proto::Receiver::new(),
+            engine: None,
+            events: Vec::new(),
+            exit: None,
+            checks_failed: 0,
+        }
+    }
+
+    fn text(&mut self) -> String {
+        use plume_vt::VtEngine;
+        self.engine
+            .as_mut()
+            .map(|e| e.plain_text().unwrap())
+            .unwrap_or_default()
+    }
+
+    fn pump_until(&mut self, mut until: impl FnMut(&mut Self) -> bool) -> bool {
+        use plume_proto::{FramePayload, Verdict};
+        use plume_vt::VtEngine;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if until(self) {
+                return true;
+            }
+            let Ok(env) = self.c.recv() else { continue };
+            match env {
+                Envelope::Frames { bytes, .. } => {
+                    self.dec.push(&bytes);
+                    while let Some(f) = self.dec.next_frame().unwrap() {
+                        match self.rx.accept(&f) {
+                            Verdict::Reset => {
+                                if let FramePayload::Snapshot { vt, .. } = &f.payload {
+                                    self.engine =
+                                        Some(plume_vt::GhosttyEngine::restore(vt, 1000).unwrap());
+                                }
+                            }
+                            Verdict::Apply => {
+                                let e = self.engine.as_mut().unwrap();
+                                match &f.payload {
+                                    FramePayload::Output(b) => {
+                                        e.feed(b);
+                                        e.take_responses();
+                                    }
+                                    FramePayload::Resize(s) => e.resize(*s).unwrap(),
+                                    FramePayload::Exit(c) => self.exit = Some(*c),
+                                    _ => {}
+                                }
+                            }
+                            Verdict::Check => {
+                                let FramePayload::Checkpoint { grid_hash } = f.payload else {
+                                    unreachable!()
+                                };
+                                if self.engine.as_mut().unwrap().grid_hash().unwrap() != grid_hash {
+                                    self.checks_failed += 1;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Envelope::Control(b) => {
+                    if let Ok(ServerMessage::Event { event }) = serde_json::from_slice(&b) {
+                        self.events.push(event);
+                    }
+                }
+                Envelope::Input { .. } => panic!("daemon sent input"),
+            }
+        }
+        until(self)
+    }
+}
+
+#[test]
+fn hosts_sessions_for_several_clients() {
+    use plume_ipc::{Event, SpawnRequest};
+    let path = temp_socket();
+    let server = start(&path);
+
+    let mut a = Viewer::new(&path);
+    let Response::Spawned { session } =
+        a.c.call(Request::Spawn(SpawnRequest {
+            program: Some("/bin/sh".into()),
+            args: vec![
+                "-c".into(),
+                "echo hi; read -r x; echo got-$x; exit 3".into(),
+            ],
+            cols: 40,
+            rows: 6,
+            ..Default::default()
+        }))
+        .unwrap()
+    else {
+        panic!("expected spawned")
+    };
+    let Response::Sessions { sessions } = a.c.call(Request::List).unwrap() else {
+        panic!()
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        (sessions[0].id, sessions[0].program.as_str()),
+        (session, "/bin/sh")
+    );
+    assert_eq!((sessions[0].cols, sessions[0].rows), (40, 6));
+
+    assert_eq!(
+        a.c.call(Request::Attach { session }).unwrap(),
+        Response::Done
+    );
+    assert!(
+        a.c.call(Request::Attach { session }).is_err(),
+        "attach twice"
+    );
+    assert!(a.pump_until(|v| v.text().contains("hi")), "{}", a.text());
+
+    // 第二個客戶端：接上後也看得到；兩個都接著。
+    let mut b = Viewer::new(&path);
+    b.c.call(Request::Attach { session }).unwrap();
+    assert!(b.pump_until(|v| v.text().contains("hi")));
+    let Response::Sessions { sessions } = b.c.call(Request::List).unwrap() else {
+        panic!()
+    };
+    assert_eq!(sessions[0].clients, 2);
+
+    // b 打字：兩邊都看到結果與結束碼；a 收到結束事件。
+    b.c.send(&Envelope::Input {
+        session: plume_proto::SessionId(session),
+        bytes: b"yo\n".to_vec(),
+    })
+    .unwrap();
+    for v in [&mut a, &mut b] {
+        assert!(v.pump_until(|v| v.exit == Some(3)), "{}", v.text());
+        assert!(v.text().contains("got-yo"));
+        assert_eq!(v.checks_failed, 0);
+    }
+    assert!(a.pump_until(|v| {
+        v.events
+            .contains(&Event::SessionExited { session, code: 3 })
+    }));
+
+    // 結束後還留著（畫面保留），直到關閉。
+    let Response::Sessions { sessions } = a.c.call(Request::List).unwrap() else {
+        panic!()
+    };
+    assert_eq!(sessions[0].exit_code, Some(3));
+    a.c.call(Request::Kill { session }).unwrap();
+    assert!(a.pump_until(|v| v.events.contains(&Event::SessionClosed { session })));
+    assert_eq!(
+        a.c.call(Request::List).unwrap(),
+        Response::Sessions {
+            sessions: Vec::new()
+        }
+    );
+
+    // 沒接上也能送輸入（CLI 的 send）。
+    let Response::Spawned { session: s2 } =
+        a.c.call(Request::Spawn(SpawnRequest {
+            program: Some("/bin/sh".into()),
+            args: vec!["-c".into(), "read -r x; exit $x".into()],
+            cols: 20,
+            rows: 4,
+            ..Default::default()
+        }))
+        .unwrap()
+    else {
+        panic!()
+    };
+    a.c.send(&Envelope::Input {
+        session: plume_proto::SessionId(s2),
+        bytes: b"5\n".to_vec(),
+    })
+    .unwrap();
+    assert!(a.pump_until(|v| v.events.contains(&Event::SessionExited {
+        session: s2,
+        code: 5
+    })));
+
+    a.c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

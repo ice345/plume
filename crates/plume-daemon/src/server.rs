@@ -1,18 +1,25 @@
 //! Unix socket 伺服器。
 
+use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use plume_ipc::{
-    Call, Decoder, Envelope, PROTOCOL, Reply, Request, Response, ServerMessage, private_dir,
+    Call, Decoder, Envelope, Event, PROTOCOL, Reply, Request, Response, ServerMessage, SessionInfo,
+    SpawnRequest, private_dir,
 };
+use plume_proto::{ClientMessage, GridSize, SessionId};
+use plume_pty::Spawn;
+use plume_session::{Control, Options, Session, SessionEvent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
 
 #[derive(Debug)]
 pub enum BindError {
@@ -55,6 +62,123 @@ pub struct Daemon {
 struct State {
     shutdown: Notify,
     uid: u32,
+    sessions: Mutex<HashMap<u64, Arc<Entry>>>,
+    next_session: AtomicU64,
+    session_events: async_channel::Sender<SessionEvent>,
+    events: broadcast::Sender<Event>,
+    opts: Options,
+}
+
+/// daemon 持有的一個會話。
+struct Entry {
+    session: Session,
+    program: String,
+    cwd: Option<PathBuf>,
+}
+
+impl State {
+    fn entry(&self, id: u64) -> Result<Arc<Entry>> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| anyhow!("沒有會話 {id}"))
+    }
+
+    fn spawn(&self, req: SpawnRequest) -> Result<u64> {
+        let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        let mut spec = match &req.program {
+            Some(p) => req.args.iter().fold(Spawn::new(p), |s, a| s.arg(a)),
+            None => Spawn::login_shell(),
+        };
+        if let Some(dir) = &req.cwd {
+            spec = spec.cwd(dir);
+        }
+        for (k, v) in &req.env {
+            spec = spec.env(k, v);
+        }
+        let program = spec.program.to_string_lossy().into_owned();
+        let size = GridSize::new(req.cols.max(2), req.rows.max(1));
+        let session = Session::start(
+            SessionId(id),
+            spec,
+            size,
+            self.opts.clone(),
+            Some(self.session_events.clone()),
+        )?;
+        self.sessions.lock().unwrap().insert(
+            id,
+            Arc::new(Entry {
+                session,
+                program,
+                cwd: req.cwd,
+            }),
+        );
+        let _ = self.events.send(Event::SessionAdded { session: id });
+        Ok(id)
+    }
+
+    fn list(&self) -> Vec<SessionInfo> {
+        let mut out: Vec<SessionInfo> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(&id, e)| {
+                let st = e.session.status();
+                SessionInfo {
+                    id,
+                    program: e.program.clone(),
+                    cwd: e.cwd.clone(),
+                    title: st.title,
+                    cols: st.size.cols,
+                    rows: st.size.rows,
+                    exit_code: st.exit_code,
+                    clients: st.clients,
+                }
+            })
+            .collect();
+        out.sort_by_key(|s| s.id);
+        out
+    }
+
+    /// 會話執行緒送來的通知：轉成事件廣播給所有連線；結束的會話從表上拿掉。
+    async fn pump(self: Arc<Self>, rx: async_channel::Receiver<SessionEvent>) {
+        while let Ok(ev) = rx.recv().await {
+            match ev {
+                SessionEvent::Exited { session, code } => {
+                    let _ = self.events.send(Event::SessionExited {
+                        session: session.0,
+                        code,
+                    });
+                }
+                SessionEvent::Ended { session } => {
+                    let entry = self.sessions.lock().unwrap().remove(&session.0);
+                    if let Some(e) = entry.and_then(|e| Arc::try_unwrap(e).ok()) {
+                        tokio::task::spawn_blocking(move || e.session.join());
+                    }
+                    let _ = self
+                        .events
+                        .send(Event::SessionClosed { session: session.0 });
+                }
+            }
+        }
+    }
+
+    /// 結束所有會話，最多等 2 秒。
+    async fn kill_all(&self) {
+        let entries: Vec<Arc<Entry>> = self.sessions.lock().unwrap().values().cloned().collect();
+        for e in &entries {
+            e.session.kill();
+        }
+        for _ in 0..100 {
+            if entries.iter().all(|e| e.session.is_finished()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 }
 
 impl Daemon {
@@ -102,10 +226,17 @@ impl Daemon {
         let listener = UnixListener::from_std(self.listener.try_clone()?)?;
         // SAFETY：getuid 沒有前置條件、不會失敗。
         let uid = unsafe { libc::getuid() };
+        let (ev_tx, ev_rx) = async_channel::unbounded();
         let state = Arc::new(State {
             shutdown: Notify::new(),
             uid,
+            sessions: Mutex::new(HashMap::new()),
+            next_session: AtomicU64::new(1),
+            session_events: ev_tx,
+            events: broadcast::channel(256).0,
+            opts: Options::daemon(),
         });
+        tokio::spawn(state.clone().pump(ev_rx));
         log::info!(
             "plumed {} 在 {}",
             env!("CARGO_PKG_VERSION"),
@@ -130,9 +261,16 @@ impl Daemon {
             }
         };
         let _ = std::fs::remove_file(&self.path);
+        state.kill_all().await;
         log::info!("plumed 結束");
         result
     }
+}
+
+/// 這條連線接上的一個會話：控制端，與把它的幀搬到 socket 的工作。
+struct Attached {
+    control: Control,
+    forward: tokio::task::JoinHandle<()>,
 }
 
 async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
@@ -142,9 +280,18 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
         bail!("拒絕 uid {} 的連線", cred.uid());
     }
     let (mut rd, mut wr) = stream.into_split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    // 控制訊息優先、不限量；終端幀有上限：socket 寫不動時，壓力一路傳回會話，
+    // 讓這個客戶端的佇列溢位、改收快照，而不是在 daemon 裡無限堆積。
+    let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (frames_tx, mut frames_rx) = mpsc::channel::<Vec<u8>>(16);
     let writer = tokio::spawn(async move {
-        while let Some(bytes) = rx.recv().await {
+        loop {
+            let bytes = tokio::select! {
+                biased;
+                Some(b) = ctl_rx.recv() => b,
+                Some(b) = frames_rx.recv() => b,
+                else => break,
+            };
             if wr.write_all(&bytes).await.is_err() {
                 break;
             }
@@ -153,24 +300,46 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
     let reply =
         |id: u64, result: Reply| Envelope::control(&ServerMessage::Reply { id, result }).to_vec();
 
+    let mut events = state.events.subscribe();
+    let mut attached: HashMap<u64, Attached> = HashMap::new();
     let mut dec = Decoder::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut client: Option<String> = None;
+    let mut shutdown = false;
     'read: loop {
-        let n = rd.read(&mut buf).await?;
+        let n = tokio::select! {
+            n = rd.read(&mut buf) => n?,
+            ev = events.recv() => {
+                if let (Ok(event), Some(_)) = (ev, &client) {
+                    let _ = ctl_tx.send(Envelope::control(&ServerMessage::Event { event }).to_vec());
+                }
+                continue;
+            }
+        };
         if n == 0 {
             break;
         }
         dec.push(&buf[..n]);
         while let Some(env) = dec.next_envelope()? {
-            let Envelope::Control(bytes) = env else {
-                // 輸入在 M2-02 接上；客戶端不該送幀。
-                continue;
+            let bytes = match env {
+                Envelope::Control(b) => b,
+                Envelope::Input { session, bytes } => {
+                    if client.is_none() {
+                        break 'read;
+                    }
+                    if let Some(a) = attached.get(&session.0) {
+                        let _ = a.control.send(ClientMessage::Input(bytes));
+                    } else if let Ok(e) = state.entry(session.0) {
+                        e.session.input(bytes);
+                    }
+                    continue;
+                }
+                Envelope::Frames { .. } => bail!("客戶端不該送終端幀"),
             };
             let call: Call = match serde_json::from_slice(&bytes) {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = tx.send(reply(0, Reply::Error(format!("無法解析的呼叫：{e}"))));
+                    let _ = ctl_tx.send(reply(0, Reply::Error(format!("無法解析的呼叫：{e}"))));
                     continue;
                 }
             };
@@ -184,7 +353,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     },
                 ) => {
                     if proto != PROTOCOL {
-                        let _ = tx.send(reply(
+                        let _ = ctl_tx.send(reply(
                             id,
                             Reply::Error(format!(
                                 "協議版本不符：plumed 是 {PROTOCOL}，客戶端是 {proto}"
@@ -194,35 +363,115 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     }
                     log::debug!("{name} 連上（pid {:?}）", cred.pid());
                     client = Some(name);
-                    Reply::Ok(Response::Welcome {
+                    Ok(Response::Welcome {
                         proto: PROTOCOL,
                         version: env!("CARGO_PKG_VERSION").into(),
                         pid: std::process::id(),
                     })
                 }
                 (None, _) => {
-                    let _ = tx.send(reply(id, Reply::Error("第一個呼叫必須是 hello".into())));
+                    let _ = ctl_tx.send(reply(id, Reply::Error("第一個呼叫必須是 hello".into())));
                     break 'read;
                 }
-                (Some(_), Request::Hello { .. }) => Reply::Error("已經握手過了".into()),
-                (Some(_), Request::Ping) => Reply::Ok(Response::Pong),
-                (Some(_), Request::List) => Reply::Ok(Response::Sessions {
-                    sessions: Vec::new(),
-                }),
                 (Some(_), Request::Shutdown) => {
-                    let _ = tx.send(reply(id, Reply::Ok(Response::Done)));
-                    // 先把回覆送出去再結束。
-                    drop(tx);
-                    let _ = writer.await;
-                    state.shutdown.notify_one();
-                    return Ok(());
+                    shutdown = true;
+                    let _ = ctl_tx.send(reply(id, Reply::Ok(Response::Done)));
+                    break 'read;
                 }
-                (Some(_), other) => Reply::Error(format!("還不支援：{other:?}")),
+                (Some(_), request) => handle(&state, &mut attached, &frames_tx, request),
             };
-            let _ = tx.send(reply(id, result));
+            let result = match result {
+                Ok(r) => Reply::Ok(r),
+                Err(e) => Reply::Error(format!("{e:#}")),
+            };
+            let _ = ctl_tx.send(reply(id, result));
         }
     }
-    drop(tx);
+    for (_, a) in attached.drain() {
+        a.control.detach();
+        a.forward.abort();
+    }
+    drop(frames_tx);
+    drop(ctl_tx);
+    // 先把回覆送出去再結束。
     let _ = writer.await;
+    if shutdown {
+        state.shutdown.notify_one();
+    }
     Ok(())
+}
+
+fn handle(
+    state: &State,
+    attached: &mut HashMap<u64, Attached>,
+    frames: &mpsc::Sender<Vec<u8>>,
+    request: Request,
+) -> Result<Response> {
+    Ok(match request {
+        Request::Hello { .. } => bail!("已經握手過了"),
+        Request::Shutdown => unreachable!("handled by the caller"),
+        Request::Ping => Response::Pong,
+        Request::List => Response::Sessions {
+            sessions: state.list(),
+        },
+        Request::Spawn(req) => Response::Spawned {
+            session: state.spawn(req)?,
+        },
+        Request::Attach { session } => {
+            if attached.contains_key(&session) {
+                bail!("已經接上會話 {session}");
+            }
+            let h = state.entry(session)?.session.attach(None);
+            let control = h.control.clone();
+            let frames = frames.clone();
+            let forward = tokio::spawn(async move {
+                while let Ok(bytes) = h.wire.recv().await {
+                    let env = Envelope::Frames {
+                        session: h.id,
+                        bytes,
+                    };
+                    if frames.send(env.to_vec()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            attached.insert(session, Attached { control, forward });
+            Response::Done
+        }
+        Request::Detach { session } => {
+            let a = attached
+                .remove(&session)
+                .ok_or_else(|| anyhow!("沒有接上會話 {session}"))?;
+            a.control.detach();
+            a.forward.abort();
+            Response::Done
+        }
+        Request::Resize {
+            session,
+            cols,
+            rows,
+        } => {
+            attached_control(attached, session)?
+                .send(ClientMessage::Resize(GridSize::new(cols, rows)))
+                .map_err(|_| anyhow!("會話 {session} 已經結束"))?;
+            Response::Done
+        }
+        Request::Resync { session } => {
+            attached_control(attached, session)?
+                .send(ClientMessage::Resync)
+                .map_err(|_| anyhow!("會話 {session} 已經結束"))?;
+            Response::Done
+        }
+        Request::Kill { session } => {
+            state.entry(session)?.session.kill();
+            Response::Done
+        }
+    })
+}
+
+fn attached_control(attached: &HashMap<u64, Attached>, session: u64) -> Result<&Control> {
+    attached
+        .get(&session)
+        .map(|a| &a.control)
+        .ok_or_else(|| anyhow!("沒有接上會話 {session}"))
 }

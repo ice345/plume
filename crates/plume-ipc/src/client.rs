@@ -137,6 +137,11 @@ impl Client {
         self.read_envelope()
     }
 
+    /// [`Client::recv`] 最多等多久（逾時回錯誤，連線仍可繼續使用）。
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<()> {
+        Ok(self.stream.set_read_timeout(timeout)?)
+    }
+
     /// 另一個指向同一條連線的 socket（給 GUI 拆成讀、寫兩個執行緒）。
     pub fn try_clone_stream(&self) -> Result<UnixStream> {
         Ok(self.stream.try_clone()?)

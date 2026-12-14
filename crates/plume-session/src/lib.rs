@@ -70,29 +70,72 @@ impl Options {
     }
 }
 
-/// 一個客戶端在會話裡的編號（會話內唯一）。
+/// 一個客戶端在會話裡的編號（會話內唯一，從 1 開始）。
 pub type ClientId = u64;
 
-/// 客戶端送控制訊息用的一端。
-#[derive(Debug, Clone)]
-pub struct Control {
-    tx: mpsc::Sender<Msg>,
-    client: ClientId,
+/// 沒有接上的送件者（[`Session::input`]）。
+const NO_CLIENT: ClientId = 0;
+
+/// 客戶端送控制訊息用的一端：會話在同一個程序裡（[`spawn`]），或在 daemon 裡（[`Control::remote`]）。
+#[derive(Clone)]
+pub struct Control(ControlInner);
+
+#[derive(Clone)]
+enum ControlInner {
+    Local {
+        tx: mpsc::Sender<Msg>,
+        client: ClientId,
+    },
+    Remote(Arc<dyn RemoteControl>),
+}
+
+/// 經 daemon 連線送控制訊息（GUI 的連線實作它）。
+pub trait RemoteControl: Send + Sync {
+    /// 送出；連線已斷時回 false。
+    fn send(&self, msg: ClientMessage) -> bool;
+    fn detach(&self);
+}
+
+impl std::fmt::Debug for Control {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            ControlInner::Local { client, .. } => write!(f, "Control::Local({client})"),
+            ControlInner::Remote(_) => write!(f, "Control::Remote"),
+        }
+    }
 }
 
 impl Control {
+    pub fn remote(r: Arc<dyn RemoteControl>) -> Self {
+        Control(ControlInner::Remote(r))
+    }
+
     pub fn send(&self, msg: ClientMessage) -> Result<(), mpsc::SendError<ClientMessage>> {
-        self.tx
-            .send(Msg::Client(self.client, msg))
-            .map_err(|e| match e.0 {
-                Msg::Client(_, m) => mpsc::SendError(m),
-                _ => unreachable!(),
-            })
+        match &self.0 {
+            ControlInner::Local { tx, client } => {
+                tx.send(Msg::Client(*client, msg)).map_err(|e| match e.0 {
+                    Msg::Client(_, m) => mpsc::SendError(m),
+                    _ => unreachable!(),
+                })
+            }
+            ControlInner::Remote(r) => {
+                if r.send(msg.clone()) {
+                    Ok(())
+                } else {
+                    Err(mpsc::SendError(msg))
+                }
+            }
+        }
     }
 
     /// 離開會話（不再收幀）。只把 wire 丟掉也行，這個比較快。
     pub fn detach(&self) {
-        let _ = self.tx.send(Msg::Detach(self.client));
+        match &self.0 {
+            ControlInner::Local { tx, client } => {
+                let _ = tx.send(Msg::Detach(*client));
+            }
+            ControlInner::Remote(r) => r.detach(),
+        }
     }
 }
 
@@ -221,11 +264,18 @@ impl Session {
             id: self.id,
             client,
             wire: wire_rx,
-            control: Control {
+            control: Control(ControlInner::Local {
                 tx: self.tx.clone(),
                 client,
-            },
+            }),
         }
+    }
+
+    /// 不接上就送輸入（`plume send`）：不會因此改變 PTY 尺寸。
+    pub fn input(&self, bytes: Vec<u8>) {
+        let _ = self
+            .tx
+            .send(Msg::Client(NO_CLIENT, ClientMessage::Input(bytes)));
     }
 
     /// 結束子程式；子程式已結束時關閉會話。
@@ -401,7 +451,7 @@ impl Run {
                 if !self.closed {
                     let _ = self.pty.write_all(&bytes);
                 }
-                if self.active != Some(client) {
+                if client != NO_CLIENT && self.active != Some(client) {
                     self.active = Some(client);
                     self.follow_active();
                 }

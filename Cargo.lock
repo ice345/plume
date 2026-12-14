@@ -3523,10 +3523,14 @@ name = "plume-daemon"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "async-channel",
  "libc",
  "log",
  "plume-ipc",
  "plume-proto",
+ "plume-pty",
+ "plume-session",
+ "plume-vt",
  "serde_json",
  "tokio",
 ]
