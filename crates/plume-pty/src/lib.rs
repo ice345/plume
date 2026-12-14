@@ -1,0 +1,235 @@
+//! PTY 封裝。macOS 走 openpty，Windows 走 ConPTY（Win10 1809+），都經由 `portable-pty`。
+//!
+//! 讀端單獨交還給呼叫端：daemon 會在專屬執行緒上阻塞讀取，再把位元組送進序號器與權威引擎。
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use plume_proto::GridSize;
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+/// 要在 PTY 裡啟動的程式。
+#[derive(Debug, Clone)]
+pub struct Spawn {
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(OsString, OsString)>,
+}
+
+impl Spawn {
+    pub fn new(program: impl Into<OsString>) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+        }
+    }
+
+    pub fn arg(mut self, a: impl Into<OsString>) -> Self {
+        self.args.push(a.into());
+        self
+    }
+
+    pub fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.cwd = Some(dir.into());
+        self
+    }
+
+    pub fn env(mut self, k: impl Into<OsString>, v: impl Into<OsString>) -> Self {
+        self.env.push((k.into(), v.into()));
+        self
+    }
+
+    /// 使用者的登入 shell：Unix 讀 `$SHELL`（預設 `/bin/zsh`）；Windows 用 `pwsh.exe`，沒有就 `cmd.exe`。
+    pub fn login_shell() -> Self {
+        #[cfg(unix)]
+        {
+            let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
+            Self::new(shell).arg("-l")
+        }
+        #[cfg(windows)]
+        {
+            let pwsh = std::env::var_os("ProgramFiles").map(|p| {
+                PathBuf::from(p)
+                    .join("PowerShell")
+                    .join("7")
+                    .join("pwsh.exe")
+            });
+            match pwsh {
+                Some(p) if p.exists() => Self::new(p.into_os_string()).arg("-NoLogo"),
+                _ => Self::new("cmd.exe"),
+            }
+        }
+    }
+}
+
+/// 一個執行中的 PTY 會話（不含讀端）。
+pub struct Pty {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    size: GridSize,
+}
+
+impl std::fmt::Debug for Pty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pty")
+            .field("pid", &self.child.process_id())
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+fn pty_size(size: GridSize) -> PtySize {
+    PtySize {
+        rows: size.rows,
+        cols: size.cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+impl Pty {
+    /// 啟動程式，回傳 PTY 與它的讀端。
+    pub fn spawn(spec: &Spawn, size: GridSize) -> Result<(Pty, Box<dyn Read + Send>)> {
+        let pair = native_pty_system()
+            .openpty(pty_size(size))
+            .context("openpty")?;
+        let mut cmd = CommandBuilder::new(&spec.program);
+        cmd.args(&spec.args);
+        if let Some(dir) = &spec.cwd {
+            cmd.cwd(dir);
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "Plume");
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .with_context(|| format!("spawn {:?}", spec.program))?;
+        // 子進程已持有 slave 端；這裡關掉自己的副本，子進程結束時讀端才會收到 EOF。
+        drop(pair.slave);
+        let reader = pair.master.try_clone_reader().context("clone pty reader")?;
+        let writer = pair.master.take_writer().context("take pty writer")?;
+        Ok((
+            Pty {
+                master: pair.master,
+                writer,
+                child,
+                size,
+            },
+            reader,
+        ))
+    }
+
+    pub fn size(&self) -> GridSize {
+        self.size
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
+    /// 寫入鍵盤輸入（已由終端引擎編碼過的位元組）。
+    pub fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        self.writer.write_all(bytes)?;
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    pub fn resize(&mut self, size: GridSize) -> Result<()> {
+        if size != self.size {
+            self.master.resize(pty_size(size)).context("resize pty")?;
+            self.size = size;
+        }
+        Ok(())
+    }
+
+    /// 子進程已結束則回傳結束碼。
+    pub fn try_wait(&mut self) -> Result<Option<i32>> {
+        Ok(self.child.try_wait()?.map(|s| s.exit_code() as i32))
+    }
+
+    pub fn wait(&mut self) -> Result<i32> {
+        Ok(self.child.wait()?.exit_code() as i32)
+    }
+
+    pub fn kill(&mut self) -> Result<()> {
+        self.child.kill()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 在背景執行緒讀到 EOF；等子進程結束後關掉 PTY（ConPTY 要關閉 pseudoconsole 讀端才會 EOF）。
+    fn run(spec: Spawn) -> (String, i32) {
+        let (mut pty, mut reader) = Pty::spawn(&spec, GridSize::new(97, 31)).unwrap();
+        let t = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            // macOS 在 slave 關閉後回 EIO，視同 EOF。
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                out.extend_from_slice(&buf[..n]);
+            }
+            out
+        });
+        let code = pty.wait().unwrap();
+        drop(pty);
+        let out = t.join().unwrap();
+        (String::from_utf8_lossy(&out).into_owned(), code)
+    }
+
+    #[test]
+    fn runs_a_program_and_reports_exit_code() {
+        #[cfg(unix)]
+        let spec = Spawn::new("/bin/sh")
+            .arg("-c")
+            .arg("printf 'cols=%s\\n' \"$(tput cols)\"; printf 'term=%s\\n' \"$TERM\"; exit 3");
+        #[cfg(windows)]
+        let spec = Spawn::new("cmd.exe")
+            .arg("/c")
+            .arg("echo term=%TERM%& exit /b 3");
+        let (out, code) = run(spec);
+        assert!(out.contains("term=xterm-256color"), "{out:?}");
+        #[cfg(unix)]
+        assert!(out.contains("cols=97"), "{out:?}");
+        assert_eq!(code, 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resize_reaches_the_child() {
+        let spec = Spawn::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 0.4; stty size; tput cols");
+        let (mut pty, mut reader) = Pty::spawn(&spec, GridSize::new(60, 10)).unwrap();
+        let t = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = reader.read_to_end(&mut out);
+            out
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        pty.resize(GridSize::new(72, 12)).unwrap();
+        pty.wait().unwrap();
+        drop(pty);
+        let out = String::from_utf8_lossy(&t.join().unwrap()).into_owned();
+        assert!(out.contains("12 72"), "stty size: {out:?}");
+        assert!(
+            out.contains("\n72") || out.contains("\r\n72"),
+            "tput cols: {out:?}"
+        );
+    }
+}

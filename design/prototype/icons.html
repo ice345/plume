@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-light="glass">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plume 圖標提案</title>
+<meta name="claude:search" content="Plume 應用圖標的三個提案：雙線、羽與游標、定音 A，各自在 128、64、32、16 像素與選單列單色下的樣子，淺色和深色並排，等待核准。淡藍紙底、細線條的安靜風格。">
+<!-- bd-state: world=reality light=glass distance=0.15 density=phrase images=none paper=glass  # 圖標預覽頁；images=none：圖標是功能標記（data-bd-mark），不是插圖 -->
+<!-- bd-state: world=reality light=dusk distance=0.15 density=phrase images=none paper=glass  # variant: dusk（右側面板） -->
+<!-- 待核准：乙 使用 Études 母題 feather [D16]；核准前不得在產品中使用。 -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&family=Noto+Serif+TC:wght@400;500&display=swap">
+<style>
+/* bd-tokens: --line "world=reality light=glass distance=0.15 density=phrase framed=false bridge=false dusk_edge=false images=none paper=glass" --css --type A */
+/* bd-state: world=reality light=glass distance=0.15 density=phrase framed=false bridge=false dusk_edge=false images=none paper=glass */
+:root {
+  color-scheme: light;
+  --surface-paper: #f7fafa;
+  --surface-card: #fdfefd;
+  --surface-glass: #eef5f6;
+  --surface-mist: #e6eff1;
+  --line-hair: #dde8ea; /* decorative */
+  --line-strong: #c3d4d9; /* decorative */
+  --ink-body: #26394a;
+  --ink-muted: #4f6573;
+  --ink-soft: #586e7b;
+  --voice-a: #2a6fa8;
+  --voice-a-sky: #6dc5ec; /* decorative */
+  --voice-a-wash: #e3f0f8;
+  --data-1: #cbe6f3; /* decorative */
+  --data-2: #93cdea; /* decorative */
+  --voice-b: #b04576;
+  --voice-b-wash: #fbf1f4;
+  --voice-b-blossom: #ed86b3; /* decorative */
+  --line-control: #728aa1;
+  --state-error: #a8514e;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
+  --space-section: 64px;
+  --line-gap: 20.4px;
+  --bd-distance: 0.15;
+  --bd-tate-gap: calc(var(--space-section) * (1 - var(--bd-distance)));
+  --radius-mark: 2px;
+  --radius-control: 8px;
+  --radius-card: 14px;
+  --radius-panel: 14px;
+  --radius-pill: 999px;
+  --stroke-1: 1px;
+  --stroke-2: 2px;
+  --shadow-float: 0 1px 2px oklch(from var(--ink-body) l c h / 0.06);
+  --panel-highlight: inset 0 1px 0 oklch(from var(--surface-card) l c h / 0.65);
+  --shadow-panel: 0 10px 34px oklch(from var(--ink-body) l c h / 0.045), var(--panel-highlight);
+  --shadow-lift: 0 18px 44px oklch(from var(--ink-body) l c h / 0.11);
+  --motion-fast: .15s;
+  --motion-base: .2s;
+  --motion-slow: .4s;
+  --ease: cubic-bezier(.22,.61,.36,1);
+  --bd-glow-sky: rgba(108,196,236,0.16); /* glow: S34: Études --glow-sky rgba(108,196,236,.16) */
+  --bd-glow-wash: rgba(195,228,233,0.36); /* glow: S35: watercolour cyan #c3e4e9 from pics/wc-mint-backtoback.png (position and size follow Études --glow-sage) */
+  --bd-glow-warm: rgba(248,231,189,0.34); /* glow: S26: light.warm #f8e7bd = Études --glow-warm (part of the paper, exempt from the light.warm budget) */
+  --bd-light-layer: none;
+  --bd-paper-bg: radial-gradient(ellipse 46% 26% at 86% 2%, var(--bd-glow-sky), transparent 72%), radial-gradient(ellipse 34% 22% at 0% 34%, var(--bd-glow-wash), transparent 72%), radial-gradient(ellipse 46% 26% at 74% 98%, var(--bd-glow-warm), transparent 74%), var(--surface-paper); /* glass paper: directional glows */
+  --bd-card-bg: linear-gradient(155deg, var(--bd-glow-sky), transparent 46%), linear-gradient(335deg, var(--bd-glow-warm), transparent 52%), var(--surface-card); /* glass card: card paper + sky / warm glows */
+  --bd-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E"); /* paper grain: texture, not illustration */
+  --bd-grain-opacity: 0.03;
+  --font-display: 'Cormorant Garamond Variable', 'Cormorant Garamond', 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', serif;
+  --font-serif: 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', 'Yu Mincho', YuMincho, serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI', 'Yu Gothic UI', 'Yu Gothic Medium', 'Yu Gothic', YuGothic, Meiryo, 'Noto Sans JP', 'Noto Sans CJK JP', sans-serif;
+  --font-hand: 'Klee One', 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', 'Yu Mincho', YuMincho, serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Noto Sans Mono CJK JP', monospace;
+}
+:root:lang(ja), :root :lang(ja) {
+  --font-display: 'Cormorant Garamond Variable', 'Cormorant Garamond', 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', serif;
+  --font-serif: 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', 'Yu Mincho', YuMincho, serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI', 'Yu Gothic UI', 'Yu Gothic Medium', 'Yu Gothic', YuGothic, Meiryo, 'Noto Sans JP', 'Noto Sans CJK JP', sans-serif;
+  --font-hand: 'Klee One', 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', 'Yu Mincho', YuMincho, serif;
+}
+:root:lang(zh), :root :lang(zh) {
+  --font-display: 'Cormorant Garamond Variable', 'Cormorant Garamond', 'Noto Serif SC Variable', 'Noto Serif SC', serif;
+  --font-serif: 'Noto Serif SC Variable', 'Noto Serif SC', 'Songti SC', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
+  --font-hand: 'LXGW WenKai', 'Noto Serif SC Variable', 'Noto Serif SC', 'Songti SC', serif;
+}
+:root:lang(en), :root :lang(en) {
+  --font-display: 'Cormorant Garamond Variable', 'Cormorant Garamond', Georgia, serif;
+  --font-serif: Georgia, 'Noto Serif', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif;
+  --font-hand: 'Cormorant Garamond Variable', 'Cormorant Garamond', Georgia, serif;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0s; --motion-base: 0s; --motion-slow: 0s; }
+}
+/* open-space target 45–60% (density=phrase); decorative roles never carry text or meaning. */
+/* tuning knobs: each --role variable is one role colour; components read variables only. Never hand-edit this block:
+   re-run resolve with --override "role=#hex,glow.sky=α,grain=α" (references/tokens.md §4). lint token-drift re-runs the bd-tokens arguments. */
+/* usage: body{background:var(--bd-paper-bg);background-repeat:no-repeat}
+   body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:3;background-image:var(--bd-grain);background-size:160px;opacity:var(--bd-grain-opacity);mix-blend-mode:multiply}
+   @media print{body::after{display:none}} */
+/* bd-tokens:end */
+</style>
+<style>
+/* bd-tokens: --line "world=reality light=dusk distance=0.15 density=phrase framed=false bridge=false dusk_edge=false images=none paper=glass" --css --type A --selector '[data-light="dusk"]' */
+/* bd-state: world=reality light=dusk distance=0.15 density=phrase framed=false bridge=false dusk_edge=false images=none paper=glass */
+[data-light="dusk"] {
+  color-scheme: dark;
+  --surface-paper: #10161f;
+  --surface-card: #161f2b;
+  --surface-glass: #1b2635;
+  --surface-mist: #223044;
+  --line-hair: #263345; /* decorative */
+  --line-strong: #34455a; /* decorative */
+  --ink-body: #e9eef2;
+  --ink-muted: #aebccb;
+  --ink-soft: #8d9eb2;
+  --voice-a: #8fcff0;
+  --voice-a-sky: #5fb4de; /* decorative */
+  --voice-a-wash: #1c3247;
+  --data-1: #21405c; /* decorative */
+  --data-2: #2e6690; /* decorative */
+  --voice-b: #f0a3c4;
+  --voice-b-wash: #2b2431;
+  --voice-b-blossom: #e48ab4; /* decorative */
+  --line-control: #647b92;
+  --state-error: #efb062;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
+  --space-section: 64px;
+  --line-gap: 20.4px;
+  --bd-distance: 0.15;
+  --bd-tate-gap: calc(var(--space-section) * (1 - var(--bd-distance)));
+  --radius-mark: 2px;
+  --radius-control: 8px;
+  --radius-card: 14px;
+  --radius-panel: 14px;
+  --radius-pill: 999px;
+  --stroke-1: 1px;
+  --stroke-2: 2px;
+  --shadow-float: 0 1px 2px oklch(from var(--surface-paper) calc(l * 0.4) c h / 0.2);
+  --panel-highlight: inset 0 1px 0 oklch(from var(--voice-a) l c h / 0.06);
+  --shadow-panel: 0 10px 34px oklch(from var(--surface-paper) calc(l * 0.4) c h / 0.28), var(--panel-highlight);
+  --shadow-lift: 0 18px 44px oklch(from var(--surface-paper) calc(l * 0.4) c h / 0.36);
+  --motion-fast: .15s;
+  --motion-base: .2s;
+  --motion-slow: .4s;
+  --ease: cubic-bezier(.22,.61,.36,1);
+  --bd-glow-sky: rgba(108,196,236,0.05); /* glow: S34: Études dark --glow-sky α .05 */
+  --bd-glow-wash: rgba(110,170,190,0.04); /* glow: S35: watercolour cyan, darkened; α follows Études dark --glow-sage .04 */
+  --bd-light-layer: none;
+  --bd-paper-bg: radial-gradient(ellipse 46% 26% at 86% 2%, var(--bd-glow-sky), transparent 72%), radial-gradient(ellipse 34% 22% at 0% 34%, var(--bd-glow-wash), transparent 72%), var(--surface-paper); /* glass paper: directional glows */
+  --bd-card-bg: linear-gradient(155deg, var(--bd-glow-sky), transparent 46%), var(--surface-card); /* glass card: card paper + sky / warm glows */
+  --bd-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E"); /* paper grain: texture, not illustration */
+  --bd-grain-opacity: 0.03;
+  --font-display: 'Cormorant Garamond Variable', 'Cormorant Garamond', 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', serif;
+  --font-serif: 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', 'Yu Mincho', YuMincho, serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI', 'Yu Gothic UI', 'Yu Gothic Medium', 'Yu Gothic', YuGothic, Meiryo, 'Noto Sans JP', 'Noto Sans CJK JP', sans-serif;
+  --font-hand: 'Klee One', 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', 'Yu Mincho', YuMincho, serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Noto Sans Mono CJK JP', monospace;
+}
+[data-light="dusk"]:lang(ja), [data-light="dusk"] :lang(ja) {
+  --font-display: 'Cormorant Garamond Variable', 'Cormorant Garamond', 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', serif;
+  --font-serif: 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', 'Yu Mincho', YuMincho, serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI', 'Yu Gothic UI', 'Yu Gothic Medium', 'Yu Gothic', YuGothic, Meiryo, 'Noto Sans JP', 'Noto Sans CJK JP', sans-serif;
+  --font-hand: 'Klee One', 'Noto Serif JP Variable', 'Noto Serif JP', 'Hiragino Mincho ProN', 'Yu Mincho', YuMincho, serif;
+}
+[data-light="dusk"]:lang(zh), [data-light="dusk"] :lang(zh) {
+  --font-display: 'Cormorant Garamond Variable', 'Cormorant Garamond', 'Noto Serif SC Variable', 'Noto Serif SC', serif;
+  --font-serif: 'Noto Serif SC Variable', 'Noto Serif SC', 'Songti SC', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
+  --font-hand: 'LXGW WenKai', 'Noto Serif SC Variable', 'Noto Serif SC', 'Songti SC', serif;
+}
+[data-light="dusk"]:lang(en), [data-light="dusk"] :lang(en) {
+  --font-display: 'Cormorant Garamond Variable', 'Cormorant Garamond', Georgia, serif;
+  --font-serif: Georgia, 'Noto Serif', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif;
+  --font-hand: 'Cormorant Garamond Variable', 'Cormorant Garamond', Georgia, serif;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-light="dusk"] { --motion-fast: 0s; --motion-base: 0s; --motion-slow: 0s; }
+}
+/* open-space target 45–60% (density=phrase); decorative roles never carry text or meaning. */
+/* tuning knobs: each --role variable is one role colour; components read variables only. Never hand-edit this block:
+   re-run resolve with --override "role=#hex,glow.sky=α,grain=α" (references/tokens.md §4). lint token-drift re-runs the bd-tokens arguments. */
+/* usage: body{background:var(--bd-paper-bg);background-repeat:no-repeat}
+   body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:3;background-image:var(--bd-grain);background-size:160px;opacity:var(--bd-grain-opacity);mix-blend-mode:multiply}
+   @media print{body::after{display:none}} */
+/* bd-tokens:end */
+</style>
+<style>
+:root:lang(zh-Hant), :root :lang(zh-Hant), [data-light]:lang(zh-Hant), [data-light] :lang(zh-Hant) {
+  --font-display: 'Cormorant Garamond', 'Noto Serif TC', 'Songti TC', serif;
+  --font-serif: 'Noto Serif TC', 'Songti TC', 'PMingLiU', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang TC', 'Segoe UI', 'Microsoft JhengHei', 'Noto Sans TC', sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bd-paper-bg); background-repeat: no-repeat; background-attachment: fixed; background-color: var(--surface-paper); color: var(--ink-body); font: 15px/1.8 var(--font-sans); }
+body::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 40; background-image: var(--bd-grain); background-size: 160px; opacity: var(--bd-grain-opacity); mix-blend-mode: multiply; }
+a { color: var(--voice-a); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--voice-a); outline-offset: 2px; }
+.shell { max-width: 1240px; margin: 0 auto; padding: 0 32px; }
+.top { display: flex; align-items: baseline; gap: 14px; padding: 28px 0 0; }
+.wordmark { font: 500 29px/1 var(--font-display); }
+.top small { font: 13px var(--font-serif); letter-spacing: .16em; color: var(--ink-soft); }
+.top a { margin-left: auto; font-size: 14px; }
+h1 { margin: 40px 0 8px; font: 450 clamp(28px, 3.2vw, 38px)/1.3 var(--font-serif); letter-spacing: .02em; }
+.lede { max-width: 46em; margin: 0 0 12px; color: var(--ink-muted); }
+.status { display: inline-block; margin: 0 0 8px; padding: 0 10px; border: 1px solid oklch(from var(--voice-b) l c h / 0.4); border-radius: var(--radius-pill); font-size: 13px; color: var(--voice-b); }
+.concept { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 40px; padding: 44px 0; border-top: 1px solid var(--line-hair); }
+.concept:first-of-type { margin-top: 32px; }
+h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin: 0 0 10px; font: 500 22px/1.4 var(--font-serif); letter-spacing: .02em; }
+h2 .k { font: 300 34px/1 var(--font-serif); color: var(--ink-soft); }
+h2 i { font: italic 18px var(--font-display); color: var(--ink-muted); }
+.rec { font: 600 13px var(--font-sans); color: var(--voice-a); letter-spacing: .04em; }
+.c-text p { margin: 0 0 10px; }
+.why { font-family: var(--font-serif); color: var(--ink-muted); }
+.note { font-size: 13px; color: var(--ink-soft); }
+.boards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.board { padding: 16px 20px 20px; border: 1px solid var(--line-hair); border-radius: var(--radius-card); background: var(--bd-paper-bg); background-color: var(--surface-paper); color: var(--ink-body); }
+.b-h { margin: 0 0 12px; font: 13px var(--font-serif); letter-spacing: .12em; color: var(--ink-soft); }
+.set { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 18px 20px; }
+.t { margin: 0; display: grid; justify-items: center; gap: 6px; }
+.t figcaption { font-size: 13px; color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tile { display: grid; place-items: center; background: var(--bd-card-bg); border: 1px solid var(--line-hair); }
+.tile svg { width: 100%; height: 100%; }
+.t128 .tile { width: 128px; height: 128px; border-radius: 22.5%; box-shadow: var(--shadow-panel); }
+.t64 .tile { width: 64px; height: 64px; border-radius: 22.5%; }
+.t32 .tile { width: 32px; height: 32px; border-radius: 22.5%; }
+.t16 .tile { width: 16px; height: 16px; border-radius: 22.5%; }
+.bar { display: grid; place-items: center; width: 72px; height: 26px; border-radius: var(--radius-control); background: var(--surface-glass); }
+.bar svg { width: 18px; height: 18px; }
+svg path, svg rect { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.s-ink { stroke: var(--ink-body); }
+.s-a { stroke: var(--voice-a); }
+.s-b { stroke: var(--voice-b); }
+.s-mono { stroke: var(--ink-body); }
+.dash { stroke-dasharray: 9 8; }
+svg .f-ink { fill: var(--ink-body); }
+svg .f-a { fill: var(--voice-a); }
+svg .f-wash { fill: var(--voice-a-wash); }
+svg .f-mono { fill: var(--ink-body); }
+.ask { margin: 8px 0 0; padding: 36px 0 12px; border-top: 1px solid var(--line-hair); }
+.ask h2 { font-size: 20px; }
+.ask ol { margin: 0; padding-left: 1.4em; }
+.ask li { margin: 4px 0; }
+.foot { margin-top: 56px; padding: 28px 0 36px; border-top: 1px solid var(--line-hair); font-size: 13px; color: var(--ink-soft); }
+@media (max-width: 1000px) {
+  .concept { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+}
+@media (max-width: 720px) {
+  .shell { padding: 0 16px; }
+  .boards { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+</head>
+<body data-bd-sig="paper">
+<main class="shell">
+  <header class="top"><span class="wordmark" lang="en">Plume</span><small>圖標提案</small><a href="index.html">回到 UI 提案</a></header>
+  <h1>三個圖標方向，請選一個</h1>
+  <p class="status" data-bd-sig="marking">待核准</p>
+  <p class="lede">每個方向都放在 128（應用圖標）、64、32、16 像素和選單列單色下看；左邊淺色，右邊深色。64 以上用細筆畫；32 以下換成粗筆畫的簡化版，因為細線在小尺寸會糊掉。正式圖標要在 1024 網格上重繪、做光學校正，這裡只看方向。</p>
+  <section class="concept" id="duo">
+  <div class="c-text">
+    <h2><span class="k">甲</span>雙線<i lang="en">Two lines</i><span class="rec">建議</span></h2>
+    <p>上面一條粉色虛線（計劃），下面一條墨色實線（實際），在右邊三分之一處彎向彼此、合成一條加粗的線。和產品裡每個聲部底部的雙線是同一個圖形。</p>
+    <p class="why">電影的結構就是兩條線：兩個人並排、錯開，在一瞬間重合。圖標只取「線」，不畫人物、不畫鳥。</p>
+    <p class="note">不是 Études 母題（雙線是設計語法裡的簽名），核准後可以直接使用。小尺寸時虛線改成實線。</p>
+  </div>
+  <div class="boards" data-bd-sig="two-line">
+    <div class="board" data-light="glass"><p class="b-h">晨 · 淺色</p><div class="set"><figure class="t t128"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，128 像素"><path class="s-b dash" d="M26 48 H60 C78 48 84 64 98 64" stroke-width="5"/>
+<path class="s-ink" d="M26 80 H60 C78 80 84 64 98 64" stroke-width="5"/>
+<path class="s-ink" d="M97 64 H106" stroke-width="8"/></svg></span><figcaption>128 · App</figcaption></figure>
+<figure class="t t64"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，64 像素"><path class="s-b dash" d="M26 48 H60 C78 48 84 64 98 64" stroke-width="5"/>
+<path class="s-ink" d="M26 80 H60 C78 80 84 64 98 64" stroke-width="5"/>
+<path class="s-ink" d="M97 64 H106" stroke-width="8"/></svg></span><figcaption>64</figcaption></figure>
+<figure class="t t32"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，32 像素"><path class="s-b" d="M22 44 H56 C76 44 82 64 98 64" stroke-width="12"/>
+<path class="s-ink" d="M22 84 H56 C76 84 82 64 98 64" stroke-width="12"/>
+<path class="s-ink" d="M96 64 H108" stroke-width="16"/></svg></span><figcaption>32</figcaption></figure>
+<figure class="t t16"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，16 像素"><path class="s-b" d="M22 44 H56 C76 44 82 64 98 64" stroke-width="12"/>
+<path class="s-ink" d="M22 84 H56 C76 84 82 64 98 64" stroke-width="12"/>
+<path class="s-ink" d="M96 64 H108" stroke-width="16"/></svg></span><figcaption>16</figcaption></figure>
+<figure class="t tmono"><span class="bar"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，選單列單色"><path class="s-mono" d="M22 44 H56 C76 44 82 64 98 64" stroke-width="12"/>
+<path class="s-mono" d="M22 84 H56 C76 84 82 64 98 64" stroke-width="12"/>
+<path class="s-mono" d="M96 64 H108" stroke-width="16"/></svg></span><figcaption>選單列 · 單色</figcaption></figure></div></div>
+    <div class="board" data-light="dusk"><p class="b-h">夜 · 深色</p><div class="set"><figure class="t t128"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，128 像素"><path class="s-b dash" d="M26 48 H60 C78 48 84 64 98 64" stroke-width="5"/>
+<path class="s-ink" d="M26 80 H60 C78 80 84 64 98 64" stroke-width="5"/>
+<path class="s-ink" d="M97 64 H106" stroke-width="8"/></svg></span><figcaption>128 · App</figcaption></figure>
+<figure class="t t64"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，64 像素"><path class="s-b dash" d="M26 48 H60 C78 48 84 64 98 64" stroke-width="5"/>
+<path class="s-ink" d="M26 80 H60 C78 80 84 64 98 64" stroke-width="5"/>
+<path class="s-ink" d="M97 64 H106" stroke-width="8"/></svg></span><figcaption>64</figcaption></figure>
+<figure class="t t32"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，32 像素"><path class="s-b" d="M22 44 H56 C76 44 82 64 98 64" stroke-width="12"/>
+<path class="s-ink" d="M22 84 H56 C76 84 82 64 98 64" stroke-width="12"/>
+<path class="s-ink" d="M96 64 H108" stroke-width="16"/></svg></span><figcaption>32</figcaption></figure>
+<figure class="t t16"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，16 像素"><path class="s-b" d="M22 44 H56 C76 44 82 64 98 64" stroke-width="12"/>
+<path class="s-ink" d="M22 84 H56 C76 84 82 64 98 64" stroke-width="12"/>
+<path class="s-ink" d="M96 64 H108" stroke-width="16"/></svg></span><figcaption>16</figcaption></figure>
+<figure class="t tmono"><span class="bar"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="雙線，選單列單色"><path class="s-mono" d="M22 44 H56 C76 44 82 64 98 64" stroke-width="12"/>
+<path class="s-mono" d="M22 84 H56 C76 84 82 64 98 64" stroke-width="12"/>
+<path class="s-mono" d="M96 64 H108" stroke-width="16"/></svg></span><figcaption>選單列 · 單色</figcaption></figure></div></div>
+  </div>
+</section><section class="concept" id="quill">
+  <div class="c-text">
+    <h2><span class="k">乙</span>羽與游標<i lang="en">Quill & cursor</i></h2>
+    <p>一根藍色的羽毛斜放，像一支筆；筆尖旁邊是一個終端的下劃線游標。羽毛寫字，游標等待輸入。</p>
+    <p class="why">羽毛是全片的意象，也是 Plume 這個名字本身。</p>
+    <p class="note">使用了 Études 母題 feather（D16），需要你明確核准這一項才能用；即使核准，產品裡也只出現在圖標，不在界面裡飄落。</p>
+  </div>
+  <div class="boards">
+    <div class="board" data-light="glass"><p class="b-h">晨 · 淺色</p><div class="set"><figure class="t t128"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，128 像素"><path class="f-wash s-a" d="M38 94 C36 64 58 36 98 28 C96 60 74 88 38 94 Z" stroke-width="3"/>
+<path class="s-a" d="M32 100 L88 38" stroke-width="3"/>
+<rect class="f-ink" x="46" y="98" width="28" height="8" rx="1.5"/></svg></span><figcaption>128 · App</figcaption></figure>
+<figure class="t t64"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，64 像素"><path class="f-wash s-a" d="M38 94 C36 64 58 36 98 28 C96 60 74 88 38 94 Z" stroke-width="3"/>
+<path class="s-a" d="M32 100 L88 38" stroke-width="3"/>
+<rect class="f-ink" x="46" y="98" width="28" height="8" rx="1.5"/></svg></span><figcaption>64</figcaption></figure>
+<figure class="t t32"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，32 像素"><path class="f-a" d="M30 92 C28 58 54 28 104 18 C100 58 76 88 30 92 Z"/>
+<rect class="f-ink" x="40" y="98" width="44" height="14" rx="3"/></svg></span><figcaption>32</figcaption></figure>
+<figure class="t t16"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，16 像素"><path class="f-a" d="M30 92 C28 58 54 28 104 18 C100 58 76 88 30 92 Z"/>
+<rect class="f-ink" x="40" y="98" width="44" height="14" rx="3"/></svg></span><figcaption>16</figcaption></figure>
+<figure class="t tmono"><span class="bar"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，選單列單色"><path class="f-mono" d="M30 92 C28 58 54 28 104 18 C100 58 76 88 30 92 Z"/>
+<rect class="f-mono" x="40" y="98" width="44" height="14" rx="3"/></svg></span><figcaption>選單列 · 單色</figcaption></figure></div></div>
+    <div class="board" data-light="dusk"><p class="b-h">夜 · 深色</p><div class="set"><figure class="t t128"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，128 像素"><path class="f-wash s-a" d="M38 94 C36 64 58 36 98 28 C96 60 74 88 38 94 Z" stroke-width="3"/>
+<path class="s-a" d="M32 100 L88 38" stroke-width="3"/>
+<rect class="f-ink" x="46" y="98" width="28" height="8" rx="1.5"/></svg></span><figcaption>128 · App</figcaption></figure>
+<figure class="t t64"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，64 像素"><path class="f-wash s-a" d="M38 94 C36 64 58 36 98 28 C96 60 74 88 38 94 Z" stroke-width="3"/>
+<path class="s-a" d="M32 100 L88 38" stroke-width="3"/>
+<rect class="f-ink" x="46" y="98" width="28" height="8" rx="1.5"/></svg></span><figcaption>64</figcaption></figure>
+<figure class="t t32"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，32 像素"><path class="f-a" d="M30 92 C28 58 54 28 104 18 C100 58 76 88 30 92 Z"/>
+<rect class="f-ink" x="40" y="98" width="44" height="14" rx="3"/></svg></span><figcaption>32</figcaption></figure>
+<figure class="t t16"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，16 像素"><path class="f-a" d="M30 92 C28 58 54 28 104 18 C100 58 76 88 30 92 Z"/>
+<rect class="f-ink" x="40" y="98" width="44" height="14" rx="3"/></svg></span><figcaption>16</figcaption></figure>
+<figure class="t tmono"><span class="bar"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="羽與游標，選單列單色"><path class="f-mono" d="M30 92 C28 58 54 28 104 18 C100 58 76 88 30 92 Z"/>
+<rect class="f-mono" x="40" y="98" width="44" height="14" rx="3"/></svg></span><figcaption>選單列 · 單色</figcaption></figure></div></div>
+  </div>
+</section><section class="concept" id="tuning">
+  <div class="c-text">
+    <h2><span class="k">丙</span>定音 A<i lang="en">Tuning A</i></h2>
+    <p>一個由兩筆構成的 A，橫筆換成一條藍色的譜線，向兩邊延伸出字母之外：A 坐在自己的音高上。</p>
+    <p class="why">樂團開始前向雙簧管的 A 音調音；Plume 的「Tuning A」是統一所有代理的上下文和設定。</p>
+    <p class="note">不是母題，是字形加一條線。最穩、最容易辨認，但和電影的聯繫最間接。</p>
+  </div>
+  <div class="boards">
+    <div class="board" data-light="glass"><p class="b-h">晨 · 淺色</p><div class="set"><figure class="t t128"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，128 像素"><path class="s-ink" d="M40 102 L64 28 L88 102" stroke-width="6"/>
+<path class="s-a" d="M16 78 H112" stroke-width="3"/></svg></span><figcaption>128 · App</figcaption></figure>
+<figure class="t t64"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，64 像素"><path class="s-ink" d="M40 102 L64 28 L88 102" stroke-width="6"/>
+<path class="s-a" d="M16 78 H112" stroke-width="3"/></svg></span><figcaption>64</figcaption></figure>
+<figure class="t t32"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，32 像素"><path class="s-ink" d="M34 108 L64 22 L94 108" stroke-width="13"/>
+<path class="s-a" d="M10 80 H118" stroke-width="10"/></svg></span><figcaption>32</figcaption></figure>
+<figure class="t t16"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，16 像素"><path class="s-ink" d="M34 108 L64 22 L94 108" stroke-width="13"/>
+<path class="s-a" d="M10 80 H118" stroke-width="10"/></svg></span><figcaption>16</figcaption></figure>
+<figure class="t tmono"><span class="bar"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，選單列單色"><path class="s-mono" d="M34 108 L64 22 L94 108" stroke-width="13"/>
+<path class="s-mono" d="M10 80 H118" stroke-width="10"/></svg></span><figcaption>選單列 · 單色</figcaption></figure></div></div>
+    <div class="board" data-light="dusk"><p class="b-h">夜 · 深色</p><div class="set"><figure class="t t128"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，128 像素"><path class="s-ink" d="M40 102 L64 28 L88 102" stroke-width="6"/>
+<path class="s-a" d="M16 78 H112" stroke-width="3"/></svg></span><figcaption>128 · App</figcaption></figure>
+<figure class="t t64"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，64 像素"><path class="s-ink" d="M40 102 L64 28 L88 102" stroke-width="6"/>
+<path class="s-a" d="M16 78 H112" stroke-width="3"/></svg></span><figcaption>64</figcaption></figure>
+<figure class="t t32"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，32 像素"><path class="s-ink" d="M34 108 L64 22 L94 108" stroke-width="13"/>
+<path class="s-a" d="M10 80 H118" stroke-width="10"/></svg></span><figcaption>32</figcaption></figure>
+<figure class="t t16"><span class="tile"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，16 像素"><path class="s-ink" d="M34 108 L64 22 L94 108" stroke-width="13"/>
+<path class="s-a" d="M10 80 H118" stroke-width="10"/></svg></span><figcaption>16</figcaption></figure>
+<figure class="t tmono"><span class="bar"><svg viewBox="0 0 128 128" data-bd-mark role="img" aria-label="定音 A，選單列單色"><path class="s-mono" d="M34 108 L64 22 L94 108" stroke-width="13"/>
+<path class="s-mono" d="M10 80 H118" stroke-width="10"/></svg></span><figcaption>選單列 · 單色</figcaption></figure></div></div>
+  </div>
+</section>
+  <section class="ask">
+    <h2>需要你回覆</h2>
+    <ol>
+      <li>選一個方向：甲、乙或丙。也可以部分核准，例如「甲，但線條改成藍色」。</li>
+      <li>如果選乙：請明確說核准 feather 母題用在應用圖標上。核准只覆蓋你點名的那一項。</li>
+      <li>選單列的單色版本是否需要（macOS 選單列與 Windows 系統匣常駐時使用）。</li>
+    </ol>
+  </section>
+  <footer class="foot">Plume 圖標提案 · 2026-12-14 · 圖形均為新繪製，不使用任何電影素材</footer>
+</main>
+</body>
+</html>

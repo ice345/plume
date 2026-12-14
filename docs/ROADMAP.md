@@ -1,0 +1,195 @@
+# Plume Roadmap
+
+> 起點：2026-12-14 · 依據：`docs/PROPOSAL.md` v0.3（§3 架構、§7 里程碑、§8 決策記錄）
+> 目標：**15–20 週後有一個可持續日常使用的 macOS Alpha。** 一人主力，Claude Code / Codex 協助。
+
+## 現況
+
+| | |
+|---|---|
+| 目前階段 | **M0 技術驗證**（第 1 週） |
+| 下一個關卡 | M0 結束時的換軌判斷（GPUI 是否繼續、雙端解析是否繼續） |
+| 平臺 | macOS 先發佈；Windows 從第一週起編譯與無頭測試 |
+| 授權 | 免費、閉源；所有 crate `publish = false` |
+
+圖例：`[x]` 完成 · `[~]` 進行中 · `[ ]` 未開始 · `[-]` 延後
+
+---
+
+## 總表
+
+週數以上限排；每一階段結束時都要有能用、能量測的東西。
+
+| 階段 | 週 | 預計 | 一句話 | 關卡 |
+|---|---|---|---|---|
+| **M0 技術驗證** | 1–2 | 12/14 – 12/27 | 證明 GPUI + libghostty-vt + 帶序號的終端幀可行 | 換軌判斷 |
+| **M1 多面板終端** | 3–6 | 12/28 – 1/24 | 一個自己願意天天用的多面板終端 | 自用一週 |
+| **M2 Daemon 與 CLI** | 7–10 | 1/25 – 2/21 | 關掉 GUI 終端照跑，重開畫面一致 | 重連一致 |
+| **M3 代理狀態** | 11–13 | 2/22 – 3/14 | Claude Code、Codex 的狀態、計劃、活動、權限 | 判定準確率 |
+| **M4 交接、Worktree、Diff** | 14–17 | 3/15 – 4/11 | 結構化交接、並行執行、變更檢視 | 審閱鏈跑通 |
+| **M5 打磨與打包** | 18–20 | 4/12 – 5/2 | 主題、設定、簽名公證的 dmg | macOS Alpha |
+
+若每階段都取下限（2 + 3 + 3 + 2 + 3 + 2 = 15 週），Alpha 約在 2027-04 上旬。
+
+---
+
+## M0 技術驗證（第 1–2 週）
+
+**要回答的問題**
+1. GPUI 能不能畫出又快又正確的終端，包含中文寬字元與 IME？
+2. daemon 與 GUI 各自解析同一串位元組，靠 `sequence` / `generation` 能不能在重連、resize、積壓丟棄之後保持一致？
+3. 紙面、髮絲線、字體、不透明度動效在 GPUI 上做得出來嗎？
+4. 同一套代碼在 Windows 上能不能編譯並通過無頭測試？
+
+**任務**
+
+| ID | 任務 | 產出 | 狀態 |
+|---|---|---|---|
+| M0-01 | 倉庫：git、Cargo workspace、`rust-toolchain.toml`、fmt / clippy、`.gitignore` | 倉庫骨架 | [x] |
+| M0-02 | 工具鏈：專案內的 Zig 0.17.1 + 官方 libghostty-vt 1.0.2 原始碼（`scripts/bootstrap.sh`），能編譯、能連結 | 可重現的構建 | [x] |
+| M0-03 | `plume-proto`：`TerminalFrame`、`FramePayload`、二進位編解碼；伺服端序列器、客戶端接收器（丟舊幀、generation 重設、缺號偵測、檢查點） | 協議 crate + 單元測試 | [x] |
+| M0-04 | `plume-vt`：`VtEngine` trait + libghostty 實作；引擎原生快照；可見網格雜湊 | 引擎 crate + 測試 | [x] |
+| M0-05 | `plume-pty`：`portable-pty` 封裝（spawn、讀、寫、resize、結束碼） | PTY crate + 測試 | [x] |
+| M0-06 | 一致性測試：無頭的「daemon 端引擎 → 幀 → 客戶端引擎」；隨機輸出、resize、重連、積壓丟棄；每一步比較網格雜湊 | proptest，CI 必跑 | [x] |
+| M0-07 | `plume-term-view`：GPUI 終端元素（網格、顏色、粗斜體、游標、CJK 寬字元、髒行快取） | 元素 crate | [x] |
+| M0-08 | `plume-app` 探針：一個窗口跑真 shell，鍵盤輸入經 libghostty 的鍵盤編碼送回 PTY | 可執行的 spike | [x] |
+| M0-09 | IME：中文、日文輸入法的預編輯文字畫在游標處，確認後送出 | 手測紀錄 | [ ] |
+| M0-10 | 多面板與幀時間：8 個面板同時 `cat` 大檔，量測聚焦面板 fps 與打字延遲 | 量測數據 | [x] |
+| M0-11 | 設計可行性：紙紋（160px 平鋪、3%）、暈染光、髮絲線、襯線字體、不透明度過渡 | 截圖 | [x] |
+| M0-12 | Windows CI：GitHub Actions `windows-latest` 編譯 + 無頭測試（含 ConPTY） | CI 綠燈 | [~] |
+| M0-13 | M0 報告：數據、問題、換軌判斷 | `docs/M0-REPORT.md` | [~] |
+
+**驗收**
+- 8 面板同時輸出時，每一次 vsync 都畫出來（不掉幀）；輸入到回顯套用的處理時間 p99 < 2ms。
+  （原為「≥ 100fps、p99 < 10ms」，預設 120Hz 螢幕；60Hz 螢幕上一幀就要 16.7ms，見 M0 報告 §3.3。）
+- 中文 IME 可用。
+- 一致性測試在隨機輸出、resize、重連、積壓丟棄下，兩端網格雜湊全部一致。
+- macOS 與 Windows 的無頭測試都通過。
+
+**換軌條件**（任一成立就在 M0 報告裡提出，由你決定）
+- GPUI 的 IME、高 DPI 或 8 面板幀時間無法達標，且沒有可行的修補 → 改用 Plan B（Tauri 2 + ghostty-web），daemon、協議、CLI 不變。
+- 雙端解析的一致性測試無法收斂 → 改為 daemon 單端解析、推送網格差量（`FramePayload::GridDelta` 已預留）。
+
+狀態：`[x]` 完成、`[~]` 進行中、`[ ]` 未開始。
+
+**M0 的技術取捨**
+- libghostty：官方 libghostty-vt **1.0.2**（穩定 C ABI，2026-12）由 `scripts/bootstrap.sh` 用專案內的 Zig 0.17.1 編譯成靜態庫；Rust 綁定用 libghostty-rs 的 master（git rev 鎖在 `Cargo.toml`，等它發佈 1.x 到 crates.io 再換）。全部包在 `VtEngine` 後面。
+  - 不用 crates.io 的 `libghostty-vt` 0.2.2：它釘在 1.0 之前的 Ghostty，需要 Zig 0.15，而 Zig 0.15 在 macOS 27 SDK 上無法連結（SDK 的 `libSystem.tbd` 只列 arm64e）。
+  - 快照用引擎原生的二進位快照（`encode_snapshot` / `snapshot::Decoder`），不自己拼 VT 序列。
+- GPUI 用 crates.io 的 `gpui` / `gpui_platform` 0.3.0（`=` 鎖版本）。它需要比 1.97 新的 Rust（用到 `str::trim_prefix`），工具鏈鎖 **1.100.1**。
+- `gpui_platform` 必須開 `font-kit` feature，否則 macOS 上不畫任何文字（GPUI 只會在 log 裡警告）。
+- Metal shader 目前在執行時編譯（`gpui_platform_apple` 的 `runtime_shaders`），開發機不必安裝 Xcode 的 Metal Toolchain；M5 發佈前在 CI 安裝 Metal Toolchain，改回預編譯以縮短啟動時間。
+- 建置不讓 Zig 連網：用官方的依賴包 `libghostty-vt-1.0.2-deps.tar.gz` 搭配 `zig build --system`，以及全新的空快取（本機走 HTTPS proxy，Zig 自帶的下載器會拿到 400；Zig 0.17 的快取裡若有套件壓縮檔，建置會崩潰）。
+
+---
+
+## M1 多面板終端（第 3–6 週）
+
+目標：**一個自己願意天天用的多面板終端。** 這一階段的 session manager 先放在 GUI 進程內，介面與資料流照 daemon 的形狀寫，M2 只是把它搬出去。
+
+| ID | 任務 | 狀態 |
+|---|---|---|
+| M1-01 | 窗口殼：工作區列表 · 終端區 · 詳情欄（先空） | [ ] |
+| M1-02 | 佈局：單欄 / 並排 / 網格；分割比例可拖；焦點移動鍵位 | [ ] |
+| M1-03 | 終端：回滾與捲動、選取與複製、貼上（含 bracketed paste）、連結、搜尋 | [ ] |
+| M1-04 | 字體：等寬字體設定、CJK 回退（PingFang TC）、連字開關、行高 | [ ] |
+| M1-05 | 終端主題 Plume Light / Plume Dark；介面主題晨 / 午後 / 夜（`xtask tokens` 從 bluebird 生成） | [ ] |
+| M1-06 | `plume-kit` 基礎組件：Row、QuietButton、Field、Tabs、Palette（命令面板）、HintBar | [ ] |
+| M1-07 | 設定檔（TOML）與鍵位表 | [ ] |
+| M1-08 | 性能：非聚焦面板降頻、看不見的只解析不繪製；吞吐與幀時間基準進 CI | [ ] |
+
+**驗收**：自用一週不想換回原本的終端；8 面板捲動時每一次 vsync 都畫出來；輸入處理時間 p99 < 2ms。
+
+---
+
+## M2 Daemon 與 CLI（第 7–10 週）
+
+| ID | 任務 | 狀態 |
+|---|---|---|
+| M2-01 | `plumed`：tokio、UDS（0600）、生命週期（LaunchAgent）、單實例 | [ ] |
+| M2-02 | session manager 搬進 daemon；GUI 經 `TerminalFrame` 接收；多客戶端、PTY 尺寸由最近輸入的客戶端決定 | [ ] |
+| M2-03 | 重連：快照 + 增量；落後的客戶端改發快照；客戶端定期上報網格雜湊 | [ ] |
+| M2-04 | `plume-store`：SQLite（工作區、終端、會話 ID、筆記）+ 回滾快照（zstd） | [ ] |
+| M2-05 | `plume` CLI：`ls` / `spawn` / `send` / `capture` / `wait`，`--json`，退出碼規範 | [ ] |
+| M2-06 | daemon 重啟後恢復佈局與回滾；終端標為「待續」 | [ ] |
+| M2-07 | Windows：named pipe ACL、ConPTY 路徑進 CI | [ ] |
+
+**驗收**：關閉 GUI 後代理繼續跑，重開後畫面一致；daemon 重啟後佈局與回滾恢復；daemon 常駐記憶體 < 80MB（8 面板 × 1 萬行回滾）。
+
+---
+
+## M3 代理狀態（第 11–13 週）
+
+| ID | 任務 | 狀態 |
+|---|---|---|
+| M3-01 | OSC 嗅探器（OSC 7501 等），餵給 VT 之前截取 | [ ] |
+| M3-02 | `plume integrate claude|codex [--uninstall]`：hooks 與技能文件 | [ ] |
+| M3-03 | 狀態仲裁：協議 > hook > 畫面清單；新鮮度回落；狀態機（含「拒絕即停」） | [ ] |
+| M3-04 | 計劃（TodoWrite / Codex 計劃）、測試結果、活動文字、活動軌跡 | [ ] |
+| M3-05 | 提示列：權限請求帶代理、工作區、分支、內容；⌘↵ 只定位；`plume approve/deny <id>` | [ ] |
+| M3-06 | 通知：權限立即、其他 2.4s 合併；macOS 通知中心、Dock 徽章 | [ ] |
+| M3-07 | 檢測清單與錄製畫面樣本；黃金測試報告精確率與召回率 | [ ] |
+| M3-08 | resume：`claude --resume`、`codex resume` | [ ] |
+
+**驗收**：錄製樣本上 blocked 判定精確率 ≥ 98%、召回率 ≥ 95%；權限請求從發生到通知 < 1s。
+
+---
+
+## M4 交接、Worktree、Diff（第 14–17 週）
+
+| ID | 任務 | 狀態 |
+|---|---|---|
+| M4-01 | `plume-git`：worktree 建立與清理、變更監看、diffstat 與 diff | [ ] |
+| M4-02 | 詳情欄「變更」分頁 + Diff 檢視（終端主題的增刪色 + 色條 + 記號） | [ ] |
+| M4-03 | 交接領域模型與狀態機：Draft → Queued → Sent → Running → Done / Failed / Cancelled | [ ] |
+| M4-04 | 交接單 UI：預覽、排隊、取消、重試、去重（同 `from` + 同 `head`）、結果寫回 | [ ] |
+| M4-05 | 唯讀交接：以接手代理的唯讀模式啟動 | [ ] |
+| M4-06 | 並行執行：多代理、各自 worktree；完成後比較測試、變更、用時；採用一個 | [ ] |
+| M4-07 | 廣播：收件者確認；審計日誌 | [ ] |
+| M4-08 | CLI：`handoff` / `parallel` / `broadcast`（別名 `cue` / `divisi` / `tutti`） | [ ] |
+
+**驗收**：一條 Claude Code → Codex 審閱鏈不靠複製貼上就能跑完；並行執行後能比較並採用一個結果。
+
+---
+
+## M5 打磨與打包（第 18–20 週）
+
+| ID | 任務 | 狀態 |
+|---|---|---|
+| M5-01 | 光線狀態與動效收尾；聲音（預設關） | [ ] |
+| M5-02 | 設定介面；首次啟動引導（5 分鐘跑起兩個代理） | [ ] |
+| M5-03 | 異常處理：daemon 不可達、代理崩潰、磁碟滿、權限不足 | [ ] |
+| M5-04 | macOS：簽名、公證、dmg；自動更新（Sparkle 或自製） | [ ] |
+| M5-05 | 第三方授權清單（libghostty MIT、GPUI Apache-2.0、字體 OFL 等）隨附於 App | [ ] |
+| M5-06 | 使用文件；CLI `--help` 完整 | [ ] |
+
+**驗收**：新使用者 5 分鐘內跑起兩個代理並完成一次交接。
+
+---
+
+## Alpha 之後
+
+- Windows 發佈（MSIX、Authenticode 簽名、WinRT 通知、工作列徽章）
+- 圖標（「雙羽」方向）
+- 名稱的 crates.io、域名、商標檢索
+- 其他代理（OpenCode、Antigravity 等）、SSH / 遠程、手機端、排程、Linux GUI
+
+---
+
+## 進度日誌
+
+### 2026-12-14
+- PROPOSAL v0.3 定稿；第二輪決策見 PROPOSAL §8。原型 v0.3 發佈（第 G 節改為「已定」）。
+- 開始 M0。倉庫骨架、`plume-proto`、`plume-pty` 完成並通過測試。
+- 協議：proptest 找到「尾端缺號無法偵測」與「重同步快照遺失後卡住」兩個問題 → 加入 `Checkpoint` 幀與接收端的 `seen` 世代；收斂測試 20,000 組通過。
+- 工具鏈換軌：社區綁定 0.2.2 → 官方 libghostty-vt 1.0.2 + libghostty-rs master；Zig 0.15.2 → 0.17.1；Rust 1.97.1 → 1.100.1（GPUI 需要）。
+- libghostty 1.0.2 改用官方依賴包離線建置（`zig build --system`），`scripts/bootstrap.sh` 一條指令從零建好；Metal shader 改執行時編譯。
+- `plume-vt`、`plume-session`、`plume-term-view`、`plume-app` 編譯通過；fmt、clippy（`-D warnings`）、全部測試通過。
+- 一致性測試（各 3,000 組）找到 libghostty 快照還原後 reflow 的邊角缺陷 → 協議改為「resize 後立刻送檢查點」，分歧 4/11,591 次 resize，全部自動修好；無 resize 時 0 分歧。詳見 `docs/M0-REPORT.md`。
+- 快照成本：1 萬行 scrollback 約 7 MB、編碼 4.4 ms、還原 8.9 ms。修正 scrollback 位元組上限的預設值。
+- 探針加上 `--type` 打字延遲量測；`scripts/m0-measure.sh` 一次跑完 GUI 量測與截圖（乾淨 shell，不含個人資訊）。
+- 第一輪 GUI：畫面正確（`docs/m0/*.png`），設計可行性到位（M0-11 完成）。修正三個問題：GPUI 需要 `font-kit` 才畫文字；一個終端掛兩份 RenderState 導致雜湊停在舊內容（檢查點抓到的）；圖片 alpha。
+- 效能數字無效：量測時開著低電量模式，幀率被鎖在 30（每幀繪製只要 1.1 ms）。待關掉低電量模式重量。
+- 重量（關掉低電量模式）：開發機是 60Hz 螢幕，8 面板滿載 60fps 一幀不掉；輸入處理 p99 0.6ms，打字延遲受 vsync 限制（p99 16.4ms）。驗收改為「每次 vsync 都畫出、處理 p99 < 2ms」。面板改為快取視圖，閒置時主執行緒 22% → 0.8%。M0-07、08、10 完成。
+- 找到 libghostty 1.0.2 的兩個缺陷並以補丁修正（`scripts/patches/`，`bootstrap.sh` 自動套用；分析見 `docs/upstream/libghostty-patches.md`）：reflow 丟掉空白續行的換行；覆寫跨行寬字元時漏標髒行。resize 後的分歧從每 2,900 次 1 次降到每 16,600 次 1 次（仍由檢查點修好），沒有 resize 時 0 分歧。
+- rustc 會把靜態庫打包進 sys crate 的 rlib：`bootstrap.sh` 換庫後會清掉 `libghostty-vt-sys`，CI 的 target 快取鍵也帶補丁雜湊。

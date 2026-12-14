@@ -1,0 +1,44 @@
+terminal: mark the previous row dirty when clearing its spacer head
+
+When a wide character that wrapped from the previous row is overwritten,
+writeCell turns the spacer head at the end of the previous row back into a
+narrow cell, but only the cursor row is marked dirty. A RenderState that was
+updated before the overwrite keeps the stale spacer head for that row, so
+two render states over the same terminal contents disagree depending on
+when they were last updated.
+
+    "\e[7m" + 149 x "a" + 6 wide chars     (the 6th wraps, row 1 ends in a spacer head)
+    render_state.update()
+    "\r_"                                   (overwrite the wrapped wide char)
+    render_state.update()                   -> row 1 still has the spacer head
+
+--- a/src/terminal/Terminal.zig
++++ b/src/terminal/Terminal.zig
+@@ -2339,7 +2339,12 @@
+                 // doesn't keep a stale spacer_head.
+                 if (self.screens.active.cursor.y > 0 and self.screens.active.cursor.x <= 1) {
+                     const head_cell = self.screens.active.cursorCellEndOfPrev();
+-                    if (head_cell.wide == .spacer_head) head_cell.wide = .narrow;
++                    if (head_cell.wide == .spacer_head) {
++                        head_cell.wide = .narrow;
++                        // The head is on the previous row, which nothing
++                        // else marks dirty: mark it so render state sees it.
++                        self.screens.active.cursor.page_pin.up(1).?.markDirty();
++                    }
+                 }
+             },
+ 
+@@ -2364,7 +2369,12 @@
+                 // doesn't keep a stale spacer_head.
+                 if (self.screens.active.cursor.y > 0 and self.screens.active.cursor.x <= 1) {
+                     const head_cell = self.screens.active.cursorCellEndOfPrev();
+-                    if (head_cell.wide == .spacer_head) head_cell.wide = .narrow;
++                    if (head_cell.wide == .spacer_head) {
++                        head_cell.wide = .narrow;
++                        // The head is on the previous row, which nothing
++                        // else marks dirty: mark it so render state sees it.
++                        self.screens.active.cursor.page_pin.up(1).?.markDirty();
++                    }
+                 }
+             },
+ 

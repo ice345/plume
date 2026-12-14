@@ -1,0 +1,7 @@
+/target
+/.tools
+.DS_Store
+*.profraw
+/design/prototype/Plume-v02.html
+/.agents
+__pycache__/

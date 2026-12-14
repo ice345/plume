@@ -1,0 +1,18 @@
+[package]
+name = "plume-session"
+description = "終端會話：PTY + 權威引擎 + 序號器 + 每客戶端佇列（M0 在進程內，M2 搬進 plumed）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+plume-proto.workspace = true
+plume-vt.workspace = true
+plume-pty.workspace = true
+async-channel.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,870 @@
+//! GPUI 終端視圖。
+//!
+//! [`TerminalView`] 是一個 GPUI entity：持有本地（客戶端）引擎與接收端狀態機，從會話的
+//! wire 通道收幀、套用、通知重繪；把鍵盤與輸入法的文字送回會話。[`TerminalElement`]
+//! 負責把 libghostty 的 render state 畫成網格。
+
+mod keys;
+mod theme;
+
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, KeyDownEvent, LayoutId, Pixels, Point, Render, ScrollEvent, ShapedLine,
+    SharedString, Size, StrikethroughStyle, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    div, fill, point, prelude::*, px, relative, size,
+};
+use plume_proto::{ClientMessage, FramePayload, GridSize, Receiver, Verdict, codec};
+use plume_session::SessionHandle;
+use plume_vt::libghostty_vt::{
+    color::Rgb,
+    key,
+    screen::CellWide,
+    style::{StyleColor, Underline},
+    terminal::ScrollViewport,
+};
+use plume_vt::{GhosttyEngine, VtEngine};
+
+pub use theme::TerminalTheme;
+
+const SCROLLBACK: usize = plume_vt::DEFAULT_SCROLLBACK_LINES;
+
+/// 給狀態列與 `--bench` 的統計。
+#[derive(Debug, Clone, Default)]
+pub struct ViewStats {
+    pub frames_painted: u64,
+    pub paint_time: Duration,
+    pub max_paint: Duration,
+    pub checks_ok: u64,
+    /// 沒有 resize 卻對不上：真正的分歧（應為 0）。
+    pub checks_failed: u64,
+    /// resize 之後對不上、靠快照修好（libghostty 快照還原後的 reflow 邊角情況）。
+    pub healed_after_resize: u64,
+    pub resets: u64,
+    pub bytes: u64,
+    /// 輸入到回顯上屏的延遲：送出輸入 → 收到之後的第一段輸出 → 那一幀畫完。
+    pub echo_latency: Vec<Duration>,
+    /// 輸入到回顯套用進客戶端引擎的延遲（不含等下一次 vsync）。
+    pub echo_apply_latency: Vec<Duration>,
+    /// 主執行緒花在收幀、解析上的時間（不含繪製）。
+    pub parse_time: Duration,
+}
+
+/// 百分位數（毫秒）。
+pub fn percentile_ms(samples: &[Duration], p: f64) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut v: Vec<f64> = samples.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+    v.sort_by(f64::total_cmp);
+    let i = ((v.len() - 1) as f64 * p).round() as usize;
+    Some(v[i])
+}
+
+impl ViewStats {
+    /// 回顯延遲的百分位數（毫秒）。
+    pub fn echo_percentile(&self, p: f64) -> Option<f64> {
+        percentile_ms(&self.echo_latency, p)
+    }
+}
+
+pub struct TerminalView {
+    session: SessionHandle,
+    engine: Option<GhosttyEngine>,
+    receiver: Receiver,
+    decoder: codec::Decoder,
+    encoder: key::Encoder<'static>,
+    focus: FocusHandle,
+    theme: TerminalTheme,
+    font: Font,
+    font_size: Pixels,
+    requested: Option<GridSize>,
+    marked: Option<String>,
+    cursor_bounds: Option<Bounds<Pixels>>,
+    pub stats: ViewStats,
+    pub exit_code: Option<i32>,
+    pub title: SharedString,
+    /// 最近一次網格不一致的描述（M0 診斷）。
+    pub last_divergence: Option<String>,
+    /// 量測中的輸入：(送出時間, 是否已收到之後的輸出)。
+    pending_echo: Option<(Instant, bool)>,
+    /// 上次檢查點通過之後套用過 resize。
+    resized_since_check: bool,
+}
+
+impl TerminalView {
+    pub fn new(session: SessionHandle, theme: TerminalTheme, cx: &mut Context<Self>) -> Self {
+        let wire = session.wire.clone();
+        cx.spawn(async move |this, cx| {
+            while let Ok(first) = wire.recv().await {
+                let mut batch = vec![first];
+                while let Ok(more) = wire.try_recv() {
+                    batch.push(more);
+                }
+                let alive = this
+                    .update(cx, |view, cx| {
+                        for chunk in &batch {
+                            view.decoder.push(chunk);
+                            view.stats.bytes += chunk.len() as u64;
+                        }
+                        view.drain_frames();
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            session,
+            engine: None,
+            receiver: Receiver::new(),
+            decoder: codec::Decoder::new(),
+            encoder: key::Encoder::new().expect("key encoder"),
+            focus: cx.focus_handle(),
+            theme,
+            font: terminal_font(),
+            font_size: px(13.0),
+            requested: None,
+            marked: None,
+            cursor_bounds: None,
+            stats: ViewStats::default(),
+            exit_code: None,
+            title: SharedString::default(),
+            last_divergence: None,
+            pending_echo: None,
+            resized_since_check: false,
+        }
+    }
+
+    pub fn theme(&self) -> &TerminalTheme {
+        &self.theme
+    }
+
+    pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    fn send(&self, msg: ClientMessage) {
+        let _ = self.session.control.send(msg);
+    }
+
+    fn drain_frames(&mut self) {
+        let started = Instant::now();
+        self.drain_frames_inner();
+        self.stats.parse_time += started.elapsed();
+    }
+
+    fn drain_frames_inner(&mut self) {
+        loop {
+            let frame = match self.decoder.next_frame() {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(_) => {
+                    // 串流壞了：丟掉緩衝，請 daemon 重新同步。
+                    self.decoder = codec::Decoder::new();
+                    self.receiver = Receiver::new();
+                    self.send(ClientMessage::Resync);
+                    break;
+                }
+            };
+            match self.receiver.accept(&frame) {
+                Verdict::Apply => {
+                    let Some(engine) = self.engine.as_mut() else {
+                        continue;
+                    };
+                    match &frame.payload {
+                        FramePayload::Output(bytes) => {
+                            if let Some((sent, seen)) = self.pending_echo.as_mut()
+                                && !*seen
+                            {
+                                *seen = true;
+                                self.stats.echo_apply_latency.push(sent.elapsed());
+                            }
+                            engine.feed(bytes);
+                            // 查詢回應只由 daemon 端的權威引擎寫回 PTY。
+                            engine.take_responses();
+                        }
+                        FramePayload::Resize(s) => {
+                            let _ = engine.resize(*s);
+                            self.resized_since_check = true;
+                        }
+                        FramePayload::Exit(code) => self.exit_code = Some(*code),
+                        _ => {}
+                    }
+                }
+                Verdict::Reset => {
+                    let FramePayload::Snapshot { vt, .. } = &frame.payload else {
+                        continue;
+                    };
+                    match GhosttyEngine::restore(vt, SCROLLBACK) {
+                        Ok(e) => {
+                            self.engine = Some(e);
+                            self.stats.resets += 1;
+                            self.resized_since_check = false;
+                        }
+                        Err(_) => self.send(ClientMessage::Resync),
+                    }
+                }
+                Verdict::Check => {
+                    let FramePayload::Checkpoint { grid_hash } = frame.payload else {
+                        continue;
+                    };
+                    let Some(engine) = self.engine.as_mut() else {
+                        continue;
+                    };
+                    // 使用者往上捲時作用區不在畫面上，跳過這次比對。
+                    let active = engine.terminal().viewport_active().unwrap_or(true);
+                    if !active {
+                        continue;
+                    }
+                    match engine.grid_hash() {
+                        Ok(h) if h == grid_hash => {
+                            self.stats.checks_ok += 1;
+                            self.resized_since_check = false;
+                        }
+                        _ => {
+                            if std::mem::take(&mut self.resized_since_check) {
+                                self.stats.healed_after_resize += 1;
+                            } else {
+                                self.stats.checks_failed += 1;
+                            }
+                            self.last_divergence = Some(format!("seq {}", frame.sequence));
+                            if std::env::var_os("PLUME_DEBUG_CHECKS").is_some()
+                                && let Ok(dump) = engine.grid_dump()
+                            {
+                                eprintln!(
+                                    "[check gui s{} seq {} FAILED]\n{}",
+                                    frame.session_id.0,
+                                    frame.sequence,
+                                    dump.join("\n")
+                                );
+                            }
+                            self.receiver.diverged();
+                            self.send(ClientMessage::Resync);
+                        }
+                    }
+                }
+                Verdict::Resync => self.send(ClientMessage::Resync),
+                Verdict::Stale | Verdict::Waiting => {}
+            }
+        }
+        if let Some(engine) = self.engine.as_ref()
+            && let Ok(t) = engine.terminal().title()
+        {
+            self.title = SharedString::from(String::from_utf8_lossy(t).into_owned());
+        }
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        if self.marked.is_some() || !keys::terminal_handles(k) {
+            return; // 文字交給輸入處理器（含輸入法）
+        }
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let key = keys::named_key(&k.key).unwrap_or_else(|| {
+            k.key
+                .chars()
+                .next()
+                .map(keys::char_key)
+                .unwrap_or(key::Key::Unidentified)
+        });
+        let Ok(mut event) = key::Event::new() else {
+            return;
+        };
+        event
+            .set_action(if ev.is_held {
+                key::Action::Repeat
+            } else {
+                key::Action::Press
+            })
+            .set_key(key)
+            .set_mods(keys::mods(k));
+        if let Some(c) = k.key.chars().next()
+            && k.key.chars().count() == 1
+        {
+            event.set_unshifted_codepoint(c);
+        }
+        if let Some(text) = &k.key_char
+            && !k.modifiers.control
+        {
+            event.set_utf8(Some(text.clone()));
+        }
+        self.encoder.set_options_from_terminal(engine.terminal());
+        let mut out = Vec::new();
+        if self.encoder.encode_to_vec(&event, &mut out).is_ok() && !out.is_empty() {
+            let _ = engine
+                .terminal_mut()
+                .scroll_viewport(ScrollViewport::Bottom);
+            self.send_input(out);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let line = (self.font_size * 1.35).round();
+        let dy = ev.delta.pixel_delta(line).y;
+        let lines = -(dy / line).round() as isize;
+        if lines != 0 {
+            let _ = engine
+                .terminal_mut()
+                .scroll_viewport(ScrollViewport::Delta(lines));
+            cx.notify();
+        }
+    }
+
+    fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(engine) = self.engine.as_mut() {
+            let _ = engine
+                .terminal_mut()
+                .scroll_viewport(ScrollViewport::Bottom);
+        }
+        self.send_input(text.as_bytes().to_vec());
+        cx.notify();
+    }
+
+    /// 送出輸入並開始量測回顯延遲（量測中的上一筆若還沒回顯就放棄）。
+    fn send_input(&mut self, bytes: Vec<u8>) {
+        self.pending_echo = Some((Instant::now(), false));
+        self.send(ClientMessage::Input(bytes));
+    }
+
+    /// 量測用：像使用者打字一樣送出位元組（`plume --bench --type`）。
+    pub fn inject_input(&mut self, bytes: &[u8]) {
+        self.send_input(bytes.to_vec());
+    }
+}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .bg(self.theme.background)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .child(TerminalElement { view: cx.entity() })
+    }
+}
+
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _actual: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn set_selected_text_range(&mut self, _: Range<usize>, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(0)
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|m| 0..m.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = None;
+        self.commit_text(text, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _selected: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = (!text.is_empty()).then(|| text.to_string());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        self.cursor_bounds
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.bounds_for_range(range, element_bounds, window, cx)
+            .into_iter()
+            .collect()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+/// 終端字型：Menlo，缺字時依序找 Nerd Font（提示列的圖示）。M1 改為可設定。
+fn terminal_font() -> Font {
+    Font {
+        fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![
+            "Symbols Nerd Font Mono".into(),
+            "Hack Nerd Font Mono".into(),
+            "JetBrainsMono Nerd Font Mono".into(),
+            "MesloLGS NF".into(),
+        ])),
+        ..gpui::font("Menlo")
+    }
+}
+
+/// 一個格子在繪製時需要的資料。
+struct CellPaint {
+    text: String,
+    fg: Hsla,
+    bg: Option<Hsla>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    wide: bool,
+    spacer: bool,
+}
+
+pub struct TerminalElement {
+    view: Entity<TerminalView>,
+}
+
+pub struct Prepainted {
+    backgrounds: Vec<(Bounds<Pixels>, Hsla)>,
+    lines: Vec<(Point<Pixels>, ShapedLine)>,
+    cursor: Option<(Bounds<Pixels>, Hsla, bool)>,
+    marked: Option<(Point<Pixels>, ShapedLine, Bounds<Pixels>)>,
+    line_height: Pixels,
+    started: Instant,
+}
+
+fn rgb_to_hsla(c: Rgb) -> Hsla {
+    gpui::Rgba {
+        r: c.r as f32 / 255.0,
+        g: c.g as f32 / 255.0,
+        b: c.b as f32 / 255.0,
+        a: 1.0,
+    }
+    .into()
+}
+
+impl Element for TerminalElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Prepainted;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _rl: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let started = Instant::now();
+        let padding = px(8.0);
+        self.view.update(cx, |view, _cx| {
+            let ts = window.text_system();
+            let font_id = ts.resolve_font(&view.font);
+            let cell_w = ts
+                .advance(font_id, view.font_size, 'm')
+                .map(|s| s.width)
+                .unwrap_or(px(8.0));
+            let line_height = (view.font_size * 1.35).round();
+            let inner = Size {
+                width: bounds.size.width - padding * 2.0,
+                height: bounds.size.height - padding * 2.0,
+            };
+            let cols = ((inner.width / cell_w).floor() as u16).max(2);
+            let rows = ((inner.height / line_height).floor() as u16).max(1);
+            let want = GridSize::new(cols, rows);
+            if view.requested != Some(want) {
+                view.requested = Some(want);
+                view.send(ClientMessage::Resize(want));
+            }
+
+            let origin = point(bounds.origin.x + padding, bounds.origin.y + padding);
+            let theme = view.theme.clone();
+            let mut out = Prepainted {
+                backgrounds: Vec::new(),
+                lines: Vec::new(),
+                cursor: None,
+                marked: None,
+                line_height,
+                started,
+            };
+            let Some(engine) = view.engine.as_mut() else {
+                return out;
+            };
+            // 用引擎自己的那份渲染狀態（見 GhosttyEngine::render）。
+            let Ok((snapshot, rows, cells)) = engine.render() else {
+                return out;
+            };
+            let palette = snapshot.colors().map(|c| c.palette).ok();
+            let resolve = |c: StyleColor, default: Hsla| -> Hsla {
+                match c {
+                    StyleColor::None => default,
+                    StyleColor::Rgb(rgb) => rgb_to_hsla(rgb),
+                    StyleColor::Palette(i) => {
+                        let i = i.0 as usize;
+                        if i < 16 {
+                            theme.ansi[i]
+                        } else if let Some(p) = palette.as_ref() {
+                            rgb_to_hsla(p[i])
+                        } else {
+                            default
+                        }
+                    }
+                }
+            };
+
+            let Ok(mut row_iter) = rows.update(&snapshot) else {
+                return out;
+            };
+            let mut y = 0usize;
+            let mut row_cells: Vec<CellPaint> = Vec::with_capacity(cols as usize);
+            while let Some(row) = row_iter.next() {
+                row_cells.clear();
+                if let Ok(mut it) = cells.update(row) {
+                    while let Some(cell) = it.next() {
+                        let style = cell.style().unwrap_or_default();
+                        let wide = cell.raw_cell().and_then(|c| c.wide()).ok();
+                        let mut fg = resolve(style.fg_color, theme.foreground);
+                        let mut bg = match style.bg_color {
+                            StyleColor::None => None,
+                            c => Some(resolve(c, theme.background)),
+                        };
+                        if style.inverse {
+                            let b = bg.unwrap_or(theme.background);
+                            bg = Some(fg);
+                            fg = b;
+                        }
+                        if style.faint {
+                            fg.a *= 0.6;
+                        }
+                        let mut text: String =
+                            cell.graphemes().unwrap_or_default().into_iter().collect();
+                        if style.invisible {
+                            text.clear();
+                        }
+                        row_cells.push(CellPaint {
+                            text,
+                            fg,
+                            bg,
+                            bold: style.bold,
+                            italic: style.italic,
+                            underline: style.underline != Underline::None,
+                            strike: style.strikethrough,
+                            wide: matches!(wide, Some(CellWide::Wide)),
+                            spacer: matches!(
+                                wide,
+                                Some(CellWide::SpacerTail | CellWide::SpacerHead)
+                            ),
+                        });
+                    }
+                }
+                let row_y = origin.y + line_height * y as f32;
+                paint_row(
+                    &row_cells,
+                    origin.x,
+                    row_y,
+                    cell_w,
+                    line_height,
+                    view.font_size,
+                    &view.font,
+                    window,
+                    &mut out,
+                );
+                y += 1;
+            }
+
+            if let Ok(cursor) = snapshot.cursor()
+                && cursor.visible
+                && let Some(vp) = cursor.viewport
+            {
+                let x = origin.x + cell_w * vp.x as f32;
+                let yy = origin.y + line_height * vp.y as f32;
+                let cb = Bounds::new(point(x, yy), size(cell_w, line_height));
+                view.cursor_bounds = Some(cb);
+                let focused = view.focus.is_focused(window);
+                out.cursor = Some((cb, theme.cursor, focused));
+                if let Some(m) = view.marked.as_ref() {
+                    let run = TextRun {
+                        len: m.len(),
+                        font: view.font.clone(),
+                        color: theme.foreground,
+                        background_color: None,
+                        underline: Some(UnderlineStyle {
+                            color: Some(theme.cursor),
+                            thickness: px(1.5),
+                            wavy: false,
+                        }),
+                        strikethrough: None,
+                    };
+                    let line = window.text_system().shape_line(
+                        SharedString::from(m.clone()),
+                        view.font_size,
+                        &[run],
+                        None,
+                    );
+                    let w = line.width;
+                    let bg = Bounds::new(point(x, yy), size(w.max(cell_w), line_height));
+                    out.marked = Some((point(x, yy), line, bg));
+                }
+            }
+            out
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _rl: &mut Self::RequestLayoutState,
+        pre: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (focus, theme) = {
+            let v = self.view.read(cx);
+            (v.focus.clone(), v.theme.clone())
+        };
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
+        window.paint_quad(fill(bounds, theme.background));
+        for (b, c) in pre.backgrounds.drain(..) {
+            window.paint_quad(fill(b, c));
+        }
+        if let Some((b, color, focused)) = pre.cursor
+            && pre.marked.is_none()
+        {
+            if focused {
+                window.paint_quad(fill(b, color.opacity(0.85)));
+            } else {
+                window.paint_quad(gpui::outline(b, color, gpui::BorderStyle::Solid));
+            }
+        }
+        for (at, line) in pre.lines.drain(..) {
+            let _ = line.paint(at, pre.line_height, gpui::TextAlign::Left, None, window, cx);
+        }
+        if let Some((at, line, bg)) = pre.marked.take() {
+            window.paint_quad(fill(bg, theme.background));
+            let _ = line.paint(at, pre.line_height, gpui::TextAlign::Left, None, window, cx);
+        }
+        let spent = pre.started.elapsed();
+        self.view.update(cx, |v, _| {
+            v.stats.frames_painted += 1;
+            v.stats.paint_time += spent;
+            v.stats.max_paint = v.stats.max_paint.max(spent);
+            if let Some((sent, true)) = v.pending_echo {
+                v.stats.echo_latency.push(sent.elapsed());
+                v.pending_echo = None;
+            }
+        });
+    }
+}
+
+/// 把一列格子拆成「同樣式、同寬度」的段落，各自以固定字寬排版，保證對齊網格。
+#[allow(clippy::too_many_arguments)]
+fn paint_row(
+    cells: &[CellPaint],
+    x0: Pixels,
+    y: Pixels,
+    cell_w: Pixels,
+    line_height: Pixels,
+    font_size: Pixels,
+    base_font: &Font,
+    window: &mut Window,
+    out: &mut Prepainted,
+) {
+    // 背景：相鄰同色合併。
+    let mut i = 0;
+    while i < cells.len() {
+        if let Some(bg) = cells[i].bg {
+            let start = i;
+            while i + 1 < cells.len() && cells[i + 1].bg == Some(bg) {
+                i += 1;
+            }
+            let x = x0 + cell_w * start as f32;
+            let w = cell_w * (i - start + 1) as f32;
+            out.backgrounds
+                .push((Bounds::new(point(x, y), size(w, line_height)), bg));
+        }
+        i += 1;
+    }
+
+    // 文字：去掉行尾空格。
+    let last = cells.iter().rposition(|c| !c.text.trim().is_empty());
+    let Some(last) = last else { return };
+    let mut i = 0;
+    while i <= last {
+        if cells[i].spacer {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let wide = cells[i].wide;
+        let mut text = String::new();
+        let mut runs: Vec<TextRun> = Vec::new();
+        while i <= last && !cells[i].spacer && cells[i].wide == wide {
+            let c = &cells[i];
+            let piece = if c.text.is_empty() {
+                " "
+            } else {
+                c.text.as_str()
+            };
+            let font = Font {
+                weight: if c.bold {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+                style: if c.italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                },
+                ..base_font.clone()
+            };
+            let underline = c.underline.then_some(UnderlineStyle {
+                color: Some(c.fg),
+                thickness: px(1.0),
+                wavy: false,
+            });
+            let strike = c.strike.then_some(StrikethroughStyle {
+                color: Some(c.fg),
+                thickness: px(1.0),
+            });
+            match runs.last_mut() {
+                Some(r)
+                    if r.font == font
+                        && r.color == c.fg
+                        && r.underline == underline
+                        && r.strikethrough == strike =>
+                {
+                    r.len += piece.len();
+                }
+                _ => runs.push(TextRun {
+                    len: piece.len(),
+                    font,
+                    color: c.fg,
+                    background_color: None,
+                    underline,
+                    strikethrough: strike,
+                }),
+            }
+            text.push_str(piece);
+            i += if wide { 2 } else { 1 };
+            if wide {
+                // 寬字元後面的 spacer 已被跳過。
+            }
+        }
+        if text.trim().is_empty() {
+            continue;
+        }
+        let force = if wide { cell_w * 2.0 } else { cell_w };
+        let line = window.text_system().shape_line(
+            SharedString::from(text),
+            font_size,
+            &runs,
+            Some(force),
+        );
+        out.lines.push((point(x0 + cell_w * start as f32, y), line));
+    }
+}

@@ -1,0 +1,66 @@
+name: ci
+
+# 私有倉庫的 Actions 分鐘數：Windows 按 2 倍、macOS 按 10 倍計。
+# macOS 是開發機，平常在本機跑；CI 預設只跑 Windows，需要時手動觸發並勾選 macOS。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: 也在 macOS 上跑
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.macos && '["windows-latest","macos-15"]' || '["windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Cache libghostty-vt
+        uses: actions/cache@v4
+        with:
+          path: .tools/ghostty-vt
+          key: ghostty-vt-${{ runner.os }}-${{ hashFiles('scripts/bootstrap.sh', 'scripts/patches/**') }}
+
+      # rustc 把 libghostty 靜態庫打包進 libghostty-vt-sys 的 rlib：庫一換，target 快取就得跟著換。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ghostty-${{ hashFiles('scripts/bootstrap.sh', 'scripts/patches/**') }}
+
+      - name: Build libghostty-vt
+        shell: bash
+        run: PLUME_ZIG=zig scripts/bootstrap.sh
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace

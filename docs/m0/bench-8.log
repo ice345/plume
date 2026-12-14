@@ -1,0 +1,14 @@
+t= 1.0s  window fps   53.6  focused pane paint avg  6.13ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t= 2.0s  window fps   60.0  focused pane paint avg  0.47ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t= 3.0s  window fps   60.0  focused pane paint avg  0.46ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t= 4.0s  window fps   60.0  focused pane paint avg  0.48ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t= 5.0s  window fps   60.0  focused pane paint avg  0.49ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t= 6.1s  window fps   60.0  focused pane paint avg  0.47ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t= 7.1s  window fps   60.0  focused pane paint avg  0.49ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t= 8.1s  window fps   60.0  focused pane paint avg  0.49ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t= 9.1s  window fps   60.0  focused pane paint avg  0.48ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t=10.1s  window fps   60.0  focused pane paint avg  0.49ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t=11.1s  window fps   60.0  focused pane paint avg  0.47ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+t=12.1s  window fps   60.0  focused pane paint avg  0.48ms max 13.14ms  in   0.00 MB/s  checks ok 2 failed 0  resets 1
+BENCH main_thread_busy=70.0% wire_in=158.8MB/s echo_apply_p50_ms=0.09 echo_apply_p99_ms=0.58
+BENCH panes=8 mean_fps=60.0 min_fps=60.0 echo_n=200 echo_p50_ms=9.21 echo_p99_ms=16.37 checks_ok=5 healed_after_resize=0 checks_failed=0 resets=8

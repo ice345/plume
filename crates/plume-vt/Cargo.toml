@@ -1,0 +1,19 @@
+[package]
+name = "plume-vt"
+description = "終端引擎抽象（VtEngine）與 libghostty-vt 實作"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+plume-proto.workspace = true
+libghostty-vt.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

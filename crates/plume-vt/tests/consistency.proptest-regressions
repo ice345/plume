@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0fddddc22e2157263f57b985a622aa5170c1a727d3af0ecc585ad1a57b505013 # shrinks to ops = [Output([Text("0")], []), Output([TrueColor(false, 0, 0, 0)], []), Output([Text("A")], []), Output([EraseDisplay(2)], []), Resize(20, 9), Deliver(1), Output([AltScreen(false), EraseDisplay(0), CursorTo(9, 1)], []), Resize(21, 35)]

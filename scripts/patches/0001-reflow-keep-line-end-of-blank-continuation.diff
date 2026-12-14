@@ -1,0 +1,34 @@
+reflow: keep the line end of a blank wrap-continuation row
+
+A logical line can end on a blank row that continues the previous row
+(the row before it is soft-wrapped, this one is not). reflowRow skipped
+such a row without counting its line break, so the next row was glued
+onto the line on a column resize:
+
+    "abcdefghijklmnopqrst"  wrap        widen to 30   "abcdefghijklmnopqrstNEXT"
+    ""                      continuation  ------->
+    "NEXT"
+
+A tracked pin on the blank row hides the bug, because the row is then
+reflowed like a non-blank one. Restored snapshots put the viewport pin on
+the first active row, so a terminal and its restored copy could reflow the
+same content differently.
+
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -1815,10 +1815,11 @@
+         // Defer processing of blank rows so that blank rows
+         // at the end of the page list are never written.
+         if (cols_len == 0) {
+-            // If this blank row was a wrap continuation somehow
+-            // then we won't need to write it since it should be
+-            // a part of the previously written row.
+-            if (!src_row.wrap_continuation) self.new_rows += 1;
++            // A blank row is never wrapped (wrapped rows keep every
++            // column), so it ends its line even when it continues the
++            // previous row. Count the line break either way; skipping it
++            // for a wrap continuation glued the next row onto this line.
++            self.new_rows += 1;
+             return;
+         }
+ 

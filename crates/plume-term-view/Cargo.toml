@@ -1,0 +1,19 @@
+[package]
+name = "plume-term-view"
+description = "GPUI 終端元素：網格繪製、游標、輸入法、鍵盤編碼"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+plume-proto.workspace = true
+plume-vt.workspace = true
+plume-session.workspace = true
+gpui.workspace = true
+async-channel.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true
