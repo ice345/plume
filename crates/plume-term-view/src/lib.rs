@@ -13,19 +13,19 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString,
-    Size, StrikethroughStyle, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, ShapedLine,
+    SharedString, Size, StrikethroughStyle, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, div, fill, point, prelude::*, px, relative, size,
 };
 use plume_proto::{ClientMessage, FramePayload, GridSize, Receiver, Verdict, codec};
 use plume_session::SessionHandle;
 use plume_vt::libghostty_vt::{
     color::Rgb,
-    key,
+    key, mouse,
     screen::CellWide,
     style::{StyleColor, Underline},
-    terminal::ScrollViewport,
+    terminal::{ScrollViewport, Terminal},
 };
 use plume_vt::{GhosttyEngine, PasteOutcome, SelectUnit, VtEngine};
 
@@ -96,6 +96,7 @@ pub struct TerminalView {
     receiver: Receiver,
     decoder: codec::Decoder,
     encoder: key::Encoder<'static>,
+    mouse: mouse::Encoder<'static>,
     focus: FocusHandle,
     theme: TerminalTheme,
     font: Font,
@@ -155,6 +156,7 @@ impl TerminalView {
             receiver: Receiver::new(),
             decoder: codec::Decoder::new(),
             encoder: key::Encoder::new().expect("key encoder"),
+            mouse: mouse::Encoder::new().expect("mouse encoder"),
             focus: cx.focus_handle(),
             theme,
             font: terminal_font(),
@@ -348,12 +350,33 @@ impl TerminalView {
     }
 
     fn on_scroll(&mut self, ev: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(engine) = self.engine.as_mut() else {
-            return;
-        };
         let line = (self.font_size * 1.35).round();
         let dy = ev.delta.pixel_delta(line).y;
         let lines = -(dy / line).round() as isize;
+        // 程式開了滑鼠回報：滾輪是第 4、5 鍵，一行一次。
+        if lines != 0 {
+            let button = if lines < 0 {
+                mouse::Button::Four
+            } else {
+                mouse::Button::Five
+            };
+            let mut reported = false;
+            for _ in 0..lines.unsigned_abs().min(10) {
+                reported |= self.report_mouse(
+                    mouse::Action::Press,
+                    Some(button),
+                    ev.position,
+                    &ev.modifiers,
+                    false,
+                );
+            }
+            if reported {
+                return;
+            }
+        }
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
         if lines != 0 {
             let _ = engine
                 .terminal_mut()
@@ -387,8 +410,64 @@ impl TerminalView {
         ))
     }
 
+    /// 程式開了滑鼠回報（vim、htop…）時，把事件編碼後送給它，回傳 true 表示已交給程式。
+    /// 按住 Shift 時不回報，留給終端自己選取。
+    fn report_mouse(
+        &mut self,
+        action: mouse::Action,
+        button: Option<mouse::Button>,
+        pos: Point<Pixels>,
+        modifiers: &Modifiers,
+        any_pressed: bool,
+    ) -> bool {
+        if modifiers.shift {
+            return false;
+        }
+        let Some(engine) = self.engine.as_ref() else {
+            return false;
+        };
+        if !engine.terminal().is_mouse_tracking().unwrap_or(false) {
+            return false;
+        }
+        let grid = engine.size();
+        let rel = pos - self.grid_origin;
+        let at = (rel.x / self.cell_size.width, rel.y / self.cell_size.height);
+        let cell_px = (
+            self.cell_size.width / px(1.0),
+            self.cell_size.height / px(1.0),
+        );
+        if let Some(out) = encode_mouse(
+            &mut self.mouse,
+            engine.terminal(),
+            grid,
+            at,
+            cell_px,
+            MouseInput {
+                action,
+                button,
+                mods: keys::mods_of(modifiers),
+                any_pressed,
+            },
+        ) {
+            self.send(ClientMessage::Input(out));
+        }
+        true
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if self.report_mouse(
+            mouse::Action::Press,
+            Some(mouse_button(ev.button)),
+            ev.position,
+            &ev.modifiers,
+            true,
+        ) {
+            return;
+        }
+        if ev.button != MouseButton::Left {
+            return;
+        }
         let Some(at) = self.cell_at(ev.position) else {
             return;
         };
@@ -415,6 +494,15 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.report_mouse(
+            mouse::Action::Motion,
+            ev.pressed_button.map(mouse_button),
+            ev.position,
+            &ev.modifiers,
+            ev.pressed_button.is_some(),
+        ) {
+            return;
+        }
         if ev.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -427,7 +515,14 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_up(&mut self, _ev: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.report_mouse(
+            mouse::Action::Release,
+            Some(mouse_button(ev.button)),
+            ev.position,
+            &ev.modifiers,
+            false,
+        );
         // 錨點留著給 Shift 點擊延伸；選取本身留在引擎裡。
     }
 
@@ -512,6 +607,65 @@ impl TerminalView {
     }
 }
 
+struct MouseInput {
+    action: mouse::Action,
+    button: Option<mouse::Button>,
+    mods: key::Mods,
+    any_pressed: bool,
+}
+
+/// 把滑鼠事件編碼成要送給程式的位元組。`at` 是以格為單位的位置（可帶小數），
+/// `cell_px` 是格子的像素大小。沒有東西要送時回傳 `None`。
+///
+/// 編碼器的格子大小只收整數像素；位置按「第幾格」換算到整數格寬上，欄列才不會往右下漂移。
+fn encode_mouse(
+    encoder: &mut mouse::Encoder<'static>,
+    terminal: &Terminal<'static>,
+    grid: GridSize,
+    at: (f32, f32),
+    cell_px: (f32, f32),
+    input: MouseInput,
+) -> Option<Vec<u8>> {
+    let (cw, ch) = (cell_px.0.round().max(1.0), cell_px.1.round().max(1.0));
+    encoder
+        .set_options_from_terminal(terminal)
+        .set_any_button_pressed(input.any_pressed)
+        .set_track_last_cell(true);
+    encoder
+        .set_size(mouse::EncoderSize {
+            screen_width: (cw * grid.cols as f32) as u32,
+            screen_height: (ch * grid.rows as f32) as u32,
+            cell_width: cw as u32,
+            cell_height: ch as u32,
+            padding_top: 0,
+            padding_bottom: 0,
+            padding_right: 0,
+            padding_left: 0,
+        })
+        .ok()?;
+    let mut event = mouse::Event::new().ok()?;
+    event
+        .set_action(input.action)
+        .set_button(input.button)
+        .set_mods(input.mods)
+        .set_position(mouse::Position {
+            x: at.0.max(0.0) * cw,
+            y: at.1.max(0.0) * ch,
+        });
+    let mut out = Vec::new();
+    encoder.encode_to_vec(&event, &mut out).ok()?;
+    (!out.is_empty()).then_some(out)
+}
+
+fn mouse_button(b: MouseButton) -> mouse::Button {
+    match b {
+        MouseButton::Left => mouse::Button::Left,
+        MouseButton::Right => mouse::Button::Right,
+        MouseButton::Middle => mouse::Button::Middle,
+        MouseButton::Navigate(_) => mouse::Button::Unknown,
+    }
+}
+
 impl Focusable for TerminalView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -529,8 +683,12 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))
@@ -1064,5 +1222,72 @@ fn paint_row(
             Some(force),
         );
         out.lines.push((point(x0 + cell_w * start as f32, y), line));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tracking_terminal() -> GhosttyEngine {
+        let mut e = GhosttyEngine::new(GridSize::new(80, 24), 100).unwrap();
+        e.feed(b"\x1b[?1002h\x1b[?1006h"); // 按鍵與拖曳回報、SGR 格式
+        e
+    }
+
+    fn press(button: mouse::Button) -> MouseInput {
+        MouseInput {
+            action: mouse::Action::Press,
+            button: Some(button),
+            mods: key::Mods::empty(),
+            any_pressed: true,
+        }
+    }
+
+    #[test]
+    fn mouse_reports_the_cell_under_the_pointer() {
+        let e = tracking_terminal();
+        let mut enc = mouse::Encoder::new().unwrap();
+        // 格寬 7.8 px：第 70 欄的中間，整數格寬下不能漂到別欄。
+        let out = encode_mouse(
+            &mut enc,
+            e.terminal(),
+            e.size(),
+            (70.5, 9.5),
+            (7.8, 17.0),
+            press(mouse::Button::Left),
+        );
+        assert_eq!(out.as_deref(), Some(&b"\x1b[<0;71;10M"[..]));
+    }
+
+    #[test]
+    fn wheel_is_buttons_four_and_five() {
+        let e = tracking_terminal();
+        let mut enc = mouse::Encoder::new().unwrap();
+        let up = encode_mouse(
+            &mut enc,
+            e.terminal(),
+            e.size(),
+            (0.5, 0.5),
+            (8.0, 17.0),
+            press(mouse::Button::Four),
+        );
+        assert_eq!(up.as_deref(), Some(&b"\x1b[<64;1;1M"[..]));
+    }
+
+    #[test]
+    fn nothing_is_sent_without_mouse_tracking() {
+        let e = GhosttyEngine::new(GridSize::new(80, 24), 100).unwrap();
+        assert!(!e.terminal().is_mouse_tracking().unwrap());
+        let mut enc = mouse::Encoder::new().unwrap();
+        let out = encode_mouse(
+            &mut enc,
+            e.terminal(),
+            e.size(),
+            (3.0, 3.0),
+            (8.0, 17.0),
+            press(mouse::Button::Left),
+        );
+        assert_eq!(out, None);
     }
 }

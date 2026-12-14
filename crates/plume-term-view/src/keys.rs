@@ -93,17 +93,21 @@ pub fn char_key(c: char) -> Key {
 }
 
 pub fn mods(k: &Keystroke) -> Mods {
+    mods_of(&k.modifiers)
+}
+
+pub fn mods_of(modifiers: &gpui::Modifiers) -> Mods {
     let mut m = Mods::empty();
-    if k.modifiers.shift {
+    if modifiers.shift {
         m |= Mods::SHIFT;
     }
-    if k.modifiers.control {
+    if modifiers.control {
         m |= Mods::CTRL;
     }
-    if k.modifiers.alt {
+    if modifiers.alt {
         m |= Mods::ALT;
     }
-    if k.modifiers.platform {
+    if modifiers.platform {
         m |= Mods::SUPER;
     }
     m
