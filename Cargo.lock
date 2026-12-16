@@ -3569,6 +3569,7 @@ dependencies = [
  "plume-proto",
  "plume-pty",
  "plume-session",
+ "plume-store",
  "plume-vt",
  "serde_json",
  "tokio",

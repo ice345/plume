@@ -1,11 +1,16 @@
 //! Unix socket 伺服器。
+//!
+//! 持久化（M2-04、M2-06）：socket 旁的 `plume.db` 記下每個終端（程式、目錄、尺寸、狀態）與它的回滾快照。
+//! 快照在背景定期存（只存有變化的），daemon 正常結束前再存一次。daemon 重啟後每個終端都還原成
+//! 沒有子程式的會話：上次還在跑的標為「待續」，`Resume` 用原來的程式與目錄重新開始。
+//! 資料庫出錯只記 log，不影響終端本身。
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,7 +21,8 @@ use plume_ipc::{
 };
 use plume_proto::{ClientMessage, GridSize, SessionId};
 use plume_pty::Spawn;
-use plume_session::{Control, Options, Session, SessionEvent};
+use plume_session::{Control, Dormant, Options, Session, SessionEvent};
+use plume_store::{NewTerminal, Store, TerminalState};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, broadcast, mpsc};
@@ -51,12 +57,17 @@ impl From<std::io::Error> for BindError {
     }
 }
 
+/// 回滾快照多久存一次（只存有變化的會話）。
+const SAVE_EVERY: Duration = Duration::from_secs(5);
+
 /// 已取得單實例鎖、綁好 socket，還沒開始服務。
 pub struct Daemon {
     listener: std::os::unix::net::UnixListener,
     path: PathBuf,
     /// 持有到程序結束：鎖在檔案描述子關閉時釋放，daemon 當掉也不會留下過期的鎖。
     _lock: File,
+    store: Option<PathBuf>,
+    save_every: Duration,
 }
 
 struct State {
@@ -67,16 +78,65 @@ struct State {
     session_events: async_channel::Sender<SessionEvent>,
     events: broadcast::Sender<Event>,
     opts: Options,
+    store: Option<Mutex<Store>>,
+    workspace: i64,
+    /// GUI 的佈局（有資料庫時也存進去）。
+    layout: Mutex<Option<String>>,
+    /// 結束中：會話被 daemon 結束時不要把它們記成「已結束」或刪掉，下次啟動時是「待續」。
+    stopping: AtomicBool,
+}
+
+/// 重新開始一個會話需要的東西。
+#[derive(Clone, Debug, Default)]
+struct Launch {
+    /// None：登入 shell。
+    program: Option<String>,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+    /// 只在這一次 daemon 裡記得（可能有密碼，不寫進資料庫）。
+    env: Vec<(String, String)>,
+}
+
+impl Launch {
+    fn spawn(&self) -> Spawn {
+        let mut spec = match &self.program {
+            Some(p) => self.args.iter().fold(Spawn::new(p), |s, a| s.arg(a)),
+            None => Spawn::login_shell(),
+        };
+        if let Some(dir) = &self.cwd {
+            spec = spec.cwd(dir);
+        }
+        for (k, v) in &self.env {
+            spec = spec.env(k, v);
+        }
+        spec
+    }
 }
 
 /// daemon 持有的一個會話。
 struct Entry {
     session: Session,
     program: String,
-    cwd: Option<PathBuf>,
+    launch: Launch,
+    /// 資料庫裡的終端 ID（跨 daemon 重啟不變）。
+    terminal: Option<i64>,
+    /// 最後存進資料庫的快照的序號。
+    saved_seq: AtomicU64,
 }
 
 impl State {
+    /// 對資料庫做一件事；沒有資料庫或出錯時記 log、回 None。
+    fn with_store<T>(&self, what: &str, f: impl FnOnce(&Store) -> Result<T>) -> Option<T> {
+        let store = self.store.as_ref()?.lock().unwrap();
+        match f(&store) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                log::warn!("資料庫：{what}失敗：{e:#}");
+                None
+            }
+        }
+    }
+
     fn entry(&self, id: u64) -> Result<Arc<Entry>> {
         self.sessions
             .lock()
@@ -88,16 +148,13 @@ impl State {
 
     fn spawn(&self, req: SpawnRequest) -> Result<u64> {
         let id = self.next_session.fetch_add(1, Ordering::Relaxed);
-        let mut spec = match &req.program {
-            Some(p) => req.args.iter().fold(Spawn::new(p), |s, a| s.arg(a)),
-            None => Spawn::login_shell(),
+        let launch = Launch {
+            program: req.program.clone(),
+            args: req.args.clone(),
+            cwd: req.cwd.clone(),
+            env: req.env.clone(),
         };
-        if let Some(dir) = &req.cwd {
-            spec = spec.cwd(dir);
-        }
-        for (k, v) in &req.env {
-            spec = spec.env(k, v);
-        }
+        let spec = launch.spawn();
         let program = spec.program.to_string_lossy().into_owned();
         let size = GridSize::new(req.cols.max(2), req.rows.max(1));
         let mut opts = self.opts.clone();
@@ -111,16 +168,172 @@ impl State {
             opts,
             Some(self.session_events.clone()),
         )?;
+        let terminal = self.with_store("記下新終端", |s| {
+            s.add_terminal(
+                self.workspace,
+                &NewTerminal {
+                    session: Some(id),
+                    program: launch.program.clone(),
+                    args: launch.args.clone(),
+                    cwd: launch.cwd.clone(),
+                    cols: size.cols,
+                    rows: size.rows,
+                },
+            )
+        });
         self.sessions.lock().unwrap().insert(
             id,
             Arc::new(Entry {
                 session,
                 program,
-                cwd: req.cwd,
+                launch,
+                terminal,
+                saved_seq: AtomicU64::new(0),
             }),
         );
         let _ = self.events.send(Event::SessionAdded { session: id });
         Ok(id)
+    }
+
+    /// 待續或已結束的會話：用原來的程式與目錄重新開始。
+    fn resume(&self, id: u64) -> Result<()> {
+        let e = self.entry(id)?;
+        e.session.resume(&e.launch.spawn())?;
+        if let Some(t) = e.terminal {
+            self.with_store("記下重新開始", |s| {
+                s.set_state(t, TerminalState::Running)
+            });
+        }
+        let _ = self.events.send(Event::SessionResumed { session: id });
+        Ok(())
+    }
+
+    /// daemon 啟動時：把資料庫裡的終端還原成沒有子程式的會話（依原來的順序）。
+    fn restore(&self) -> usize {
+        let Some(store) = &self.store else { return 0 };
+        let store = store.lock().unwrap();
+        let terminals = match store
+            .mark_running_as_pending()
+            .and_then(|_| store.terminals(Some(self.workspace)))
+        {
+            Ok(t) => t,
+            Err(e) => {
+                log::warn!("資料庫：讀取終端失敗：{e:#}");
+                return 0;
+            }
+        };
+        let mut restored = 0;
+        for t in terminals {
+            let snap = store.load_scrollback(t.id).unwrap_or_else(|e| {
+                log::warn!("終端 {} 的回滾讀不出來，改用空白畫面：{e:#}", t.id);
+                None
+            });
+            let (vt, size) = match snap {
+                Some(s) => (Some(s.vt), GridSize::new(s.cols, s.rows)),
+                None => (None, GridSize::new(t.cols.max(2), t.rows.max(1))),
+            };
+            let dormant = match t.state {
+                TerminalState::Exited(c) => Dormant::Exited(c),
+                _ => Dormant::Pending,
+            };
+            let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+            let session = match Session::restore(
+                SessionId(id),
+                vt,
+                size,
+                dormant,
+                self.opts.clone(),
+                Some(self.session_events.clone()),
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!("無法還原終端 {}：{e:#}", t.id);
+                    continue;
+                }
+            };
+            if let Err(e) = store.set_session(t.id, Some(id)) {
+                log::warn!("資料庫：記下會話 ID 失敗：{e:#}");
+            }
+            let launch = Launch {
+                program: t.program.clone(),
+                args: t.args.clone(),
+                cwd: t.cwd.clone(),
+                env: Vec::new(),
+            };
+            let program = launch.spawn().program.to_string_lossy().into_owned();
+            self.sessions.lock().unwrap().insert(
+                id,
+                Arc::new(Entry {
+                    session,
+                    program,
+                    launch,
+                    terminal: Some(t.id),
+                    saved_seq: AtomicU64::new(0),
+                }),
+            );
+            restored += 1;
+        }
+        restored
+    }
+
+    /// 把有變化的會話的回滾存進資料庫（阻塞：在 spawn_blocking 裡呼叫）。回傳存了幾個。
+    fn save_dirty(&self) -> usize {
+        if self.store.is_none() {
+            return 0;
+        }
+        let entries: Vec<Arc<Entry>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let mut saved = 0;
+        for e in entries {
+            let Some(t) = e.terminal else { continue };
+            let st = e.session.status();
+            if st.seq == e.saved_seq.load(Ordering::Relaxed) {
+                continue;
+            }
+            let Some(snap) = e.session.snapshot(Duration::from_secs(2)) else {
+                continue;
+            };
+            let ok = self.with_store("存回滾", |s| {
+                s.save_scrollback(t, snap.size.cols, snap.size.rows, &snap.vt)?;
+                s.set_size(t, snap.size.cols, snap.size.rows)?;
+                s.set_title(t, &st.title)
+            });
+            if ok.is_some() {
+                e.saved_seq.store(snap.seq, Ordering::Relaxed);
+                saved += 1;
+            }
+        }
+        saved
+    }
+
+    async fn saver(self: Arc<Self>, every: Duration) {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if self.stopping.load(Ordering::Relaxed) {
+                break;
+            }
+            let state = self.clone();
+            let started = std::time::Instant::now();
+            if let Ok(n) = tokio::task::spawn_blocking(move || state.save_dirty()).await
+                && n > 0
+            {
+                log::debug!(
+                    "存了 {n} 個終端的回滾，{:.1} ms",
+                    started.elapsed().as_secs_f64() * 1e3
+                );
+            }
+        }
+    }
+
+    fn get_layout(&self) -> Option<String> {
+        self.layout.lock().unwrap().clone()
+    }
+
+    fn set_layout(&self, layout: String) {
+        self.with_store("存佈局", |s| s.set_layout(self.workspace, &layout));
+        *self.layout.lock().unwrap() = Some(layout);
     }
 
     fn list(&self) -> Vec<SessionInfo> {
@@ -134,12 +347,13 @@ impl State {
                 SessionInfo {
                     id,
                     program: e.program.clone(),
-                    cwd: e.cwd.clone(),
+                    cwd: e.launch.cwd.clone(),
                     title: st.title,
                     cols: st.size.cols,
                     rows: st.size.rows,
                     exit_code: st.exit_code,
                     clients: st.clients,
+                    pending: st.pending,
                 }
             })
             .collect();
@@ -152,6 +366,12 @@ impl State {
         while let Ok(ev) = rx.recv().await {
             match ev {
                 SessionEvent::Exited { session, code } => {
+                    let terminal = self.entry(session.0).ok().and_then(|e| e.terminal);
+                    if let (Some(t), false) = (terminal, self.stopping.load(Ordering::Relaxed)) {
+                        self.with_store("記下結束", |s| {
+                            s.set_state(t, TerminalState::Exited(code))
+                        });
+                    }
                     let _ = self.events.send(Event::SessionExited {
                         session: session.0,
                         code,
@@ -159,6 +379,13 @@ impl State {
                 }
                 SessionEvent::Ended { session } => {
                     let entry = self.sessions.lock().unwrap().remove(&session.0);
+                    // 被關閉（kill）的終端從資料庫拿掉；daemon 結束時的不算，下次啟動是「待續」。
+                    if let (Some(t), false) = (
+                        entry.as_ref().and_then(|e| e.terminal),
+                        self.stopping.load(Ordering::Relaxed),
+                    ) {
+                        self.with_store("刪掉關閉的終端", |s| s.remove_terminal(t));
+                    }
                     if let Some(e) = entry.and_then(|e| Arc::try_unwrap(e).ok()) {
                         tokio::task::spawn_blocking(move || e.session.join());
                     }
@@ -218,11 +445,25 @@ impl Daemon {
             listener,
             path: path.into(),
             _lock: lock,
+            store: Some(plume_ipc::sibling(path, "plume.db")),
+            save_every: SAVE_EVERY,
         })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// 資料庫的位置（預設是 socket 旁的 `plume.db`）；None：不存任何東西。
+    pub fn store(mut self, path: Option<PathBuf>) -> Self {
+        self.store = path;
+        self
+    }
+
+    /// 回滾快照多久存一次（測試用）。
+    pub fn save_every(mut self, every: Duration) -> Self {
+        self.save_every = every;
+        self
     }
 
     /// 服務到收到 `Shutdown` 或 `stop` 完成為止，結束時刪掉 socket。必須在 tokio 執行環境裡呼叫。
@@ -231,6 +472,24 @@ impl Daemon {
         // SAFETY：getuid 沒有前置條件、不會失敗。
         let uid = unsafe { libc::getuid() };
         let (ev_tx, ev_rx) = async_channel::unbounded();
+        let store = self.store.as_deref().and_then(|p| match Store::open(p) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log::error!(
+                    "無法開啟資料庫 {}，這次不會保存任何東西：{e:#}",
+                    p.display()
+                );
+                None
+            }
+        });
+        let (workspace, layout) = store
+            .as_ref()
+            .and_then(|s| {
+                let w = s.default_workspace().ok()?;
+                let layout = s.workspace(w).ok().flatten().and_then(|w| w.layout);
+                Some((w, layout))
+            })
+            .unwrap_or((0, None));
         let state = Arc::new(State {
             shutdown: Notify::new(),
             uid,
@@ -239,12 +498,26 @@ impl Daemon {
             session_events: ev_tx,
             events: broadcast::channel(256).0,
             opts: Options::daemon(),
+            store: store.map(Mutex::new),
+            workspace,
+            layout: Mutex::new(layout),
+            stopping: AtomicBool::new(false),
         });
+        let restored = {
+            let state = state.clone();
+            tokio::task::spawn_blocking(move || state.restore()).await?
+        };
         tokio::spawn(state.clone().pump(ev_rx));
+        tokio::spawn(state.clone().saver(self.save_every));
         log::info!(
-            "plumed {} 在 {}",
+            "plumed {} 在 {}{}",
             env!("CARGO_PKG_VERSION"),
-            self.path.display()
+            self.path.display(),
+            if restored > 0 {
+                format!("；還原 {restored} 個終端")
+            } else {
+                String::new()
+            }
         );
         tokio::pin!(stop);
         let result = loop {
@@ -265,8 +538,16 @@ impl Daemon {
             }
         };
         let _ = std::fs::remove_file(&self.path);
+        // 先存最後一次回滾，再結束會話（結束中的會話不會被記成「已結束」）。
+        state.stopping.store(true, Ordering::Relaxed);
+        let saved = {
+            let state = state.clone();
+            tokio::task::spawn_blocking(move || state.save_dirty())
+                .await
+                .unwrap_or(0)
+        };
         state.kill_all().await;
-        log::info!("plumed 結束");
+        log::info!("plumed 結束（存了 {saved} 個終端的回滾）");
         result
     }
 }
@@ -468,6 +749,17 @@ fn handle(
         }
         Request::Kill { session } => {
             state.entry(session)?.session.kill();
+            Response::Done
+        }
+        Request::Resume { session } => {
+            state.resume(session)?;
+            Response::Done
+        }
+        Request::GetLayout => Response::Layout {
+            layout: state.get_layout(),
+        },
+        Request::SetLayout { layout } => {
+            state.set_layout(layout);
             Response::Done
         }
     })

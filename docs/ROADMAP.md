@@ -123,9 +123,9 @@ M1-08：非焦點面板的輸出照樣立刻解析，畫面合併成最多每 50
 | M2-01 | `plumed`：tokio、UDS（0600）、生命週期（LaunchAgent）、單實例 | [x] |
 | M2-02 | session manager 搬進 daemon；GUI 經 `TerminalFrame` 接收；多客戶端、PTY 尺寸由最近輸入的客戶端決定 | [x] |
 | M2-03 | 重連：快照 + 增量；落後的客戶端改發快照；客戶端定期上報網格雜湊 | [x] |
-| M2-04 | `plume-store`：SQLite（工作區、終端、會話 ID、筆記）+ 回滾快照（zstd） | [ ] |
+| M2-04 | `plume-store`：SQLite（工作區、終端、會話 ID、筆記）+ 回滾快照（zstd） | [x] |
 | M2-05 | `plume` CLI：`ls` / `spawn` / `send` / `capture` / `wait`，`--json`，退出碼規範 | [x] |
-| M2-06 | daemon 重啟後恢復佈局與回滾；終端標為「待續」 | [ ] |
+| M2-06 | daemon 重啟後恢復佈局與回滾；終端標為「待續」 | [x] |
 | M2-07 | Windows：named pipe ACL、ConPTY 路徑進 CI | [ ] |
 
 **驗收**：關閉 GUI 後代理繼續跑，重開後畫面一致；daemon 重啟後佈局與回滾恢復；daemon 常駐記憶體 < 80MB（8 面板 × 1 萬行回滾）。
@@ -136,6 +136,10 @@ M2-01 進度：`plume-ipc`（信封：控制 JSON、終端幀、輸入；socket 
 M2-02、M2-03：會話搬進 `plumed`。一個會話可以有多個客戶端：序號共用、佇列各自（慢的客戶端只會讓自己改收快照），PTY 尺寸跟著最近有輸入的客戶端。GUI 一條控制連線（開、列、關、事件），每個面板一條連線（幀、輸入、尺寸）：面板跟不上時 socket 塞住，壓力傳回 daemon 改送快照，GUI 不會被積壓塞滿。關掉 Plume 會話繼續跑，重開時自動接回（快照 + 增量；已結束的會話保留最後畫面）；⌘W 才會結束程式。一致性沿用 M0 的做法：daemon 送檢查點雜湊、客戶端比對，對不上就要快照（等同「客戶端上報雜湊」，方向相反、少一趟來回）。8 面板滿載經 daemon：60fps、主執行緒 58–61%、打字 p99 16.8 ms（和進程內相同，受 vsync 限制）、檢查點 0 不符；plumed 常駐 54 MB（8 面板、回滾滿載）。daemon 重啟後 GUI 自動重連屬於 M2-06。
 
 M2-05：`plume ls / spawn / send / capture / wait / kill`（`plume help`），給代理與腳本用，不開視窗。`capture` 照 GUI 的方式接上會話、還原畫面後印出文字（`--all` 含 scrollback），`wait` 等程式結束並傳回它的結束碼，或用 `--text` 等畫面出現某段字。結束碼：0 成功、1 錯誤、2 用法錯誤、3 plumed 沒有在跑、4 沒有這個會話、124 逾時、125 wait 自己出錯；被訊號結束的程式照 shell 慣例回報 128 + 訊號編號。`--json` 的欄位固定（還在跑的 `exit_code` 是 null）。`plume spawn` 開的會話會自動出現在開著的 Plume 裡（新面板，不搶焦點）。`kill` 結束程式並關閉會話。
+
+M2-04、M2-06：`plume-store`（rusqlite bundled + zstd）放在 socket 旁的 `plume.db`（目錄 0700、檔案 0600：裡面有終端內容）。plumed 記下每個終端（程式、參數、目錄、尺寸、狀態）與佈局，每 5 秒把有變化的會話的回滾快照壓縮存進去（8 個 1 萬行的終端一次約 20 ms，1.4 KB 的畫面壓到 0.7 KB），正常結束前再存一次；環境變數只留在記憶體（可能有密碼）。daemon 重啟後每個終端依原來的順序還原成沒有子程式的會話：上次還在跑的標為「待續」（粉），已結束的保留結束碼，關閉的不會回來。待續或已結束的面板按 Enter（或 `plume resume ID`）用原來的程式與目錄重新開始，新的輸出接在原來的回滾後面，中間一條淡淡的「重新開始」分隔線。GUI 的佈局（單欄／並排／網格、分隔條位置）存在 plumed，重開 Plume 或 daemon 重啟後恢復。代理專屬的接回（`claude --resume` 等）要等 M3 認得代理。
+
+M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重啟後佈局與回滾恢復 ✓；常駐記憶體：8 個終端 × 1 萬行回滾，80 欄 64 MB ✓、120 欄 93 MB ✗。記憶體幾乎全是 libghostty 的格子（每格約 9 位元組，和欄數成正比；空的 plumed 5.5 MB），驗收的欄寬待定。
 ---
 
 ## M3 代理狀態（第 11–13 週）
@@ -217,3 +221,5 @@ M2-05：`plume ls / spawn / send / capture / wait / kill`（`plume help`），�
 - M1 全部完成：窗口殼與佈局（可拖分割）、選取複製貼上、連結、⌘F 搜尋、字體與連字、Plume Light / Dark 與晨 / 午後 / 夜、plume-kit 組件與命令面板、設定檔熱重新載入、非焦點面板降頻、CI 性能基準。
 - M2-01、M2-02、M2-03、M2-05 完成：`plumed` 持有會話，GUI 與 CLI 都是客戶端；關掉 Plume 會話繼續跑，重開自動接回。8 面板滿載經 daemon 與進程內一樣 60fps。
 - CI 基準的整條管線偶爾掉到門檻下（57.8、35.6 MB/s，本機 180）：CI 的 2 核機器上客戶端跟不上、佇列溢位，wire 滿了以後會話執行緒要等下一個訊息或檢查點（最多 250 ms）才補送，一陣輸出的尾巴因此卡住。改為佇列有積壓時每 1 ms 回來看（送不出去就逐步放慢到 50 ms），加上慢讀者的測試（修正前 10 秒都追不上，修正後 1.5 秒內）。GUI 的一陣輸出尾巴也不再晚到。
+- M2-04、M2-06 完成：daemon 重啟後終端、回滾、佈局都回來，待續的按 Enter 重新開始。M2 只剩 M2-07（Windows named pipe）。
+- 修正 GUI 整個中止的缺陷（M1 起就有）：每秒的統計用「這一秒的焦點面板」減「上一次取樣的面板」，焦點換到累計較少的面板時 `Duration` 相減小於零而 panic；在 macOS 的回呼裡 panic 無法 unwind，程序直接中止。改為焦點換了就重新起算、一律 saturating，workspace 開啟 clippy `unchecked_time_subtraction`；GUI 的 panic 一律印出 backtrace。

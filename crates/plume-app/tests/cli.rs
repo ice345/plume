@@ -116,6 +116,21 @@ fn every_command_against_a_live_daemon() {
     assert!(killed > 128, "killed program reported {killed}");
     assert_eq!(code(&run(&["capture", &sleeper])), 4);
 
+    // 已結束的會話不能送輸入；resume 用原來的程式重新開始。
+    assert_eq!(code(&run(&["send", &id, "hi"])), 1);
+    assert_eq!(code(&run(&["resume", &id])), 0);
+    let o = run(&["wait", &id, "--text", "重新開始", "--timeout", "10"]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    assert_eq!(code(&run(&["send", &id, "--enter", "again"])), 0);
+    assert_eq!(code(&run(&["wait", &id, "--timeout", "10"])), 7);
+    let o = run(&["capture", &id]);
+    let text = stdout(&o);
+    assert!(
+        text.find("got:banana") < text.find("重新開始") && text.contains("got:again"),
+        "{text}"
+    );
+    assert_eq!(code(&run(&["resume", "99"])), 4);
+
     // 已結束的會話也用 kill 關閉。
     assert_eq!(code(&run(&["kill", &id])), 0);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

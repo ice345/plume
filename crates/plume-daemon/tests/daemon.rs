@@ -374,3 +374,201 @@ fn hosts_sessions_for_several_clients() {
     server.join().unwrap().unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+fn spawn_sh(c: &mut plume_ipc::Client, script: &str) -> u64 {
+    let Response::Spawned { session } = c
+        .call(Request::Spawn(plume_ipc::SpawnRequest {
+            program: Some("/bin/sh".into()),
+            args: vec!["-c".into(), script.into()],
+            cols: 50,
+            rows: 8,
+            ..Default::default()
+        }))
+        .unwrap()
+    else {
+        panic!("expected spawned")
+    };
+    session
+}
+
+fn list(c: &mut plume_ipc::Client) -> Vec<plume_ipc::SessionInfo> {
+    let Response::Sessions { sessions } = c.call(Request::List).unwrap() else {
+        panic!("expected sessions")
+    };
+    sessions
+}
+
+fn start_fast_saving(path: &Path) -> JoinHandle<anyhow::Result<()>> {
+    let daemon = Daemon::bind(path)
+        .unwrap()
+        .save_every(Duration::from_millis(100));
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(daemon.serve(std::future::pending()))
+    })
+}
+
+fn shutdown(path: &Path, server: JoinHandle<anyhow::Result<()>>) {
+    let mut c = plume_ipc::connect(path, "test").unwrap();
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+}
+
+/// M2-06：daemon 重啟後，終端依原來的順序回來，畫面與回滾還在；上次還在跑的是「待續」，
+/// `Resume` 用原來的程式重新開始；關閉的終端不會回來；佈局也在。
+#[test]
+fn restarts_restore_terminals_layout_and_scrollback() {
+    use plume_ipc::Event;
+    let path = temp_socket();
+    let server = start_fast_saving(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let running = spawn_sh(&mut c, "echo still-running-$((6*7)); sleep 30");
+    let finished = spawn_sh(&mut c, "echo finished-early; exit 5");
+    let closed = spawn_sh(&mut c, "echo will-be-closed; sleep 30");
+    let mut v = Viewer::new(&path);
+    v.c.call(Request::Attach { session: running }).unwrap();
+    assert!(
+        v.pump_until(|v| v.text().contains("still-running-42")),
+        "{}",
+        v.text()
+    );
+    // 等第二個結束、第三個被關掉，再讓快照存下來。
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while list(&mut c)
+        .iter()
+        .find(|s| s.id == finished)
+        .and_then(|s| s.exit_code)
+        != Some(5)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second terminal never exited"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    c.call(Request::Kill { session: closed }).unwrap();
+    while list(&mut c).iter().any(|s| s.id == closed) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "third terminal never closed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    c.call(Request::SetLayout {
+        layout: r#"{"mode":"split","weights":[2,1]}"#.into(),
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    drop(v);
+    drop(c);
+    shutdown(&path, server);
+    // 資料庫在 socket 旁邊，權限 0600。
+    let db = path.with_file_name("plume.db");
+    assert_eq!(
+        std::fs::metadata(&db).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // 重啟。
+    let server = start_fast_saving(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let sessions = list(&mut c);
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    let (a, b) = (&sessions[0], &sessions[1]);
+    assert!(a.pending && a.exit_code.is_none(), "{a:?}");
+    assert!(!b.pending && b.exit_code == Some(5), "{b:?}");
+    assert_eq!((a.program.as_str(), a.cols, a.rows), ("/bin/sh", 50, 8));
+    assert_eq!(
+        c.call(Request::GetLayout).unwrap(),
+        Response::Layout {
+            layout: Some(r#"{"mode":"split","weights":[2,1]}"#.into())
+        }
+    );
+
+    let mut v = Viewer::new(&path);
+    v.c.call(Request::Attach { session: b.id }).unwrap();
+    assert!(
+        v.pump_until(|v| v.text().contains("finished-early")),
+        "{}",
+        v.text()
+    );
+    // Viewer 一次只看一個會話（序號是每個會話各自的）。
+    drop(v);
+    let mut v = Viewer::new(&path);
+    v.c.call(Request::Attach { session: a.id }).unwrap();
+    assert!(
+        v.pump_until(|v| v.text().contains("still-running-42")),
+        "{}",
+        v.text()
+    );
+
+    // 重新開始：原來的程式再跑一次，接在原來的畫面後面。
+    v.c.call(Request::Resume { session: a.id }).unwrap();
+    assert!(
+        v.pump_until(|v| v.text().matches("still-running-42").count() == 2),
+        "{}",
+        v.text()
+    );
+    let text = v.text();
+    assert!(text.contains("重新開始"), "{text}");
+    assert!(v.pump_until(|v| v.events.contains(&Event::SessionResumed { session: a.id })));
+    assert!(
+        v.c.call(Request::Resume { session: a.id }).is_err(),
+        "resume twice"
+    );
+    let after = list(&mut c);
+    assert!(
+        !after[0].pending && after[0].exit_code.is_none(),
+        "{:?}",
+        after[0]
+    );
+    assert_eq!(v.checks_failed, 0);
+    drop(v);
+    drop(c);
+    shutdown(&path, server);
+
+    // 再重啟一次：重新開始過的又是待續，順序不變。
+    let server = start_fast_saving(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let sessions = list(&mut c);
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions[0].pending && sessions[1].exit_code == Some(5));
+    drop(c);
+    shutdown(&path, server);
+}
+
+#[test]
+fn without_a_store_nothing_comes_back() {
+    let path = temp_socket();
+    let start_without = |path: &Path| {
+        let daemon = Daemon::bind(path).unwrap().store(None);
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(daemon.serve(std::future::pending()))
+        })
+    };
+    let server = start_without(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    spawn_sh(&mut c, "sleep 30");
+    c.call(Request::SetLayout { layout: "x".into() }).unwrap();
+    assert_eq!(
+        c.call(Request::GetLayout).unwrap(),
+        Response::Layout {
+            layout: Some("x".into())
+        }
+    );
+    drop(c);
+    shutdown(&path, server);
+    assert!(!path.with_file_name("plume.db").exists());
+    let server = start_without(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    assert!(list(&mut c).is_empty());
+    drop(c);
+    shutdown(&path, server);
+}

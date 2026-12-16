@@ -233,6 +233,24 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// 第一個工作區；一個都沒有就建立「Plume」。M4 之前 daemon 只用這一個。
+    pub fn default_workspace(&self) -> Result<i64> {
+        if let Some(id) = self
+            .conn
+            .query_row("SELECT id FROM workspaces ORDER BY id LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .optional()?
+        {
+            return Ok(id);
+        }
+        self.ensure_workspace("Plume", None)
+    }
+
+    pub fn workspace(&self, id: i64) -> Result<Option<Workspace>> {
+        Ok(self.workspaces()?.into_iter().find(|w| w.id == id))
+    }
+
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
         let mut stmt = self
             .conn
@@ -627,6 +645,15 @@ mod tests {
     }
 
     #[test]
+    fn a_default_workspace_is_created_once() {
+        let s = Store::open_in_memory().unwrap();
+        let w = s.default_workspace().unwrap();
+        assert_eq!(s.default_workspace().unwrap(), w);
+        assert_eq!(s.workspace(w).unwrap().unwrap().name, "Plume");
+        assert_eq!(s.workspace(w + 1).unwrap(), None);
+    }
+
+    #[test]
     fn workspaces_are_found_by_root() {
         let s = Store::open_in_memory().unwrap();
         let a = s
@@ -637,6 +664,7 @@ mod tests {
                 .unwrap(),
             a
         );
+        assert_eq!(s.default_workspace().unwrap(), a);
         let b = s.ensure_workspace("scratch", None).unwrap();
         let c = s.ensure_workspace("scratch", None).unwrap();
         assert!(a != b && b != c);

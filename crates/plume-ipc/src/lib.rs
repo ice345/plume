@@ -28,7 +28,7 @@ mod client;
 pub use client::{Client, connect, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -203,6 +203,15 @@ pub enum Request {
     Kill {
         session: u64,
     },
+    /// 在待續或已結束的會話裡，用原來的程式與目錄重新開始（接在原來的回滾後面）。
+    Resume {
+        session: u64,
+    },
+    /// GUI 的佈局（JSON，格式由 GUI 決定；daemon 只負責存）。
+    GetLayout,
+    SetLayout {
+        layout: String,
+    },
     /// 請 daemon 結束（所有會話跟著結束）。
     Shutdown,
 }
@@ -262,6 +271,9 @@ pub enum Response {
     Spawned {
         session: u64,
     },
+    Layout {
+        layout: Option<String>,
+    },
     Done,
 }
 
@@ -279,15 +291,29 @@ pub struct SessionInfo {
     pub exit_code: Option<i32>,
     /// 目前接收這個會話的客戶端數。
     pub clients: usize,
+    /// daemon 重啟前還在跑：畫面與回滾還原了，程式要 `Resume` 才會重新開始。
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// daemon 主動通知（所有連線都會收到）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    SessionAdded { session: u64 },
-    SessionExited { session: u64, code: i32 },
-    SessionClosed { session: u64 },
+    SessionAdded {
+        session: u64,
+    },
+    SessionExited {
+        session: u64,
+        code: i32,
+    },
+    /// 待續或已結束的會話重新開始了。
+    SessionResumed {
+        session: u64,
+    },
+    SessionClosed {
+        session: u64,
+    },
 }
 
 // ---------- 路徑 ----------

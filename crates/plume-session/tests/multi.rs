@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use plume_proto::{ClientMessage, FramePayload, GridSize, Receiver, SessionId, Verdict, codec};
 use plume_pty::Spawn;
-use plume_session::{Options, Session, SessionEvent, SessionHandle};
+use plume_session::{Dormant, Options, Session, SessionEvent, SessionHandle};
 use plume_vt::{GhosttyEngine, VtEngine};
 
 /// 照 GUI 的方式收幀的客戶端。
@@ -282,4 +282,116 @@ fn a_slow_reader_drains_promptly_once_it_reads() {
     assert!(took < Duration::from_millis(1500), "draining took {took:?}");
     assert_eq!(m.checks_failed, 0);
     s.kill();
+}
+
+/// daemon 重啟（M2-06）：從快照還原的會話先是待續，重新開始後新的輸出接在原來的回滾後面。
+#[test]
+fn restored_sessions_resume_after_the_old_screen() {
+    let first = Session::start(
+        SessionId(1),
+        sh("echo before-restart; sleep 30"),
+        GridSize::new(60, 12),
+        Options::daemon(),
+        None,
+    )
+    .unwrap();
+    let mut m = Mirror::new(first.attach(None));
+    assert!(m.pump_until(Duration::from_secs(5), |m| {
+        m.text().contains("before-restart")
+    }));
+    let snap = first.snapshot(Duration::from_secs(2)).expect("snapshot");
+    assert_eq!(snap.size, GridSize::new(60, 12));
+    assert!(snap.seq > 0);
+    first.kill();
+    first.join();
+
+    let (tx, events) = async_channel::unbounded();
+    let s = Session::restore(
+        SessionId(2),
+        Some(snap.vt),
+        snap.size,
+        Dormant::Pending,
+        Options::daemon(),
+        Some(tx),
+    )
+    .unwrap();
+    let st = s.status();
+    assert!(st.pending && st.exit_code.is_none(), "{st:?}");
+    let mut m = Mirror::new(s.attach(Some(GridSize::new(60, 12))));
+    assert!(m.pump_until(Duration::from_secs(5), |m| {
+        m.text().contains("before-restart")
+    }));
+    // 待續時沒有程式：輸入被丟掉，不會出錯。
+    s.input(b"ignored\r".to_vec());
+
+    s.resume(&sh("echo after-restart; exit 4")).unwrap();
+    assert!(
+        m.pump_until(Duration::from_secs(5), |m| m.exit == Some(4)),
+        "{}",
+        m.text()
+    );
+    let text = m.text();
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle} missing:\n{text}"))
+    };
+    assert!(at("before-restart") < at("重新開始") && at("重新開始") < at("after-restart"));
+    assert!(!text.contains("ignored"), "{text}");
+    assert!(m.pump_until(Duration::from_secs(2), |_| {
+        let st = s.status();
+        !st.pending && st.exit_code == Some(4)
+    }));
+    assert_eq!(
+        events.try_recv().ok(),
+        Some(SessionEvent::Exited {
+            session: SessionId(2),
+            code: 4
+        })
+    );
+
+    // 還在跑的會話不能再重新開始。
+    s.resume(&sh("sleep 30")).unwrap();
+    assert!(m.pump_until(Duration::from_secs(5), |_| s.status().exit_code.is_none()));
+    assert!(s.resume(&sh("true")).is_err());
+    assert_eq!(m.checks_failed, 0);
+    s.kill();
+    s.join();
+}
+
+#[test]
+fn restoring_without_a_snapshot_gives_a_blank_screen() {
+    let s = Session::restore(
+        SessionId(1),
+        None,
+        GridSize::new(40, 8),
+        Dormant::Exited(3),
+        Options::daemon(),
+        None,
+    )
+    .unwrap();
+    let st = s.status();
+    assert_eq!(
+        (st.exit_code, st.pending, st.size),
+        (Some(3), false, GridSize::new(40, 8))
+    );
+    let mut m = Mirror::new(s.attach(None));
+    assert!(m.pump_until(Duration::from_secs(5), |m| m.engine.is_some()));
+    assert_eq!(m.size(), Some(GridSize::new(40, 8)));
+    assert!(m.text().trim().is_empty());
+    // 壞掉的快照也一樣。
+    let bad = Session::restore(
+        SessionId(2),
+        Some(b"\x00garbage".to_vec()),
+        GridSize::new(30, 5),
+        Dormant::Pending,
+        Options::daemon(),
+        None,
+    )
+    .unwrap();
+    let mut b = Mirror::new(bad.attach(None));
+    assert!(b.pump_until(Duration::from_secs(5), |m| m.engine.is_some()));
+    for s in [s, bad] {
+        s.kill();
+        s.join();
+    }
 }

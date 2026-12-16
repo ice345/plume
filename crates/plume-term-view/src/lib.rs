@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, ShapedLine,
-    SharedString, Size, StrikethroughStyle, Style, Subscription, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent,
+    ShapedLine, SharedString, Size, StrikethroughStyle, Style, Subscription, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
+    size,
 };
 use plume_kit::{Field, FieldEvent};
 use plume_proto::{ClientMessage, FramePayload, GridSize, Receiver, Verdict, codec};
@@ -164,6 +165,15 @@ impl ViewStats {
     }
 }
 
+/// 終端面板通知外層（工作台）的事。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalEvent {
+    /// 在待續或已結束的面板按了 Enter：請 daemon 用原來的程式重新開始。
+    Resume,
+}
+
+impl EventEmitter<TerminalEvent> for TerminalView {}
+
 pub struct TerminalView {
     session: SessionHandle,
     engine: Option<GhosttyEngine>,
@@ -183,6 +193,10 @@ pub struct TerminalView {
     cursor_bounds: Option<Bounds<Pixels>>,
     pub stats: ViewStats,
     pub exit_code: Option<i32>,
+    /// daemon 重啟前還在跑的終端：畫面還原了，程式還沒重新開始。
+    pub pending: bool,
+    /// 會話在 daemon 裡：待續或已結束時按 Enter 可以重新開始。
+    pub resumable: bool,
     pub title: SharedString,
     /// 最近一次網格不一致的描述（M0 診斷）。
     pub last_divergence: Option<String>,
@@ -259,6 +273,8 @@ impl TerminalView {
             cursor_bounds: None,
             stats: ViewStats::default(),
             exit_code: None,
+            pending: false,
+            resumable: false,
             title: SharedString::default(),
             last_divergence: None,
             pending_echo: None,
@@ -294,7 +310,7 @@ impl TerminalView {
         self.paint_scheduled = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(BACKGROUND_FRAME - since)
+                .timer(BACKGROUND_FRAME.saturating_sub(since))
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.paint_scheduled = false;
@@ -454,6 +470,14 @@ impl TerminalView {
         let k = &ev.keystroke;
         if self.marked.is_some() || !keys::terminal_handles(k) {
             return; // 文字交給輸入處理器（含輸入法）
+        }
+        // 沒有程式在跑（待續或已結束）：Enter 重新開始，其他按鍵沒有對象。
+        if self.resumable && (self.pending || self.exit_code.is_some()) {
+            if k.key == "enter" && !k.modifiers.modified() {
+                cx.emit(TerminalEvent::Resume);
+                cx.stop_propagation();
+            }
+            return;
         }
         let Some(engine) = self.engine.as_mut() else {
             return;

@@ -12,6 +12,9 @@
 //!
 //! 進程內（[`spawn`]）時客戶端離開就結束子程式；daemon（[`Session::start`]）裡會話獨立存在，
 //! 客戶端來來去去，子程式結束後畫面也保留到被關閉為止。
+//!
+//! daemon 重啟後（M2-06），會話可以從存下來的回滾快照還原（[`Session::restore`]）：有畫面、沒有子程式，
+//! 標為「待續」或「已結束」；[`Session::resume`] 在同一個會話裡重新開始程式，接在原來的回滾後面。
 //! libghostty 的型別是 `!Send`，所以權威引擎在會話執行緒上建立、只在那裡使用。
 
 use std::io::Read;
@@ -170,6 +173,27 @@ pub struct Status {
     pub exit_code: Option<i32>,
     pub clients: usize,
     pub pid: Option<u32>,
+    /// 從快照還原、程式在 daemon 重啟前還在跑：等 [`Session::resume`]。
+    pub pending: bool,
+    /// 最後一個事件的序號：變了就表示畫面或尺寸變了（daemon 用來決定要不要存回滾）。
+    pub seq: u64,
+}
+
+/// 還原的會話沒有子程式時的狀態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dormant {
+    /// daemon 重啟前還在跑。
+    Pending,
+    /// daemon 重啟前已經結束。
+    Exited(i32),
+}
+
+/// 權威引擎的快照（存回滾用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub size: GridSize,
+    pub vt: Vec<u8>,
+    pub seq: u64,
 }
 
 /// 會話通知 daemon 的事。
@@ -196,6 +220,26 @@ enum Msg {
     Detach(ClientId),
     Client(ClientId, ClientMessage),
     Kill,
+    /// 在沒有子程式的會話裡重新開始（讀取執行緒由會話執行緒啟動，用這個 Sender 回報）。
+    Resume {
+        pty: Pty,
+        reader: Box<dyn Read + Send>,
+        tx: mpsc::Sender<Msg>,
+    },
+    Snapshot(mpsc::SyncSender<Option<Snapshot>>),
+}
+
+/// 會話執行緒怎麼開始。
+enum Start {
+    Fresh {
+        pty: Pty,
+        size: GridSize,
+    },
+    Restored {
+        vt: Option<Vec<u8>>,
+        size: GridSize,
+        dormant: Dormant,
+    },
 }
 
 /// 一個執行中的會話。
@@ -219,23 +263,54 @@ impl Session {
     ) -> Result<Self> {
         let (pty, reader) = Pty::spawn(&spec, size)?;
         let (tx, rx) = mpsc::channel::<Msg>();
-        let status = Arc::new(Mutex::new(Status {
+        let status = Status {
             size,
             pid: pty.pid(),
             ..Default::default()
-        }));
+        };
+        spawn_reader(id, reader, tx.clone())?;
+        Self::launch(id, Start::Fresh { pty, size }, status, opts, tx, rx, events)
+    }
 
-        let pty_tx = tx.clone();
-        thread::Builder::new()
-            .name(format!("pty-read-{}", id.0))
-            .spawn(move || read_pty(reader, pty_tx))?;
+    /// 從存下來的回滾快照還原（daemon 重啟後）：有畫面、沒有子程式。`vt` 是 None 或還原失敗時是空白畫面。
+    pub fn restore(
+        id: SessionId,
+        vt: Option<Vec<u8>>,
+        size: GridSize,
+        dormant: Dormant,
+        opts: Options,
+        events: Option<async_channel::Sender<SessionEvent>>,
+    ) -> Result<Self> {
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let status = Status {
+            size,
+            pending: dormant == Dormant::Pending,
+            exit_code: match dormant {
+                Dormant::Exited(c) => Some(c),
+                Dormant::Pending => None,
+            },
+            ..Default::default()
+        };
+        let start = Start::Restored { vt, size, dormant };
+        Self::launch(id, start, status, opts, tx, rx, events)
+    }
 
+    fn launch(
+        id: SessionId,
+        start: Start,
+        status: Status,
+        opts: Options,
+        tx: mpsc::Sender<Msg>,
+        rx: mpsc::Receiver<Msg>,
+        events: Option<async_channel::Sender<SessionEvent>>,
+    ) -> Result<Self> {
+        let status = Arc::new(Mutex::new(status));
         let wire_batches = opts.wire_batches;
         let shared = status.clone();
         let join = thread::Builder::new()
             .name(format!("session-{}", id.0))
             .spawn(move || {
-                let report = run(id, pty, size, opts, rx, &shared, events.as_ref());
+                let report = run(id, start, opts, rx, &shared, events.as_ref());
                 if let Some(ev) = &events {
                     let _ = ev.try_send(SessionEvent::Ended { session: id });
                 }
@@ -249,6 +324,29 @@ impl Session {
             status,
             join: Some(join),
         })
+    }
+
+    /// 在沒有子程式的會話（待續或已結束）裡重新開始：接在原來的畫面與回滾後面。
+    pub fn resume(&self, spec: &Spawn) -> Result<()> {
+        let st = self.status();
+        if st.exit_code.is_none() && !st.pending {
+            anyhow::bail!("會話 {} 的程式還在執行", self.id.0);
+        }
+        let (pty, reader) = Pty::spawn(spec, st.size)?;
+        self.tx
+            .send(Msg::Resume {
+                pty,
+                reader,
+                tx: self.tx.clone(),
+            })
+            .map_err(|_| anyhow::anyhow!("會話 {} 已經關閉", self.id.0))
+    }
+
+    /// 權威引擎此刻的快照。會話已經結束或逾時回 None。
+    pub fn snapshot(&self, timeout: Duration) -> Option<Snapshot> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.tx.send(Msg::Snapshot(reply)).ok()?;
+        rx.recv_timeout(timeout).ok().flatten()
     }
 
     /// 加入一個客戶端：先收到快照，之後是增量。`size` 是這個客戶端希望的尺寸。
@@ -313,6 +411,13 @@ pub fn spawn(
     Ok((handle, join))
 }
 
+fn spawn_reader(id: SessionId, reader: Box<dyn Read + Send>, tx: mpsc::Sender<Msg>) -> Result<()> {
+    thread::Builder::new()
+        .name(format!("pty-read-{}", id.0))
+        .spawn(move || read_pty(reader, tx))?;
+    Ok(())
+}
+
 fn read_pty(mut reader: Box<dyn Read + Send>, tx: mpsc::Sender<Msg>) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -339,7 +444,8 @@ struct Slot {
 /// 會話執行緒的狀態。
 struct Run {
     id: SessionId,
-    pty: Pty,
+    /// 還原的會話在 [`Session::resume`] 之前沒有子程式。
+    pty: Option<Pty>,
     engine: GhosttyEngine,
     seq: Sequencer,
     opts: Options,
@@ -348,6 +454,10 @@ struct Run {
     active: Option<ClientId>,
     last_output: Option<Instant>,
     closed: bool,
+    /// 還原的待續會話，還沒重新開始。
+    pending: bool,
+    /// 這一次的結束已經通知 daemon 了（重新開始後歸零）。
+    exit_reported: bool,
     report: SessionReport,
     stats: OutboxStats,
 }
@@ -382,7 +492,9 @@ impl Run {
         if new == self.engine.size() || new.cols == 0 || new.rows == 0 || self.closed {
             return;
         }
-        let _ = self.pty.resize(new);
+        if let Some(p) = self.pty.as_mut() {
+            let _ = p.resize(new);
+        }
         if self.engine.resize(new).is_ok() {
             self.push_event(FramePayload::Resize(new));
             // reflow 在快照還原的客戶端上不保證一致（libghostty 1.0.2 的邊角情況），
@@ -423,13 +535,15 @@ impl Run {
                 self.report.events += 1;
                 self.push_event(FramePayload::Output(bytes));
                 let answers = self.engine.take_responses();
-                if !answers.is_empty() {
-                    let _ = self.pty.write_all(&answers);
+                if !answers.is_empty()
+                    && let Some(p) = self.pty.as_mut()
+                {
+                    let _ = p.write_all(&answers);
                 }
                 self.last_output = Some(Instant::now());
             }
             Msg::PtyClosed => {
-                let code = self.pty.wait().unwrap_or(-1);
+                let code = self.pty.as_mut().map_or(-1, |p| p.wait().unwrap_or(-1));
                 self.report.exit_code = Some(code);
                 self.push_event(FramePayload::Exit(code));
                 self.closed = true;
@@ -448,8 +562,10 @@ impl Run {
             }
             Msg::Detach(client) => self.remove_client(client),
             Msg::Client(client, ClientMessage::Input(bytes)) => {
-                if !self.closed {
-                    let _ = self.pty.write_all(&bytes);
+                if !self.closed
+                    && let Some(p) = self.pty.as_mut()
+                {
+                    let _ = p.write_all(&bytes);
                 }
                 if client != NO_CLIENT && self.active != Some(client) {
                     self.active = Some(client);
@@ -470,6 +586,39 @@ impl Run {
                 }
             }
             Msg::Kill => {}
+            Msg::Resume { pty, reader, tx } => {
+                if !self.closed {
+                    // 已經在跑（重複的請求）：不要留下第二個子程式。
+                    let mut pty = pty;
+                    let _ = pty.kill();
+                    return;
+                }
+                if spawn_reader(self.id, reader, tx).is_err() {
+                    let mut pty = pty;
+                    let _ = pty.kill();
+                    return;
+                }
+                self.pty = Some(pty);
+                self.closed = false;
+                self.pending = false;
+                self.exit_reported = false;
+                self.report.exit_code = None;
+                self.report.killed = false;
+                // 新的程式接在原來的回滾後面，中間畫一條淡淡的分隔線（所有客戶端都看得到）。
+                let mark = "\r\n\x1b[2m── 重新開始 ──\x1b[0m\r\n".as_bytes().to_vec();
+                self.engine.feed(&mark);
+                self.push_event(FramePayload::Output(mark));
+                self.last_output = Some(Instant::now());
+                self.follow_active();
+            }
+            Msg::Snapshot(reply) => {
+                let snap = self.engine.snapshot().ok().map(|vt| Snapshot {
+                    size: self.engine.size(),
+                    vt,
+                    seq: self.seq.last(),
+                });
+                let _ = reply.try_send(snap);
+            }
         }
     }
 
@@ -530,20 +679,34 @@ fn add_stats(total: &mut OutboxStats, s: OutboxStats) {
 
 fn run(
     id: SessionId,
-    pty: Pty,
-    size: GridSize,
+    start: Start,
     opts: Options,
     rx: mpsc::Receiver<Msg>,
     status: &Mutex<Status>,
     events: Option<&async_channel::Sender<SessionEvent>>,
 ) -> SessionReport {
+    let lines = opts.scrollback_lines;
+    let (pty, engine, dormant) = match start {
+        Start::Fresh { pty, size } => (Some(pty), GhosttyEngine::new(size, lines), None),
+        Start::Restored { vt, size, dormant } => {
+            let restored = vt.and_then(|vt| GhosttyEngine::restore(&vt, lines).ok());
+            let engine = match restored {
+                Some(e) => Ok(e),
+                None => GhosttyEngine::new(size, lines),
+            };
+            (None, engine, Some(dormant))
+        }
+    };
     let report = SessionReport {
-        pid: pty.pid(),
+        pid: pty.as_ref().and_then(|p| p.pid()),
+        exit_code: match dormant {
+            Some(Dormant::Exited(c)) => Some(c),
+            _ => None,
+        },
         ..Default::default()
     };
-    let engine = match GhosttyEngine::new(size, opts.scrollback_lines) {
-        Ok(e) => e,
-        Err(_) => return report,
+    let Ok(engine) = engine else {
+        return report;
     };
     let mut r = Run {
         id,
@@ -554,13 +717,15 @@ fn run(
         clients: Vec::new(),
         active: None,
         last_output: None,
-        closed: false,
+        closed: dormant.is_some(),
+        pending: dormant == Some(Dormant::Pending),
+        // 還原時已經結束的，daemon 已經知道了。
+        exit_reported: report.exit_code.is_some(),
         report,
         stats: OutboxStats::default(),
     };
     let mut had_client = false;
     let mut kill_requested = false;
-    let mut exit_reported = false;
     let mut last_exit_poll = Instant::now();
     // wire 滿了時多久回來看一次：客戶端讀走以後沒有東西會叫醒這個執行緒，
     // 不輪詢的話，一陣輸出的尾巴要等到下一個訊息或檢查點（最多 250 ms）才送得出去。
@@ -590,12 +755,14 @@ fn run(
         {
             if matches!(msg, Msg::Kill) {
                 kill_requested = true;
-                if !r.closed {
+                if !r.closed
+                    && let Some(p) = r.pty.as_mut()
+                {
                     // 子程式結束後讀端會 EOF，照常走 PtyClosed。
-                    let _ = r.pty.kill();
+                    let _ = p.kill();
                     r.report.killed = true;
                     if cfg!(windows) {
-                        r.pty.close();
+                        p.close();
                     }
                 }
             }
@@ -609,12 +776,13 @@ fn run(
         // 讀端吐完剩下的輸出後收到 EOF，照常走 PtyClosed。Unix 的讀端本來就會 EOF。
         if cfg!(windows)
             && !r.closed
-            && !r.pty.is_closed()
+            && let Some(p) = r.pty.as_mut()
+            && !p.is_closed()
             && last_exit_poll.elapsed() >= Duration::from_millis(100)
         {
             last_exit_poll = Instant::now();
-            if let Ok(Some(_)) = r.pty.try_wait() {
-                r.pty.close();
+            if let Ok(Some(_)) = p.try_wait() {
+                p.close();
             }
         }
 
@@ -636,8 +804,8 @@ fn run(
             (backlog_poll * 2).min(BACKLOG_POLL_MAX)
         };
 
-        if let (Some(code), false) = (r.report.exit_code, exit_reported) {
-            exit_reported = true;
+        if let (Some(code), false) = (r.report.exit_code, r.exit_reported) {
+            r.exit_reported = true;
             if let Some(ev) = events {
                 let _ = ev.try_send(SessionEvent::Exited { session: id, code });
             }
@@ -646,6 +814,9 @@ fn run(
             s.size = r.engine.size();
             s.exit_code = r.report.exit_code;
             s.clients = r.clients.len();
+            s.pending = r.pending;
+            s.seq = r.seq.last();
+            s.pid = r.pty.as_ref().and_then(|p| p.pid());
             if let Ok(t) = r.engine.terminal().title()
                 && t != s.title.as_bytes()
             {
@@ -662,9 +833,11 @@ fn run(
         }
     }
     // 進程內：客戶端離開（關掉面板）就結束子進程，不留在背景。
-    if !r.closed {
-        let _ = r.pty.kill();
-        let _ = r.pty.wait();
+    if !r.closed
+        && let Some(p) = r.pty.as_mut()
+    {
+        let _ = p.kill();
+        let _ = p.wait();
         r.report.killed = true;
     }
     let mut stats = r.stats;

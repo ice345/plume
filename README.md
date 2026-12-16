@@ -52,7 +52,11 @@ plume capture $id --json              # 畫面文字（--all 含 scrollback）
 plume send $id --enter "q"            # 輸入
 plume wait $id; echo $?               # 等程式結束，傳回它的結束碼
 plume kill $id                        # 結束程式並關閉會話
+plume resume $id                      # 待續或已結束的會話：用原來的程式與目錄重新開始
 ```
+
+終端、回滾與佈局存在 socket 旁的 `plume.db`（SQLite，0600）。plumed 重啟後終端依原來的順序回來：上次還在跑的標為「待續」，
+在面板按 Enter（或 `plume resume`）重新開始，新的輸出接在原來的回滾後面。
 
 結束碼：0 成功、1 錯誤、2 用法錯誤、3 plumed 沒有在跑、4 沒有這個會話、124 逾時；`wait` 傳回程式的結束碼（被訊號結束是 128 + 訊號編號）。
 
@@ -65,7 +69,8 @@ plume kill $id                        # 結束程式並關閉會話
 | `plume-vt` | `VtEngine` trait 與 libghostty-vt 實作（快照、網格雜湊） | — |
 | `plume-session` | 一個終端會話：PTY + 權威引擎 + 序號器 + 每個客戶端一個佇列 | — |
 | `plume-ipc` | 和 plumed 說話的協議（控制 JSON、終端幀、輸入）與阻塞式客戶端 | — |
-| `plume-daemon` | `plumed`：持有所有會話、多客戶端、LaunchAgent | — |
+| `plume-store` | 持久資料：工作區、終端、筆記（SQLite）與回滾快照（zstd） | — |
+| `plume-daemon` | `plumed`：持有所有會話、多客戶端、保存與還原、LaunchAgent | — |
 | `plume-term-view` | GPUI 終端元素：網格、游標、輸入法、鍵盤編碼、終端主題 | ✓ |
 | `plume-app` | GUI 與 `plume` 命令列 | ✓ |
 

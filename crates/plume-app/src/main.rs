@@ -247,6 +247,15 @@ fn main() {
     if let Some(code) = cli::run(&argv) {
         std::process::exit(code);
     }
+    // 主執行緒在 macOS 的回呼裡 panic 時無法 unwind，程序直接中止，預設也不印 backtrace：
+    // 一律印出來，才查得到是哪裡。
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        if std::env::var_os("RUST_BACKTRACE").is_none() {
+            eprintln!("{}", std::backtrace::Backtrace::force_capture());
+        }
+    }));
     init_log();
     let args = parse_args();
     let loaded = plume_config::load();
@@ -304,6 +313,9 @@ fn main() {
                 let bench = args2.bench;
                 cx.new(|cx| {
                     let mut panes = Vec::new();
+                    // 接回會話時一併恢復上次的佈局（plumed 存著）。
+                    #[cfg(unix)]
+                    let mut saved_layout: Option<String> = None;
                     // 上次關掉 Plume 時 daemon 裡留下的會話：先接回來。
                     #[cfg(unix)]
                     if let Backend::Daemon(r) = &spawner.backend
@@ -322,6 +334,7 @@ fn main() {
                         }
                         if !panes.is_empty() {
                             log::info!("接回 {} 個會話（plumed pid {}）", panes.len(), r.daemon_pid());
+                            saved_layout = r.layout();
                         }
                     }
                     for i in 0..args2.panes {
@@ -374,6 +387,10 @@ fn main() {
                     }
                     let mut wb =
                         Workbench::new(panes, spawner, bench.map(Duration::from_secs), cx);
+                    #[cfg(unix)]
+                    if let Some(layout) = &saved_layout {
+                        wb.apply_layout(layout);
+                    }
                     wb.watch_config(config.clone(), &warnings, cx);
                     #[cfg(unix)]
                     if let Some(ev) = daemon_events {

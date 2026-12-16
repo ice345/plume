@@ -144,13 +144,30 @@ impl Remote {
     }
 
     /// 結束會話的子程式（關掉面板時）。不等回覆。
-    pub fn kill(&self, session: u64) {
+    /// 不等回覆就送出：結果經事件回來（SessionClosed、SessionResumed），主執行緒不必等。
+    fn send_only(&self, request: Request) {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
-        let call = Envelope::control(&Call {
-            id,
-            request: Request::Kill { session },
-        });
-        let _ = write_envelope(&self.0.writer, &call);
+        let _ = write_envelope(&self.0.writer, &Envelope::control(&Call { id, request }));
+    }
+
+    pub fn kill(&self, session: u64) {
+        self.send_only(Request::Kill { session });
+    }
+
+    /// 待續或已結束的會話用原來的程式重新開始。
+    pub fn resume(&self, session: u64) {
+        self.send_only(Request::Resume { session });
+    }
+
+    pub fn layout(&self) -> Option<String> {
+        match self.call(Request::GetLayout) {
+            Ok(Response::Layout { layout }) => layout,
+            _ => None,
+        }
+    }
+
+    pub fn set_layout(&self, layout: String) {
+        self.send_only(Request::SetLayout { layout });
     }
 }
 

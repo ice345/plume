@@ -30,7 +30,7 @@ use plume_kit::{
 };
 use plume_proto::{GridSize, SessionId};
 use plume_pty::Spawn;
-use plume_term_view::{TerminalStyle, TerminalTheme, TerminalView, ViewStats};
+use plume_term_view::{TerminalEvent, TerminalStyle, TerminalTheme, TerminalView, ViewStats};
 
 actions!(
     plume,
@@ -225,7 +225,7 @@ impl Spawner {
                 r.attach(id)?
             }
         };
-        Ok(self.view(handle, None, cx))
+        Ok(self.view(handle, None, false, cx))
     }
 
     /// 接回 daemon 裡已有的會話（上次關掉 Plume 時留下的）。
@@ -239,23 +239,38 @@ impl Spawner {
             anyhow::bail!("沒有連上 plumed");
         };
         let handle = r.attach(info.id)?;
-        Ok(self.view(handle, info.exit_code, cx))
+        Ok(self.view(handle, info.exit_code, info.pending, cx))
     }
 
     fn view(
         &self,
         handle: plume_session::SessionHandle,
         exit_code: Option<i32>,
+        pending: bool,
         cx: &mut Context<Workbench>,
     ) -> Entity<TerminalView> {
         let theme = self.theme.clone();
         let style = self.style.clone();
+        let resumable = !matches!(self.backend, Backend::Local(_));
         cx.new(|cx| {
             let mut v = TerminalView::new(handle, theme, &style, cx);
             // 在 Plume 關著的時候就結束了：快照之後不會再收到結束幀。
             v.exit_code = exit_code;
+            v.pending = pending;
+            v.resumable = resumable;
             v
         })
+    }
+
+    /// 待續或已結束的會話用原來的程式重新開始（只有 daemon 做得到）。
+    pub fn resume(&self, session: SessionId) {
+        match &self.backend {
+            Backend::Local(_) => {
+                let _ = session;
+            }
+            #[cfg(unix)]
+            Backend::Daemon(r) => r.resume(session.0),
+        }
     }
 
     /// 使用者關掉面板：結束裡面的程式。進程內的會話在面板丟掉時自己結束。
@@ -324,6 +339,9 @@ pub struct Workbench {
     config_note: Option<SharedString>,
     /// plumed 的連線斷了（會話還在 daemon 裡，重開 Plume 會接回來）。
     daemon_lost: bool,
+    /// 最後送給 plumed 的佈局（變了才再送）。
+    #[cfg(unix)]
+    layout_sent: Option<String>,
     focus: FocusHandle,
     spawner: Spawner,
     /// 工作區：目前就是啟動時的目錄。M2 起由 daemon 管理多個工作區。
@@ -333,6 +351,8 @@ pub struct Workbench {
     pub started: Instant,
     pub last_tick: Instant,
     pub last: ViewStats,
+    /// `last` 是哪個面板的統計：焦點換了就重新起算，不能拿兩個面板的累計值相減。
+    last_pane: Option<gpui::EntityId>,
     pub bench: Option<Duration>,
     pub samples: Vec<(f64, f64)>,
     /// 視窗畫了幾幀（Workbench 每幀都會 render；面板是快取的，沒變就不重畫）。
@@ -355,6 +375,7 @@ impl Workbench {
         let layout = Layout::auto(panes.len());
         for (j, p) in panes.iter().enumerate() {
             p.update(cx, |v, _| v.set_active(j == 0));
+            Self::subscribe(p, cx);
         }
         Self {
             partner: if panes.len() > 1 { 1 } else { 0 },
@@ -370,6 +391,8 @@ impl Workbench {
             config_stamp: None,
             config_note: None,
             daemon_lost: false,
+            #[cfg(unix)]
+            layout_sent: None,
             focus: cx.focus_handle(),
             spawner,
             workspace: workspace.into(),
@@ -377,6 +400,7 @@ impl Workbench {
             started: Instant::now(),
             last_tick: Instant::now(),
             last: ViewStats::default(),
+            last_pane: None,
             bench,
             samples: Vec::new(),
             frames: 0,
@@ -477,6 +501,7 @@ impl Workbench {
         };
         match self.spawner.spawn(spec, cx) {
             Ok(pane) => {
+                Self::subscribe(&pane, cx);
                 self.panes.push(pane);
                 if !self.layout_chosen {
                     self.layout = Layout::auto(self.panes.len());
@@ -485,6 +510,17 @@ impl Workbench {
             }
             Err(e) => log::error!("無法開新終端：{e:#}"),
         }
+    }
+
+    /// 面板的事件：待續或已結束的面板按了 Enter，請 daemon 重新開始。
+    fn subscribe(pane: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        cx.subscribe(pane, |wb, pane, ev: &TerminalEvent, cx| match ev {
+            TerminalEvent::Resume => {
+                let session = pane.read(cx).session_id();
+                wb.spawner.resume(session);
+            }
+        })
+        .detach();
     }
 
     /// 關掉焦點面板（結束裡面的程式）。最後一個面板關掉就結束 Plume。
@@ -549,6 +585,7 @@ impl Workbench {
                         let Some(info) = info else { return };
                         match wb.spawner.reattach(&info, cx) {
                             Ok(pane) => {
+                                Self::subscribe(&pane, cx);
                                 wb.panes.push(pane);
                                 if !wb.layout_chosen {
                                     wb.layout = Layout::auto(wb.panes.len());
@@ -561,6 +598,24 @@ impl Workbench {
                             }
                             Err(e) => log::error!("無法接上會話 {session}：{e:#}"),
                         }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                if let plume_ipc::Event::SessionResumed { session } = ev {
+                    let alive = this.update(cx, |wb: &mut Workbench, cx| {
+                        for p in &wb.panes {
+                            if p.read(cx).session_id().0 == session {
+                                p.update(cx, |v, cx| {
+                                    v.exit_code = None;
+                                    v.pending = false;
+                                    cx.notify();
+                                });
+                            }
+                        }
+                        cx.notify();
                     });
                     if alive.is_err() {
                         return;
@@ -617,6 +672,8 @@ impl Workbench {
                         wb.config_stamp = stamp;
                         wb.reload_config(cx);
                     }
+                    #[cfg(unix)]
+                    wb.sync_layout();
                 });
                 if alive.is_err() {
                     break;
@@ -803,7 +860,10 @@ impl Workbench {
         let running = self
             .panes
             .iter()
-            .filter(|p| p.read(cx).exit_code.is_none())
+            .filter(|p| {
+                let v = p.read(cx);
+                v.exit_code.is_none() && !v.pending
+            })
             .count();
         let mut list = div()
             .flex()
@@ -836,10 +896,11 @@ impl Workbench {
             } else {
                 v.title.clone()
             };
-            let (status, tone) = match v.exit_code {
-                Some(0) => ("已結束".to_string(), Tone::Quiet),
-                Some(c) => (format!("已結束 {c}"), Tone::Error),
-                None => ("執行中".to_string(), Tone::Quiet),
+            let (status, tone) = match (v.pending, v.exit_code) {
+                (true, _) => ("待續".to_string(), Tone::Pending),
+                (_, Some(0)) => ("已結束".to_string(), Tone::Quiet),
+                (_, Some(c)) => (format!("已結束 {c}"), Tone::Error),
+                (_, None) => ("執行中".to_string(), Tone::Quiet),
             };
             list = list.child(
                 Row::new(("pane-row", i), roman(i + 1), name)
@@ -902,7 +963,18 @@ impl Workbench {
         } else {
             v.title.clone()
         };
-        let exit = v.exit_code;
+        // 標題列右邊的狀態：待續（粉）或已結束；daemon 的會話在焦點時提示 Enter 重新開始。
+        let hint = if v.resumable && focused {
+            " · Enter 重新開始"
+        } else {
+            ""
+        };
+        let state = match (v.pending, v.exit_code) {
+            (true, _) => Some((format!("待續{hint}"), Tone::Pending)),
+            (_, Some(0)) => Some((format!("已結束{hint}"), Tone::Quiet)),
+            (_, Some(c)) => Some((format!("已結束 {c}{hint}"), Tone::Error)),
+            (_, None) => None,
+        };
         let term_bg = v.theme().background;
         plume_kit::card(t, focused)
             .flex()
@@ -943,16 +1015,8 @@ impl Workbench {
                             .text_ellipsis()
                             .child(name),
                     )
-                    .children(exit.map(|c| {
-                        div().ml_auto().child(plume_kit::status_text(
-                            t,
-                            if c == 0 {
-                                "已結束".to_string()
-                            } else {
-                                format!("已結束 {c}")
-                            },
-                            if c == 0 { Tone::Quiet } else { Tone::Error },
-                        ))
+                    .children(state.map(|(text, tone)| {
+                        div().ml_auto().child(plume_kit::status_text(t, text, tone))
                     })),
             )
             .child(
@@ -965,6 +1029,74 @@ impl Workbench {
                     .bg(term_bg)
                     .child(pane.cached(StyleRefinement::default().size_full())),
             )
+    }
+
+    /// 佈局存在 plumed（JSON）：daemon 重啟或 Plume 重開後恢復。
+    #[cfg(unix)]
+    fn layout_json(&self) -> String {
+        let mode = match self.layout {
+            Layout::Solo => "solo",
+            Layout::Duet => "duet",
+            Layout::Grid => "grid",
+        };
+        serde_json::json!({
+            "layout": mode,
+            "chosen": self.layout_chosen,
+            "cols": self.col_weights,
+            "rows": self.row_weights,
+        })
+        .to_string()
+    }
+
+    /// 套用 plumed 存的佈局（看不懂的欄位略過）。
+    #[cfg(unix)]
+    pub fn apply_layout(&mut self, json: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+            return;
+        };
+        let weights = |key: &str| -> Vec<f32> {
+            v[key]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_f64())
+                        .map(|x| x as f32)
+                        .filter(|x| x.is_finite() && *x > 0.0)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if v["chosen"].as_bool() == Some(true) {
+            let mode = match v["layout"].as_str() {
+                Some("solo") => Some(Layout::Solo),
+                Some("duet") => Some(Layout::Duet),
+                Some("grid") => Some(Layout::Grid),
+                _ => None,
+            };
+            if let Some(m) = mode {
+                self.layout = m;
+                self.layout_chosen = true;
+            }
+        }
+        self.col_weights = weights("cols");
+        self.row_weights = weights("rows");
+        self.layout_sent = Some(json.to_string());
+    }
+
+    /// 佈局變了就送給 plumed（每秒看一次，不必在每個改佈局的地方各自通知）。
+    #[cfg(unix)]
+    fn sync_layout(&mut self) {
+        let Backend::Daemon(r) = &self.spawner.backend else {
+            return;
+        };
+        if self.bench.is_some() {
+            return;
+        }
+        let json = self.layout_json();
+        if self.layout_sent.as_deref() != Some(json.as_str()) {
+            r.set_layout(json.clone());
+            self.layout_sent = Some(json);
+        }
     }
 
     /// 欄或列的權重；數量對不上（佈局或面板數變了）就是平均。
@@ -1272,17 +1404,24 @@ impl Workbench {
             return;
         }
         self.last_tick = now;
-        let s = self.panes[self.focused].read(cx).stats.clone();
-        let painted = s.frames_painted - self.last.frames_painted;
-        let paint = (s.paint_time - self.last.paint_time).as_secs_f64() * 1000.0;
-        let fps = (self.frames - self.last_frames) as f64 / dt;
+        let pane = &self.panes[self.focused];
+        let s = pane.read(cx).stats.clone();
+        // 焦點換到別的面板：上一秒的基準是另一個面板的累計值，這一秒從零算起。
+        if self.last_pane != Some(pane.entity_id()) {
+            self.last_pane = Some(pane.entity_id());
+            self.last = ViewStats::default();
+        }
+        let d = StatsDelta::between(&s, &self.last);
+        let painted = d.frames;
+        let paint = d.paint.as_secs_f64() * 1000.0;
+        let fps = self.frames.saturating_sub(self.last_frames) as f64 / dt;
         self.last_frames = self.frames;
         let avg = if painted > 0 {
             paint / painted as f64
         } else {
             0.0
         };
-        let mb = (s.bytes - self.last.bytes) as f64 / dt / 1e6;
+        let mb = d.bytes as f64 / dt / 1e6;
         if self.bench.is_some() {
             eprintln!(
                 "t={:>4.1}s  window fps {:>6.1}  focused pane paint avg {:>5.2}ms max {:>5.2}ms  in {:>6.2} MB/s  checks ok {} failed {}  resets {}",
@@ -1437,9 +1576,61 @@ fn tilde(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// 面板統計兩次取樣之間的差。統計是累計的，但基準可能來自另一個面板（焦點換了）：
+/// 一律不會是負的（`Duration` 相減小於零會 panic，GUI 曾因此整個結束）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StatsDelta {
+    frames: u64,
+    paint: Duration,
+    bytes: u64,
+}
+
+impl StatsDelta {
+    fn between(now: &ViewStats, last: &ViewStats) -> Self {
+        Self {
+            frames: now.frames_painted.saturating_sub(last.frames_painted),
+            paint: now.paint_time.saturating_sub(last.paint_time),
+            bytes: now.bytes.saturating_sub(last.bytes),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_deltas_never_go_negative() {
+        let busy = ViewStats {
+            frames_painted: 900,
+            paint_time: Duration::from_millis(800),
+            bytes: 50_000_000,
+            ..Default::default()
+        };
+        let quiet = ViewStats {
+            frames_painted: 10,
+            paint_time: Duration::from_millis(9),
+            bytes: 2_000,
+            ..Default::default()
+        };
+        // 焦點從忙的面板換到安靜的：基準比現在大。
+        assert_eq!(
+            StatsDelta::between(&quiet, &busy),
+            StatsDelta {
+                frames: 0,
+                paint: Duration::ZERO,
+                bytes: 0
+            }
+        );
+        assert_eq!(
+            StatsDelta::between(&busy, &quiet),
+            StatsDelta {
+                frames: 890,
+                paint: Duration::from_millis(791),
+                bytes: 49_998_000
+            }
+        );
+    }
 
     #[test]
     fn keys_are_pretty() {

@@ -25,7 +25,9 @@ pub mod code {
     pub const WAIT_FAILED: i32 = 125;
 }
 
-const COMMANDS: &[&str] = &["ls", "spawn", "send", "capture", "wait", "kill", "help"];
+const COMMANDS: &[&str] = &[
+    "ls", "spawn", "send", "capture", "wait", "kill", "resume", "help",
+];
 
 const HELP: &str = "\
 plume — 終端工作台
@@ -39,6 +41,7 @@ plume — 終端工作台
   plume wait ID [--text TEXT] [--timeout SECS] [--json]
                                               等程式結束（傳回它的結束碼），或等畫面出現 TEXT
   plume kill ID                               結束程式並關閉會話（已結束的會話也用它關閉）
+  plume resume ID                             在待續或已結束的會話裡，用原來的程式與目錄重新開始
 
 結束碼：0 成功 · 1 錯誤 · 2 用法錯誤 · 3 plumed 沒有在跑 · 4 沒有這個會話 · 124 逾時
         · wait 傳回程式的結束碼，wait 自己出錯時是 125
@@ -181,6 +184,7 @@ mod unix {
             "capture" => capture(args),
             "wait" => wait(args),
             "kill" => kill(args),
+            "resume" => resume(args),
             _ => unreachable!(),
         }
     }
@@ -226,9 +230,10 @@ mod unix {
             "ID", "STATE", "SIZE", "CLIENTS", "PROGRAM"
         );
         for s in &sessions {
-            let state = match s.exit_code {
-                None => "running".to_string(),
-                Some(c) => format!("exited {c}"),
+            let state = match (s.pending, s.exit_code) {
+                (true, _) => "pending".to_string(),
+                (_, None) => "running".to_string(),
+                (_, Some(c)) => format!("exited {c}"),
             };
             let _ = writeln!(
                 out,
@@ -320,13 +325,29 @@ mod unix {
             return Err(usage("沒有要送的內容"));
         }
         let mut c = connect()?;
-        find(&mut c, id)?;
+        let info = find(&mut c, id)?;
+        if info.pending || info.exit_code.is_some() {
+            return Err(anyhow!(
+                "會話 {id} 沒有程式在跑（{}；plume resume {id} 重新開始）",
+                if info.pending { "待續" } else { "已結束" }
+            )
+            .into());
+        }
         c.send(&Envelope::Input {
             session: SessionId(id),
             bytes,
         })?;
         // 確認 daemon 收到了（同一條連線，按順序處理）。
         c.call(Request::Ping)?;
+        Ok(code::OK)
+    }
+
+    fn resume(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &[])?;
+        let id = p.session()?;
+        let mut c = connect()?;
+        find(&mut c, id)?;
+        c.call(Request::Resume { session: id })?;
         Ok(code::OK)
     }
 
@@ -538,6 +559,11 @@ mod unix {
         };
         if let Some(code) = info.exit_code {
             return report(code);
+        }
+        if info.pending {
+            return Err(fail(
+                anyhow!("會話 {id} 待續，沒有程式在跑（plume resume {id} 重新開始）").into(),
+            ));
         }
         loop {
             if deadline.is_some_and(|d| Instant::now() >= d) {

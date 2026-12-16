@@ -15,6 +15,7 @@ path = "src/bin/plumed.rs"
 plume-ipc.workspace = true
 plume-proto.workspace = true
 plume-session.workspace = true
+plume-store.workspace = true
 plume-pty.workspace = true
 async-channel.workspace = true
 anyhow.workspace = true

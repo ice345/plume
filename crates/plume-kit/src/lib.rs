@@ -475,6 +475,8 @@ pub enum Tone {
     Now,
     /// 出錯：錯誤色。
     Error,
+    /// 待續：粉（粉只用在計劃線、引文、待續三處）。
+    Pending,
 }
 
 /// 側欄的一列（原型的 `.trow`）：序號、名稱、狀態、一行說明。
@@ -542,6 +544,9 @@ pub fn status_text(t: &UiTokens, text: impl Into<SharedString>, tone: Tone) -> D
             .font_weight(FontWeight::SEMIBOLD),
         Tone::Error => d
             .text_color(color(c.state_error))
+            .font_weight(FontWeight::MEDIUM),
+        Tone::Pending => d
+            .text_color(color(c.voice_b))
             .font_weight(FontWeight::MEDIUM),
     }
 }

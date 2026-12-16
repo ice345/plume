@@ -50,6 +50,8 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
+# Duration 相減小於零會 panic（GUI 曾因此整個結束）：一律用 saturating_sub / checked_sub。
+unchecked_time_subtraction = "warn"
 
 [profile.dev.package."*"]
 opt-level = 2
