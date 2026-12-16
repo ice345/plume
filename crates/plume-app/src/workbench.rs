@@ -355,6 +355,7 @@ pub struct Workbench {
     /// 詳情欄的「變更」分頁：焦點終端的變更清單與打開的 diff。
     changes: crate::changes::Panel,
     /// `PLUME_SHOW_DIFF=<路徑>`：清單第一次載入後打開這個檔案的 diff（截圖用，不必送點擊）。
+    #[cfg_attr(not(unix), allow(dead_code))]
     show_diff: Option<String>,
     /// 提示列：正在回答的請求，與回答的結果（出錯時；幾秒後消失）。
     answering: Option<String>,

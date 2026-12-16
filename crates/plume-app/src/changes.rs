@@ -4,6 +4,9 @@
 //! 依檔案列出記號、路徑與增刪行數。點一個檔案打開它的 diff：詳情欄變寬，
 //! 每行有舊、新行號，新增與刪除用終端主題的綠與紅底色，另加左側色條與 + / − 記號（不只靠顏色）。
 //! 很長的 diff 用 `uniform_list`，只畫看得見的行。
+//!
+//! 變更來自 plumed：Windows 的 daemon 在 M2-07，在那之前這裡只畫空的狀態。
+#![cfg_attr(not(unix), allow(dead_code))]
 
 use std::path::PathBuf;
 use std::rc::Rc;
