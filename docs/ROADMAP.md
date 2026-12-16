@@ -151,7 +151,7 @@ M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重�
 | M3-03 | 狀態仲裁：協議 > hook > 畫面清單；新鮮度回落；狀態機（含「拒絕即停」） | [x] |
 | M3-04 | 計劃（TodoWrite / Codex 計劃）、測試結果、活動文字、活動軌跡 | [x] |
 | M3-05 | 提示列：權限請求帶代理、工作區、分支、內容；⌘↵ 只定位；`plume approve/deny <id>` | [x] |
-| M3-06 | 通知：權限立即、其他 2.4s 合併；macOS 通知中心、Dock 徽章 | [ ] |
+| M3-06 | 通知：權限立即、其他 2.4s 合併；macOS 通知中心、Dock 徽章 | [x] |
 | M3-07 | 檢測清單與錄製畫面樣本；黃金測試報告精確率與召回率 | [~] |
 | M3-08 | resume：`claude --resume`、`codex resume` | [ ] |
 
@@ -162,6 +162,8 @@ M3-01、M3-03：新 crate `plume-agents`（只有邏輯）。會話執行緒在�
 M3-02：`plume integrate claude|codex` 把同一個命令掛到每個事件上（Claude Code 13 個：`~/.claude/settings.json`；Codex 8 個：`~/.codex/hooks.json`，Codex 每次呼叫模型都觸發的兩個不掛），加在使用者自己的 hook 後面、不重排（Codex 用位置辨認信任過的 hook）。命令是 `[ -z "$PLUME_TERMINAL" ] || '<plume>' hook claude 2>/dev/null || true #plume-hook`：在 Plume 以外連 plume 都不啟動，plume 不在了也不會讓代理報錯；`#plume-hook` 是卸載時認自己的記號。寫檔前備份成 `.before-plume`、寫暫存檔再改名，原檔不是合法的 JSON 就拒絕；`--dry-run` 印出結果不寫檔，`--status` 看裝了沒。技能文件 `skills/plume/SKILL.md` 告訴代理它在 Plume 裡、可以用哪些命令，並寫明不要替別的代理回答權限請求。Codex 只執行信任過的 hook，裝好後要在 Codex 裡用 `/hooks` 信任。`plume hook` 啟動不到 5 ms。
 
 M3-07（進行中）：檢測清單是 TOML（`crates/plume-agents/manifests/claude.toml`、`codex.toml`，內建在執行檔裡）：規則由上往下比對，只看畫面最後幾行，`all` / `any` / `none` 三種條件；「等你」要求對話框的幾個特徵同時出現（問句、`1. Yes`、`(esc)`），寧可認不出來也不誤判。選清單：hook 說的代理 > 前景程序名（`claude`、`codex`）> 不知道前景時看 signature；前景是 shell 就不猜（代理結束後畫面還留著）。plumed 在輸出停下來時（檢查點）與每秒（畫面變了的話）看一眼有代理的終端，只取可見畫面的文字。錄製：`PLUME_RECORD=<目錄>` 時，hook 或協議改變狀態 0.6 秒後、狀態沒變的話錄下畫面，標註就是那個狀態（`origin=recorded`）。黃金測試 `tests/golden.rs`：合成樣本（照兩個代理的介面寫的，12 個）必須全部判對；錄下的等你樣本滿 20 個才判定驗收（精確率 ≥ 98%、召回率 ≥ 95%）。**還沒有錄下的樣本**：要在真的 Claude Code / Codex 上錄，需要使用者同意（會用到使用者的帳號，畫面內容是使用者的）。
+
+M3-06：策略在 `plume_agents::notify`（純邏輯，有測試）：等你（新的請求，任何原因）立即通知、同一個請求不重複；完成與出錯從第一個起 2.4 秒內合併成一則（「2 個終端有新狀態：claude 完成了 · codex 出錯了：測試失敗」）。Plume 在前景時不送（提示列與側欄就看得到）。送出端：Dock 徽章是等你的終端數（`NSDockTile`，不需要打包）；等你時 Dock 圖示跳一下（`requestUserAttention` informational）；橫幅：通知中心（UNUserNotificationCenter）只給打包成 .app 的程式用，M5 打包前先用 `osascript display notification`（文字經 argv 傳，不會被當成腳本執行）。`PLUME_NOTIFY=banner|dock|log|off`。量測（`PLUME_NOTIFY=log`，從 `plume report` 開始到 GUI 決定送出）：等你 → 通知 5–16 ms（10 次），驗收要求 < 1 s；合併在第一個事件後 2.5 s 送出。Dock 徽章以 `lsappinfo` 確認：2 → 1 → 清掉。橫幅還沒在這台機器上實際跳過（會用到使用者的通知中心），列在手測項目。
 
 M3-05：`plume approve q-3` / `plume deny q-3`（協議版本 4 的 `Answer`）：必須指名請求；只回答權限請求（問題、登入要到終端裡回答）；送按鍵之前 plumed 用檢測清單確認畫面上是那個代理的權限對話框，不是就拒絕、不送任何東西；送出後等對話框消失（最多 1.5 秒），還在就告訴呼叫者。每一筆寫進 socket 旁的 `audit.log`（JSON 一行一筆，0600）。按鍵寫在檢測清單裡：Claude Code 允許是 `1`、Codex 是 `y`，拒絕都是 Esc——**這幾個鍵還沒在真的代理上確認過**（要使用者同意後錄樣本時一起確認）；按了沒反應時對話框還在，呼叫者會知道。提示列：有代理等你時在終端區下方，寫出代理、工作區、分支（hook 從代理的工作目錄讀 `.git/HEAD`）、請求內容與編號、還有幾個在等；「前往」是唯一有框的按鈕，「拒絕」「允許」是安靜的按鈕；⌘↵ 把焦點移到最早的請求。
 

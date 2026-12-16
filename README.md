@@ -67,6 +67,8 @@ plume approve q-3                                                               
 
 `approve` / `deny` 送按鍵之前，plumed 先確認畫面上真的是那個代理的權限對話框，不是就不送；每一筆寫進 socket 旁的 `audit.log`。
 GUI 在有代理等你時，終端區下方出現提示列（代理、工作區、分支、請求內容）；⌘↵ 把焦點移到最早的請求，不代為回答。
+Plume 不在前景時：等你立即通知（Dock 圖示跳一下），完成與出錯 2.4 秒內合併成一則；Dock 徽章是等你的終端數。
+`PLUME_NOTIFY=dock` 只用 Dock、`off` 都不要。打包成 .app 之前，橫幅經 `osascript` 送出（通知中心記在「工序指令編寫程式」名下）。
 
 Claude Code 與 Codex 不用改：`plume integrate claude`（或 `codex`）裝上 hook，代理的狀態、活動、計劃就會出現在 Plume。
 hook 加在使用者自己的 hook 後面，原檔備份成 `.before-plume`；`--dry-run` 先看會改成什麼，`--uninstall` 拿掉。

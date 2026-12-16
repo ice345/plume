@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 pub mod arbiter;
 pub mod hooks;
 pub mod integrate;
+pub mod notify;
 pub mod osc;
 pub mod protocol;
 pub mod screen;

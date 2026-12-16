@@ -14,6 +14,7 @@
 //! `--bench`、`PLUME_DAEMON=0`，或 `plumed` 不在 `plume` 旁邊時，會話跑在 GUI 程序裡。
 
 mod cli;
+mod notify;
 #[cfg(unix)]
 mod remote;
 mod workbench;

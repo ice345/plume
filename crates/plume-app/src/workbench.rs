@@ -353,6 +353,9 @@ pub struct Workbench {
     /// 提示列：正在回答的請求，與回答的結果（出錯時；幾秒後消失）。
     answering: Option<String>,
     prompt_note: Option<(SharedString, Instant)>,
+    /// 通知：策略與送到哪裡。
+    notices: plume_agents::notify::Policy,
+    notify_mode: crate::notify::Mode,
     /// 設定監看計時器走了幾秒。
     seconds: u64,
     /// 最後送給 plumed 的佈局（變了才再送）。
@@ -410,6 +413,8 @@ impl Workbench {
             agents: HashMap::new(),
             answering: None,
             prompt_note: None,
+            notices: plume_agents::notify::Policy::default(),
+            notify_mode: crate::notify::Mode::from_env(),
             seconds: 0,
             #[cfg(unix)]
             layout_sent: None,
@@ -601,15 +606,19 @@ impl Workbench {
         {
             for s in list {
                 if !s.agent.is_unknown() {
+                    // 開窗前就在等的不通知（使用者正看著），只算進徽章。
+                    let _ = self.notices.observe(s.id, &s.agent, now_ms());
                     self.agents.insert(s.id, s.agent);
                 }
             }
+            crate::notify::badge(self.notify_mode, self.notices.waiting());
         }
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = events.recv().await {
                 if let plume_ipc::Event::Agent { session, status } = ev {
                     let alive = this.update_in(cx, |wb: &mut Workbench, window, cx| {
                         let done = status.state == AgentState::Done;
+                        wb.notice(session, &status, window, cx);
                         if status.is_unknown() {
                             wb.agents.remove(&session);
                         } else {
@@ -691,6 +700,8 @@ impl Workbench {
                             .iter()
                             .position(|p| p.read(cx).session_id().0 == session);
                         wb.agents.remove(&session);
+                        wb.notices.forget(session);
+                        crate::notify::badge(wb.notify_mode, wb.notices.waiting());
                         if let Some(i) = found {
                             wb.remove_pane(i, window, cx);
                         }
@@ -858,6 +869,40 @@ impl Workbench {
                 });
             }
             Err(e) => log::warn!("命令面板：無法執行 {name}：{e}"),
+        }
+    }
+
+    // ---------- 通知 ----------
+
+    /// 代理狀態變了：等你立即通知，完成與出錯 2.4 秒合併。Plume 在前景時不送（提示列、側欄就看得到），
+    /// Dock 徽章一直跟著等你的終端數。
+    fn notice(
+        &mut self,
+        session: u64,
+        status: &AgentStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use plume_agents::notify::Next;
+        let now = now_ms();
+        let next = self.notices.observe(session, status, now);
+        crate::notify::badge(self.notify_mode, self.notices.waiting());
+        let away = !window.is_window_active();
+        match next {
+            Next::Nothing => {}
+            Next::Now(n) => crate::notify::post(self.notify_mode, &n, away),
+            Next::FlushAt(at) => {
+                let wait = Duration::from_millis(at.saturating_sub(now));
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update_in(cx, |wb: &mut Workbench, window, _| {
+                        if let Some(n) = wb.notices.flush(now_ms()) {
+                            crate::notify::post(wb.notify_mode, &n, !window.is_window_active());
+                        }
+                    });
+                })
+                .detach();
+            }
         }
     }
 
