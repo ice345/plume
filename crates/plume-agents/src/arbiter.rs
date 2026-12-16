@@ -15,7 +15,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{AgentState, AgentStatus, BlockReason, Report, Source, Step};
+use crate::{AgentState, AgentStatus, BlockReason, Report, Source, Step, TRAIL_LEN, TrailStep};
 
 /// 高優先級的判定多久沒更新就算過時。
 pub const STALE_MS: u64 = 90_000;
@@ -108,6 +108,13 @@ impl Arbiter {
                 Step::Ok => 0,
                 Step::Failed => st.failures.saturating_add(1),
             };
+            if st.trail.len() >= TRAIL_LEN {
+                st.trail.remove(0);
+            }
+            st.trail.push(TrailStep {
+                at: now,
+                failed: step == Step::Failed,
+            });
         }
 
         let slot = &mut self.slots[source.index()];
@@ -197,6 +204,7 @@ impl Arbiter {
         st.plan = None;
         st.tests = None;
         st.steps = 0;
+        st.trail.clear();
         st.failures = 0;
     }
 
@@ -403,6 +411,13 @@ mod tests {
         };
         t.a.apply(Hook, &ok, 30, &t.ids);
         assert_eq!(t.a.status().failures, 0);
+        let trail: Vec<(u64, bool)> =
+            t.a.status()
+                .trail
+                .iter()
+                .map(|s| (s.at, s.failed))
+                .collect();
+        assert_eq!(trail, [(10, true), (20, true), (30, false)]);
         // 代理結束（SessionEnd 或回到 shell）：只剩畫面判定。
         let end = Report {
             ended: true,
@@ -414,8 +429,27 @@ mod tests {
             (s.state, s.source, s.agent.as_deref(), s.steps),
             (Idle, Some(Screen), None, 0)
         );
+        assert!(s.trail.is_empty());
         assert!(t.a.reset());
         assert!(t.a.status().is_unknown());
+    }
+
+    #[test]
+    fn the_trail_keeps_the_latest_steps() {
+        let mut t = T::new();
+        let ok = Report {
+            step: Some(Step::Ok),
+            ..Report::default()
+        };
+        for i in 0..100 {
+            t.a.apply(Hook, &ok, i, &t.ids);
+        }
+        let trail = &t.a.status().trail;
+        assert_eq!(trail.len(), TRAIL_LEN);
+        assert_eq!(
+            (trail[0].at, trail.last().unwrap().at),
+            (100 - TRAIL_LEN as u64, 99)
+        );
     }
 
     #[test]

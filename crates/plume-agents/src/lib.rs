@@ -217,6 +217,21 @@ pub struct AgentStatus {
     pub failures: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<String>,
+    /// 最近的工具呼叫（活動軌跡：一次一個刻度，最多 [`TRAIL_LEN`] 個，舊的在前）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trail: Vec<TrailStep>,
+}
+
+/// 活動軌跡最多記幾個刻度。
+pub const TRAIL_LEN: usize = 48;
+
+/// 活動軌跡上的一個刻度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrailStep {
+    /// Unix 毫秒。
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 impl AgentStatus {

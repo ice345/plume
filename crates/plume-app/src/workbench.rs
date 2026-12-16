@@ -343,6 +343,8 @@ pub struct Workbench {
     daemon_lost: bool,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
+    /// 設定監看計時器走了幾秒。
+    seconds: u64,
     /// 最後送給 plumed 的佈局（變了才再送）。
     #[cfg(unix)]
     layout_sent: Option<String>,
@@ -396,6 +398,7 @@ impl Workbench {
             config_note: None,
             daemon_lost: false,
             agents: HashMap::new(),
+            seconds: 0,
             #[cfg(unix)]
             layout_sent: None,
             focus: cx.focus_handle(),
@@ -722,6 +725,16 @@ impl Workbench {
                     }
                     #[cfg(unix)]
                     wb.sync_layout();
+                    // 活動軌跡跟著時間往左移、「N 分鐘前」要更新：有代理在跑時每 5 秒重畫側欄。
+                    wb.seconds += 1;
+                    if wb.seconds.is_multiple_of(5)
+                        && wb
+                            .agents
+                            .values()
+                            .any(|a| !a.trail.is_empty() || a.state == AgentState::Working)
+                    {
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -954,7 +967,9 @@ impl Workbench {
                 Some(a) => format!("{a} · {name}").into(),
                 None => name,
             };
-            let mut row = Row::new(("pane-row", i), roman(i + 1), name).status(s.word, s.tone);
+            let mut row = Row::new(("pane-row", i), roman(i + 1), name)
+                .status(s.word, s.tone)
+                .trail(trail_ticks(self.agents.get(&v.session_id().0), now_ms()));
             if let Some(m) = s.meta {
                 row = row.meta(m);
             }
@@ -1651,6 +1666,37 @@ fn tilde(path: &Path) -> String {
     path.display().to_string()
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// 活動軌跡畫最近多久。
+const TRAIL_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+/// 代理的工具呼叫 → 側欄軌跡上的刻度（最近 10 分鐘；最新且 15 秒內的是藍色）。
+fn trail_ticks(agent: Option<&AgentStatus>, now: u64) -> Vec<plume_kit::Tick> {
+    use plume_kit::{Tick, TickKind};
+    let Some(a) = agent else { return Vec::new() };
+    let n = a.trail.len();
+    a.trail
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| now.saturating_sub(s.at) < TRAIL_WINDOW_MS)
+        .map(|(i, s)| Tick {
+            pos: 1.0 - now.saturating_sub(s.at) as f32 / TRAIL_WINDOW_MS as f32,
+            kind: if s.failed {
+                TickKind::Failed
+            } else if i + 1 == n && now.saturating_sub(s.at) < 15_000 {
+                TickKind::Now
+            } else {
+                TickKind::Step
+            },
+        })
+        .collect()
+}
+
 /// 側欄與標題列上一個終端的狀態。
 struct PaneStatus {
     word: String,
@@ -1692,7 +1738,16 @@ fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>) -> PaneStatus {
                 })
             }),
         ),
-        AgentState::Working => ("執行中", Tone::Quiet, a.activity.clone()),
+        // 很久沒有新的活動：寫出多久以前（長時間的建置、或代理卡住了）。
+        AgentState::Working => ("執行中", Tone::Quiet, {
+            let idle = now_ms().saturating_sub(a.activity_at) / 1000;
+            match (&a.activity, a.activity_at) {
+                (Some(act), at) if at > 0 && idle >= 60 => {
+                    Some(format!("{act}（{} 分鐘前）", idle / 60))
+                }
+                (act, _) => act.clone(),
+            }
+        }),
         AgentState::Done => ("已完成", Tone::Quiet, None),
         AgentState::Idle => ("空閒", Tone::Quiet, a.detail.clone()),
         AgentState::Errored => ("出錯", Tone::Error, a.detail.clone()),

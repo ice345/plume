@@ -149,7 +149,7 @@ M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重�
 | M3-01 | OSC 嗅探器（OSC 7501 等），餵給 VT 之前截取 | [x] |
 | M3-02 | `plume integrate claude|codex [--uninstall]`：hooks 與技能文件 | [x] |
 | M3-03 | 狀態仲裁：協議 > hook > 畫面清單；新鮮度回落；狀態機（含「拒絕即停」） | [x] |
-| M3-04 | 計劃（TodoWrite / Codex 計劃）、測試結果、活動文字、活動軌跡 | [ ] |
+| M3-04 | 計劃（TodoWrite / Codex 計劃）、測試結果、活動文字、活動軌跡 | [x] |
 | M3-05 | 提示列：權限請求帶代理、工作區、分支、內容；⌘↵ 只定位；`plume approve/deny <id>` | [ ] |
 | M3-06 | 通知：權限立即、其他 2.4s 合併；macOS 通知中心、Dock 徽章 | [ ] |
 | M3-07 | 檢測清單與錄製畫面樣本；黃金測試報告精確率與召回率 | [ ] |
@@ -160,6 +160,8 @@ M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重�
 M3-01、M3-03：新 crate `plume-agents`（只有邏輯）。會話執行緒在餵給 libghostty 之前用嗅探器看一遍輸出（不改動串流，客戶端收到的位元組不變），截到的 OSC 7501（`state=blocked;reason=permission;detail=…`，格式見 `protocol.rs`）交給 plumed。plumed 每個終端一個仲裁器：協議（OSC 7501、`plume report`）> hook（`plume hook`）> 畫面（M3-07）；高優先級的判定 90 秒沒更新、而較低來源在那之後看到不一樣的東西就讓位；「等你」2 秒後畫面改判「執行中」就結束（使用者在終端裡回答了）；「已完成」只在看過（焦點移到那個面板）或新的一輪時變成空閒。每個等你的請求有編號（`q-1`），同一個請求重報不換號。終端前景回到 shell 就忘掉代理（當掉、沒有結束的 hook 也一樣）。終端裡的程式拿到 `PLUME_TERMINAL` 與 `PLUME_SOCKET`。`plume report`、`plume hook claude|codex`（讀標準輸入的載荷，永遠安靜地成功結束、不輸出任何東西）、`plume wait --until blocked,done`、`plume ls` 的 AGENT 欄。側欄與標題列顯示 等你（藍、粗）· 執行中 · 已完成 · 空閒 · 出錯，第二行是活動或請求內容、計劃與測試進度。協議版本 3。
 
 M3-02：`plume integrate claude|codex` 把同一個命令掛到每個事件上（Claude Code 13 個：`~/.claude/settings.json`；Codex 8 個：`~/.codex/hooks.json`，Codex 每次呼叫模型都觸發的兩個不掛），加在使用者自己的 hook 後面、不重排（Codex 用位置辨認信任過的 hook）。命令是 `[ -z "$PLUME_TERMINAL" ] || '<plume>' hook claude 2>/dev/null || true #plume-hook`：在 Plume 以外連 plume 都不啟動，plume 不在了也不會讓代理報錯；`#plume-hook` 是卸載時認自己的記號。寫檔前備份成 `.before-plume`、寫暫存檔再改名，原檔不是合法的 JSON 就拒絕；`--dry-run` 印出結果不寫檔，`--status` 看裝了沒。技能文件 `skills/plume/SKILL.md` 告訴代理它在 Plume 裡、可以用哪些命令，並寫明不要替別的代理回答權限請求。Codex 只執行信任過的 hook，裝好後要在 Codex 裡用 `/hooks` 信任。`plume hook` 啟動不到 5 ms。
+
+M3-04：計劃來自 TodoWrite 的 todos 與 Codex 的 update_plan（完成幾項 / 共幾項）；測試結果從 Bash 工具的輸出數 cargo test、pytest、jest、vitest、go test 的摘要行；活動文字來自工具呼叫（「正在執行 cargo test」「正在編輯 src/auth.rs」，路徑相對於工作目錄），很久沒有新活動時寫出「N 分鐘前」；連續失敗兩次以上寫出來。活動軌跡：側欄每列底下一條髮絲線，每次工具呼叫一個刻度，按時間排在最近 10 分鐘裡（失敗是紅色、剛發生的是藍色），不換算成速度。
 
 ---
 

@@ -14,7 +14,7 @@ pub use field::{Field, FieldEvent};
 use gpui::{
     App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Global, Hsla, IntoElement, Pixels,
     RenderOnce, SharedString, Size, Window, div, linear_color_stop, linear_gradient, point,
-    prelude::*, px, transparent_black,
+    prelude::*, px, relative, transparent_black,
 };
 pub use palette::{Command, Palette, PaletteEvent};
 pub use plume_theme;
@@ -479,7 +479,23 @@ pub enum Tone {
     Pending,
 }
 
-/// 側欄的一列（原型的 `.trow`）：序號、名稱、狀態、一行說明。
+/// 活動軌跡上的一個刻度（一次工具呼叫）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tick {
+    /// 0 是軌跡最左（最舊），1 是現在。
+    pub pos: f32,
+    pub kind: TickKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickKind {
+    Step,
+    Failed,
+    /// 剛剛發生（藍：此刻）。
+    Now,
+}
+
+/// 側欄的一列（原型的 `.trow`）：序號、名稱、狀態、一行說明、活動軌跡。
 #[derive(IntoElement)]
 pub struct Row {
     id: ElementId,
@@ -487,6 +503,7 @@ pub struct Row {
     name: SharedString,
     status: Option<(SharedString, Tone)>,
     meta: Option<SharedString>,
+    trail: Vec<Tick>,
     current: bool,
     on_click: Option<ClickHandler>,
 }
@@ -503,6 +520,7 @@ impl Row {
             name: name.into(),
             status: None,
             meta: None,
+            trail: Vec::new(),
             current: false,
             on_click: None,
         }
@@ -515,6 +533,12 @@ impl Row {
 
     pub fn meta(mut self, text: impl Into<SharedString>) -> Self {
         self.meta = Some(text.into());
+        self
+    }
+
+    /// 活動軌跡：每次工具呼叫一個刻度，按時間排，不換算成速度。
+    pub fn trail(mut self, ticks: Vec<Tick>) -> Self {
+        self.trail = ticks;
         self
     }
 
@@ -600,7 +624,40 @@ impl RenderOnce for Row {
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(m)
-                    })),
+                    }))
+                    .when(!self.trail.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .relative()
+                                .mt(px(5.0))
+                                .h(px(6.0))
+                                .w_full()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .h(px(1.0))
+                                        .bg(hair(t)),
+                                )
+                                .children(self.trail.iter().map(|tk| {
+                                    let (h, c) = match tk.kind {
+                                        TickKind::Step => (4.0, c.ink_muted),
+                                        TickKind::Failed => (6.0, c.state_error),
+                                        TickKind::Now => (6.0, c.voice_a),
+                                    };
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .left(relative(tk.pos.clamp(0.0, 1.0)))
+                                        .ml(px(-1.5))
+                                        .w(px(1.5))
+                                        .h(px(h))
+                                        .bg(color(c))
+                                })),
+                        )
+                    }),
             );
         d = if self.current {
             d.bg(color(c.voice_a_wash))
