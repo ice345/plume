@@ -876,6 +876,9 @@ mod tests {
     fn repo_with_commit() -> (PathBuf, Repo) {
         let dir = temp_dir();
         sh_git(&dir, &["init", "-q"]);
+        // sh_git 不讀系統設定，plume-git 會讀（Git for Windows 的系統設定有 core.autocrlf=true）：
+        // 倉庫自己的設定兩邊都讀，寫在這裡，worktree 取出與提交才會一致。
+        sh_git(&dir, &["config", "core.autocrlf", "false"]);
         write(&dir, "src/a.rs", "fn a() {\n    1\n}\n");
         write(&dir, "old.txt", "keep\nthis\nfile\nalmost\nthe same\n");
         write(&dir, "gone.txt", "bye\n");

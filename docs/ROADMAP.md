@@ -269,3 +269,4 @@ M4-07：廣播：同一句話貼給幾個終端裡的代理並按 Enter（bracke
 - M4-06 完成（CLI）：並行執行、各自 worktree、量變更與測試、比較、採用、清掉。
 - M4-07、M4-08 完成：廣播（收件者確認、不送給 shell 與在等你回答的代理、審計日誌）；`handoff` / `parallel` / `broadcast` 與別名 `cue` / `divisi` / `tutti` 都有了。
 - CI：Windows 上 `#[cfg(unix)]` 的區塊不見後，前面的 `return` 變成多餘的（clippy needless_return）；改成 if / else。
+- CI：Windows 上 worktree 的測試多出換行符號的變更——plume-git 讀系統設定（Git for Windows 有 `core.autocrlf=true`，取出時轉成 CRLF），測試自己的 git 不讀，提交時把 CRLF 當成修改。測試倉庫裡寫明 `core.autocrlf=false`；實際使用時代理和 Plume 讀同一份設定，不會這樣。
