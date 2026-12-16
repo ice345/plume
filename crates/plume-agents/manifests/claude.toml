@@ -22,8 +22,9 @@ all = [
   '(?m)^\W*Do you want to (proceed|make this edit to|create|allow|run|fetch|use)\b',
   '(?m)^\W*(❯|>)?\s*1\.\s+Yes\b',
   '(?m)^\W*\d\.\s+No\b',
-  # 窄的面板裡選項會折行：「(esc)」不一定和「No」在同一行。
-  '\(esc\)',
+  # 2.1 版的提示是「… · esc to cancel」，較早的版本是選項後面的「(esc)」。
+  # 窄的面板裡選項會折行：這一句不一定和「No」在同一行，所以分開比對。
+  '(?i)\(esc\)|esc to cancel',
 ]
 # 按 1 選「Yes」；Esc 是拒絕（Claude Code 文件：Esc 在權限對話框上即拒絕並結束這一輪）。
 approve = "1"
@@ -41,14 +42,26 @@ reason = "permission"
 tail = 30
 all = ['(?m)^\W*Would you like to proceed\?', '(?m)^\W*(❯|>)?\s*1\.\s+Yes\b']
 
-# 狀態列：「(42s · ↑ 1.2k tokens · esc to interrupt)」。只認括號裡的，代理的回答提到這幾個字不算。
+# 執行中有三種樣子（只認狀態列與動畫列，代理的回答提到這幾個字不算）：
+# - 2.1 版的狀態列結尾「⏸ manual mode on · esc to interrupt」；
+# - 動畫列「✻ Contemplating… (3s · ↓ 228 tokens)」：開頭是動畫字元加一個首字大寫的動詞與「…」；
+# - 較早的版本把它寫在括號裡「(42s · ↑ 1.2k tokens · esc to interrupt)」。
 [[rules]]
 state = "working"
 tail = 12
-all = ['(?i)\([^()\n]*esc to interrupt[^()\n]*\)']
+any = [
+  '(?im)·\s*esc to interrupt\s*$',
+  '(?m)^[·✢✳✶✻✽*] \p{Lu}\p{Ll}+…',
+  '(?i)\([^()\n]*esc to interrupt[^()\n]*\)',
+]
 
+# 閒著：狀態列是「? for shortcuts」，auto mode 時是「(shift+tab to cycle)」。
 [[rules]]
 state = "idle"
 tail = 8
-all = ['(?i)\? for shortcuts']
-none = ['(?i)\([^()\n]*esc to interrupt[^()\n]*\)']
+any = ['(?i)\? for shortcuts', '(?i)shift\+tab to cycle']
+none = [
+  '(?im)·\s*esc to interrupt\s*$',
+  '(?m)^[·✢✳✶✻✽*] \p{Lu}\p{Ll}+…',
+  '(?i)\([^()\n]*esc to interrupt[^()\n]*\)',
+]

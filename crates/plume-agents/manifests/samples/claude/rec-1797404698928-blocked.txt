@@ -1,0 +1,32 @@
+#! state=blocked reason=question origin=recorded
+      1 +hello
+        \ No newline at end of file
+
+  Ran 1 shell command
+
+⏺ done
+
+✻ Sautéed for 9s · done 3:59 PM
+
+❯ Separate Bash calls, one at a time, no explanations: touch c1, touch c2, touch
+  c3, touch c4, touch c5, touch c6. Then reply: done
+  ⎿  5 skills available
+
+  Ran 5 shell commands, did not run 1 other call
+  ⎿  $ touch c6
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ Use the AskUserQuestion tool to ask me one question: red or blue? Then reply with
+  only my answer.
+
+────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Red or blue?
+  ❯ 1. Red
+       Choose red
+    2. Blue
+       Choose blue
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

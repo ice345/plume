@@ -94,9 +94,10 @@ pub struct Detection {
 }
 
 impl Detection {
-    /// 當成畫面來源的上報。
+    /// 當成畫面來源的上報（帶上代理名：沒有 hook 時，側欄與 `plume ls` 也要知道是誰）。
     pub fn report(&self) -> Report {
         Report {
+            agent: Some(self.agent.clone()),
             state: Some(self.state),
             reason: self.reason,
             detail: self.detail.clone(),
@@ -375,5 +376,22 @@ all = ['busy']
         );
         assert!(d.pick(None, None, "$ ls").is_none());
         assert!(d.pick(Some("my-agent"), None, "claude").is_none());
+    }
+
+    #[test]
+    fn screen_reports_name_the_agent() {
+        let d = Detector::builtin();
+        let got = d
+            .detect(
+                None,
+                Some("codex"),
+                "• Working (1s • esc to interrupt)\n› Ask Codex",
+            )
+            .unwrap();
+        let r = got.report();
+        assert_eq!(
+            (r.agent.as_deref(), r.state),
+            (Some("codex"), Some(AgentState::Working))
+        );
     }
 }

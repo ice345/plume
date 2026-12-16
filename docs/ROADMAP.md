@@ -7,8 +7,8 @@
 
 | | |
 |---|---|
-| 目前階段 | **M0 技術驗證**（第 1 週） |
-| 下一個關卡 | M0 結束時的換軌判斷（GPUI 是否繼續、雙端解析是否繼續） |
+| 目前階段 | **M4 交接、Worktree、Diff** |
+| 下一個關卡 | M4 驗收：Claude Code → Codex 審閱鏈不靠複製貼上跑完；並行執行後比較並採用一個 |
 | 平臺 | macOS 先發佈；Windows 從第一週起編譯與無頭測試 |
 | 授權 | 免費、閉源；所有 crate `publish = false` |
 
@@ -133,7 +133,7 @@ M1-08：非焦點面板的輸出照樣立刻解析，畫面合併成最多每 50
 
 M2-01 進度：`plume-ipc`（信封：控制 JSON、終端幀、輸入；socket 路徑；阻塞式客戶端）與 `plume-daemon`（`plumed`）。單實例鎖（`<socket>.lock`，程序結束自動釋放）、目錄 0700 與 socket 0600、再比對連線者的 uid；第一個呼叫必須是 hello，協議版本不同就拒絕；過期的 socket 會被取代；SIGTERM、SIGINT、`shutdown` 都會刪掉 socket 再結束。客戶端找不到 daemon 時自動啟動它（獨立程序群組、log 寫到 `plumed.log`），GUI 關掉也不會跟著結束。LaunchAgent：`plumed launchagent install` 寫入 `~/Library/LaunchAgents/app.plume.plumed.plist` 並交給 launchd（登入時啟動；`KeepAlive.SuccessfulExit=false`，只有當掉才重啟，shutdown、SIGTERM、「已經有一個在跑」都以 0 結束），`uninstall` 卸下並刪掉，`print` 只印出 plist，`status` 查看。不裝也能用（客戶端會自己啟動 daemon）；打包成 .app（M5）後改用 `SMAppService.agent`。
 
-M2-02、M2-03：會話搬進 `plumed`。一個會話可以有多個客戶端：序號共用、佇列各自（慢的客戶端只會讓自己改收快照），PTY 尺寸跟著最近有輸入的客戶端。GUI 一條控制連線（開、列、關、事件），每個面板一條連線（幀、輸入、尺寸）：面板跟不上時 socket 塞住，壓力傳回 daemon 改送快照，GUI 不會被積壓塞滿。關掉 Plume 會話繼續跑，重開時自動接回（快照 + 增量；已結束的會話保留最後畫面）；⌘W 才會結束程式。一致性沿用 M0 的做法：daemon 送檢查點雜湊、客戶端比對，對不上就要快照（等同「客戶端上報雜湊」，方向相反、少一趟來回）。8 面板滿載經 daemon：60fps、主執行緒 58–61%、打字 p99 16.8 ms（和進程內相同，受 vsync 限制）、檢查點 0 不符；plumed 常駐 54 MB（8 面板、回滾滿載）。daemon 重啟後 GUI 自動重連屬於 M2-06。
+M2-02、M2-03：會話搬進 `plumed`。一個會話可以有多個客戶端：序號共用、佇列各自（慢的客戶端只會讓自己改收快照），PTY 尺寸跟著最近有輸入的客戶端。GUI 一條控制連線（開、列、關、事件），每個面板一條連線（幀、輸入、尺寸）：面板跟不上時 socket 塞住，壓力傳回 daemon 改送快照，GUI 不會被積壓塞滿。關掉 Plume 會話繼續跑，重開時自動接回（快照 + 增量；已結束的會話保留最後畫面）；⌘W 才會結束程式。一致性沿用 M0 的做法：daemon 送檢查點雜湊、客戶端比對，對不上就要快照（等同「客戶端上報雜湊」，方向相反、少一趟來回）。8 面板滿載經 daemon：60fps、主執行緒 58–61%、打字 p99 16.8 ms（和進程內相同，受 vsync 限制）、檢查點 0 不符；plumed 常駐 54 MB（8 面板、回滾滿載）。daemon 重啟後開著的 Plume 自動重連還沒做（狀態列顯示斷線，要重開 Plume），移到 M5-03。
 
 M2-05：`plume ls / spawn / send / capture / wait / kill`（`plume help`），給代理與腳本用，不開視窗。`capture` 照 GUI 的方式接上會話、還原畫面後印出文字（`--all` 含 scrollback），`wait` 等程式結束並傳回它的結束碼，或用 `--text` 等畫面出現某段字。結束碼：0 成功、1 錯誤、2 用法錯誤、3 plumed 沒有在跑、4 沒有這個會話、124 逾時、125 wait 自己出錯；被訊號結束的程式照 shell 慣例回報 128 + 訊號編號。`--json` 的欄位固定（還在跑的 `exit_code` 是 null）。`plume spawn` 開的會話會自動出現在開著的 Plume 裡（新面板，不搶焦點）。`kill` 結束程式並關閉會話。
 
@@ -152,7 +152,7 @@ M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重�
 | M3-04 | 計劃（TodoWrite / Codex 計劃）、測試結果、活動文字、活動軌跡 | [x] |
 | M3-05 | 提示列：權限請求帶代理、工作區、分支、內容；⌘↵ 只定位；`plume approve/deny <id>` | [x] |
 | M3-06 | 通知：權限立即、其他 2.4s 合併；macOS 通知中心、Dock 徽章 | [x] |
-| M3-07 | 檢測清單與錄製畫面樣本；黃金測試報告精確率與召回率 | [~] |
+| M3-07 | 檢測清單與錄製畫面樣本；黃金測試報告精確率與召回率 | [x] |
 | M3-08 | resume：`claude --resume`、`codex resume` | [x] |
 
 **驗收**：錄製樣本上 blocked 判定精確率 ≥ 98%、召回率 ≥ 95%；權限請求從發生到通知 < 1s。
@@ -161,13 +161,15 @@ M3-01、M3-03：新 crate `plume-agents`（只有邏輯）。會話執行緒在�
 
 M3-02：`plume integrate claude|codex` 把同一個命令掛到每個事件上（Claude Code 13 個：`~/.claude/settings.json`；Codex 8 個：`~/.codex/hooks.json`，Codex 每次呼叫模型都觸發的兩個不掛），加在使用者自己的 hook 後面、不重排（Codex 用位置辨認信任過的 hook）。命令是 `[ -z "$PLUME_TERMINAL" ] || '<plume>' hook claude 2>/dev/null || true #plume-hook`：在 Plume 以外連 plume 都不啟動，plume 不在了也不會讓代理報錯；`#plume-hook` 是卸載時認自己的記號。寫檔前備份成 `.before-plume`、寫暫存檔再改名，原檔不是合法的 JSON 就拒絕；`--dry-run` 印出結果不寫檔，`--status` 看裝了沒。技能文件 `skills/plume/SKILL.md` 告訴代理它在 Plume 裡、可以用哪些命令，並寫明不要替別的代理回答權限請求。Codex 只執行信任過的 hook，裝好後要在 Codex 裡用 `/hooks` 信任。`plume hook` 啟動不到 5 ms。
 
-M3-07（進行中）：檢測清單是 TOML（`crates/plume-agents/manifests/claude.toml`、`codex.toml`，內建在執行檔裡）：規則由上往下比對，只看畫面最後幾行，`all` / `any` / `none` 三種條件；「等你」要求對話框的幾個特徵同時出現（問句、`1. Yes`、`(esc)`），寧可認不出來也不誤判。選清單：hook 說的代理 > 前景程序名（`claude`、`codex`）> 不知道前景時看 signature；前景是 shell 就不猜（代理結束後畫面還留著）。plumed 在輸出停下來時（檢查點）與每秒（畫面變了的話）看一眼有代理的終端，只取可見畫面的文字。錄製：`PLUME_RECORD=<目錄>` 時，hook 或協議改變狀態 0.6 秒後、狀態沒變的話錄下畫面，標註就是那個狀態（`origin=recorded`）。黃金測試 `tests/golden.rs`：合成樣本（照兩個代理的介面寫的，12 個）必須全部判對；錄下的等你樣本滿 20 個才判定驗收（精確率 ≥ 98%、召回率 ≥ 95%）。**還沒有錄下的樣本**：要在真的 Claude Code / Codex 上錄，需要使用者同意（會用到使用者的帳號，畫面內容是使用者的）。
+M3-07：檢測清單是 TOML（`crates/plume-agents/manifests/claude.toml`、`codex.toml`，內建在執行檔裡）：規則由上往下比對，只看畫面最後幾行，`all` / `any` / `none` 三種條件；「等你」要求對話框的幾個特徵同時出現（問句、`1. Yes`、`No` 選項、取消提示），寧可認不出來也不誤判。選清單：hook 說的代理 > 前景程序名（`claude`、`codex`）> 不知道前景時看 signature；前景是 shell 就不猜（代理結束後畫面還留著）。plumed 在輸出停下來時（檢查點）與每秒（畫面變了的話）看一眼有代理的終端，只取可見畫面的文字；只靠畫面判定時也帶上代理名。錄製：`PLUME_RECORD=<目錄>` 時，hook 或協議改變狀態 0.6 秒後、狀態沒變的話錄下畫面，標註就是那個狀態（`origin=recorded`）。黃金測試 `tests/golden.rs`：合成樣本（14 個）必須全部判對；錄下的樣本列出判錯的；錄下的等你樣本滿 20 個才判定驗收（精確率 ≥ 98%、召回率 ≥ 95%）。
 
-M3-08：資料庫第 2 版，每個終端記下代理的名字、它自己的會話 ID 與工作目錄（hook 的 `session_id`、`cwd`）；代理正常結束（SessionEnd）、離開前景或終端的程式結束時清掉；daemon 結束中不動它（代理是被一起結束的）。daemon 重啟後，待續的終端還記著代理時，側欄寫「Enter 接回 claude 的會話」；重新開始時用檢測清單的 `resume`（`claude --resume {session}`、`codex resume {session}`）在代理的工作目錄執行：原來是 shell 就經它 `-l -c '<命令>; exec <shell> -l'`（代理結束後回到 shell），原來直接跑代理就用同一個執行檔，其他（包了一層的腳本）不猜、照原樣。會話 ID 只接受英數與 `-_.:`（它會進到 shell 命令，hook 與 OSC 的內容不可信），所有參數都加單引號。測試用假的 `claude` 腳本（daemon 的 `agent_command` 或直接跑它），不執行真的代理。**還沒在真的 Claude Code / Codex 上試過接回。**
+**真實代理驗收（2026-12-16，使用者同意，在使用者真正的設定上，測完還原）**：Claude Code 2.1.341（Haiku）與 Codex 0.164（GPT-6-Luna low）在 Plume 裡跑了 7 輪，錄下 54 個畫面（Claude 32、Codex 22），其中等你 21 個：精確率 100%、召回率 100%，54 個全部判對。錄下的畫面和照文件寫的合成樣本有三處不同，清單已照真實畫面修正：Claude 2.1 的取消提示是「esc to cancel」不是「(esc)」；執行中的狀態列是「⏸ manual mode on · esc to interrupt」、動畫列「✻ Contemplating… (3s · ↓ 228 tokens)」，不在括號裡；auto mode 時沒有「? for shortcuts」。Codex 在窄面板裡「run the following command?」會折行。hook 對應修正：Claude 2.1 在 AskUserQuestion 之後也送 `PermissionRequest`，原本被標成權限請求，改為「問題」（`plume approve` 本來就因為畫面不是權限對話框而拒絕送鍵）。樣本裡只有暫存目錄的路徑，方案名稱已拿掉。
 
-M3-06：策略在 `plume_agents::notify`（純邏輯，有測試）：等你（新的請求，任何原因）立即通知、同一個請求不重複；完成與出錯從第一個起 2.4 秒內合併成一則（「2 個終端有新狀態：claude 完成了 · codex 出錯了：測試失敗」）。Plume 在前景時不送（提示列與側欄就看得到）。送出端：Dock 徽章是等你的終端數（`NSDockTile`，不需要打包）；等你時 Dock 圖示跳一下（`requestUserAttention` informational）；橫幅：通知中心（UNUserNotificationCenter）只給打包成 .app 的程式用，M5 打包前先用 `osascript display notification`（文字經 argv 傳，不會被當成腳本執行）。`PLUME_NOTIFY=banner|dock|log|off`。量測（`PLUME_NOTIFY=log`，從 `plume report` 開始到 GUI 決定送出）：等你 → 通知 5–16 ms（10 次），驗收要求 < 1 s；合併在第一個事件後 2.5 s 送出。Dock 徽章以 `lsappinfo` 確認：2 → 1 → 清掉。橫幅還沒在這台機器上實際跳過（會用到使用者的通知中心），列在手測項目。
+M3-08：資料庫第 2 版，每個終端記下代理的名字、它自己的會話 ID 與工作目錄（hook 的 `session_id`、`cwd`）；代理正常結束（SessionEnd）、離開前景或終端的程式結束時清掉；daemon 結束中不動它（代理是被一起結束的）。daemon 重啟後，待續的終端還記著代理時，側欄寫「Enter 接回 claude 的會話」；重新開始時用檢測清單的 `resume`（`claude --resume {session}`、`codex resume {session}`）在代理的工作目錄執行：原來是 shell 就經它 `-l -c '<命令>; exec <shell> -l'`（代理結束後回到 shell），原來直接跑代理就用同一個執行檔，其他（包了一層的腳本）不猜、照原樣。會話 ID 只接受英數與 `-_.:`（它會進到 shell 命令，hook 與 OSC 的內容不可信），所有參數都加單引號。測試用假的 `claude` 腳本（daemon 的 `agent_command` 或直接跑它）。真實代理：daemon 重啟後 `claude --resume <ID>`、`codex resume <ID>` 都接回原來的對話（模型也還是原來的）。實測找到並修正四個問題：(1) daemon 結束時把「會話結束、關閉」的事件發給客戶端，開著的 Plume 因此拿掉所有面板並退出——結束中不發這兩個事件；(2) 被結束的程式留下的終端模式（替代畫面、滑鼠追蹤、焦點事件、bracketed paste、kitty 鍵盤協定、隱藏游標）會帶給重新開始的程式，接回的若是一般 shell，按鍵會變成控制序列——重新開始前先關掉這些模式，分隔線畫在原有內容的下面（之前畫在游標停的地方，常常在舊介面的輸入框中間）；(3) Codex 接回時不觸發 SessionStart，送出第一個指示前沒有會話 ID，這期間 daemon 再重啟就接不回——接回時 daemon 自己記著代理與會話；(4) 接回用的 `zsh -l -c` 沒有工作控制，代理和 shell 在同一個程序群組，前景一直是 zsh，代理結束了也不知道——前景群組領頭的是 shell 時，改看它在群組裡的子程序。
 
-M3-05：`plume approve q-3` / `plume deny q-3`（協議版本 4 的 `Answer`）：必須指名請求；只回答權限請求（問題、登入要到終端裡回答）；送按鍵之前 plumed 用檢測清單確認畫面上是那個代理的權限對話框，不是就拒絕、不送任何東西；送出後等對話框消失（最多 1.5 秒），還在就告訴呼叫者。每一筆寫進 socket 旁的 `audit.log`（JSON 一行一筆，0600）。按鍵寫在檢測清單裡：Claude Code 允許是 `1`、Codex 是 `y`，拒絕都是 Esc——**這幾個鍵還沒在真的代理上確認過**（要使用者同意後錄樣本時一起確認）；按了沒反應時對話框還在，呼叫者會知道。提示列：有代理等你時在終端區下方，寫出代理、工作區、分支（hook 從代理的工作目錄讀 `.git/HEAD`）、請求內容與編號、還有幾個在等；「前往」是唯一有框的按鈕，「拒絕」「允許」是安靜的按鈕；⌘↵ 把焦點移到最早的請求。
+M3-06：策略在 `plume_agents::notify`（純邏輯，有測試）：等你（新的請求，任何原因）立即通知、同一個請求不重複；完成與出錯從第一個起 2.4 秒內合併成一則（「2 個終端有新狀態：claude 完成了 · codex 出錯了：測試失敗」）。Plume 在前景時不送（提示列與側欄就看得到）。送出端：Dock 徽章是等你的終端數（`NSDockTile`，不需要打包）；等你時 Dock 圖示跳一下（`requestUserAttention` informational）；橫幅：通知中心（UNUserNotificationCenter）只給打包成 .app 的程式用，M5 打包前先用 `osascript display notification`（文字經 argv 傳，不會被當成腳本執行）。`PLUME_NOTIFY=banner|dock|log|off`。量測（`PLUME_NOTIFY=log`，從 `plume report` 開始到 GUI 決定送出）：等你 → 通知 5–16 ms（10 次），驗收要求 < 1 s；合併在第一個事件後 2.5 s 送出。Dock 徽章以 `lsappinfo` 確認：2 → 1 → 清掉。真實代理：Codex 等你時 Dock 徽章是 1（`lsappinfo` 讀到）。橫幅還沒實際跳過：測試時 Plume 一直在前景，照設計不送，列在手測項目。
+
+M3-05：`plume approve q-3` / `plume deny q-3`（協議版本 4 的 `Answer`）：必須指名請求；只回答權限請求（問題、登入要到終端裡回答）；送按鍵之前 plumed 用檢測清單確認畫面上是那個代理的權限對話框，不是就拒絕、不送任何東西；送出後等對話框消失（最多 1.5 秒），還在就告訴呼叫者。每一筆寫進 socket 旁的 `audit.log`（JSON 一行一筆，0600）。按鍵寫在檢測清單裡：Claude Code 允許是 `1`、Codex 是 `y`，拒絕都是 Esc，已在真的代理上確認：`plume approve` 8 次（Claude 5、Codex 3）、`plume deny` 2 次都照預期，從送出到對話框消失 0.12–0.13 秒；畫面對不上時（清單修正前、面板變窄時）拒絕送鍵，一次都沒有誤送。按了沒反應時對話框還在，呼叫者會知道。提示列：有代理等你時在終端區下方，寫出代理、工作區、分支（hook 從代理的工作目錄讀 `.git/HEAD`）、請求內容與編號、還有幾個在等；「前往」是唯一有框的按鈕，「拒絕」「允許」是安靜的按鈕；⌘↵ 把焦點移到最早的請求。
 
 M3-04：計劃來自 TodoWrite 的 todos 與 Codex 的 update_plan（完成幾項 / 共幾項）；測試結果從 Bash 工具的輸出數 cargo test、pytest、jest、vitest、go test 的摘要行；活動文字來自工具呼叫（「正在執行 cargo test」「正在編輯 src/auth.rs」，路徑相對於工作目錄），很久沒有新活動時寫出「N 分鐘前」；連續失敗兩次以上寫出來。活動軌跡：側欄每列底下一條髮絲線，每次工具呼叫一個刻度，按時間排在最近 10 分鐘裡（失敗是紅色、剛發生的是藍色），不換算成速度。
 
@@ -196,7 +198,7 @@ M3-04：計劃來自 TodoWrite 的 todos 與 Codex 的 update_plan（完成幾�
 |---|---|---|
 | M5-01 | 光線狀態與動效收尾；聲音（預設關） | [ ] |
 | M5-02 | 設定介面；首次啟動引導（5 分鐘跑起兩個代理） | [ ] |
-| M5-03 | 異常處理：daemon 不可達、代理崩潰、磁碟滿、權限不足 | [ ] |
+| M5-03 | 異常處理：daemon 不可達（含 daemon 重啟後開著的 Plume 自動重連）、代理崩潰、磁碟滿、權限不足 | [ ] |
 | M5-04 | macOS：簽名、公證、dmg；自動更新（Sparkle 或自製） | [ ] |
 | M5-05 | 第三方授權清單（libghostty MIT、GPUI Apache-2.0、字體 OFL 等）隨附於 App | [ ] |
 | M5-06 | 使用文件；CLI `--help` 完整 | [ ] |
@@ -240,3 +242,11 @@ M3-04：計劃來自 TodoWrite 的 todos 與 Codex 的 update_plan（完成幾�
 - 決定：M2 記憶體驗收以 80 欄為準（通過）；M2-07 移到 Windows 發佈前，macOS 先發，先做 M3。
 - M3 開始：M3-01、M3-03 完成。
 - M3-02、M3-04 到 M3-08 完成（M3-07 的清單、錄製與黃金測試完成，缺真的錄製樣本）。驗收：等你 → 通知 5–16 ms（< 1 s，通過）；精確率與召回率要等錄下真的 Claude Code / Codex 畫面才能量（需要使用者同意）。合成樣本找到兩個清單問題並修正：窄面板裡選項折行、代理的回答提到「esc to interrupt」被當成執行中。查了 Claude Code（2.1.341）與 Codex（0.164）最新的 hook 文件：兩者都有 `PermissionRequest`（對話框出現前觸發）、`Stop`、`Interrupt`（Esc 或拒絕結束這一輪），事件名幾乎相同，共用一套對應。
+
+### 2026-12-16
+- M3 驗收通過：在使用者真正的設定上裝好 hook，Plume 裡跑 Claude Code（Haiku）與 Codex（GPT-6-Luna low），錄下 54 個畫面，等你 21 個，精確率、召回率都是 100%。批准與拒絕的按鍵在兩個代理上確認；`claude --resume`、`codex resume` 接回原來的對話。測完拿掉 hook 與技能文件，兩個設定檔和測試前逐位元組相同。
+- 真實畫面和文件不同的三處已改進清單（Claude 2.1 的「esc to cancel」、不在括號裡的「esc to interrupt」、auto mode 的狀態列；Codex 窄面板的折行）；Claude 的 AskUserQuestion 改標為「問題」。
+- 實測找到四個 daemon 問題並修正，都加了回歸測試：daemon 結束時開著的 Plume 跟著退出；被結束的程式留下的終端模式帶給重新開始的程式；Codex 接回後到第一個指示前，daemon 再重啟就接不回；`zsh -c` 裡的代理看不到前景。
+- 發現 daemon 重啟後開著的 Plume 不會自動重連（M2-02 原本寫「屬於 M2-06」但沒做），移到 M5-03。
+- 使用者手測通過：輸入法、快捷鍵、滑鼠。通知橫幅還沒實際跳過。
+- M4 開始。

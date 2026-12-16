@@ -876,7 +876,7 @@ mod unix {
                 println!("重新開始 claude 後生效。在 Plume 以外的終端裡，這些 hook 什麼都不做。")
             }
             Agent::Codex => println!(
-                "Codex 只執行信任過的 hook：在 Codex 裡輸入 /hooks，檢視並信任這 {} 個 hook。\n\
+                "Codex 只執行信任過的 hook：下次啟動 Codex 時選「Trust all and continue」（或在 Codex 裡輸入 /hooks），信任這 {} 個 hook。\n\
                  在 Plume 以外的終端裡，這些 hook 什麼都不做。",
                 o.hooks
             ),

@@ -1,0 +1,32 @@
+#! state=blocked reason=permission origin=recorded
+  reply: done
+
+
+• I’ll request approval for each
+  command separately, proceeding to the
+  next only after the previous command
+  is approved and completes.
+
+• Running touch m1
+
+
+  Would you like to run the following
+  command?
+
+  Environment: local
+
+  Reason: May I create the file m1
+  with touch?
+
+  $ touch m1
+
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for
+     commands that start with `touch
+     m1` (p)
+  3. No, and tell Codex what to do
+     differently (esc)
+
+  Press enter to confirm or esc to
+  cancel

@@ -1,0 +1,34 @@
+#! state=working origin=recorded
+
+ ▐▛███▛█   Claude Code v2.1.341
+▝▜██████▀  Haiku 5.5
+ ▝▝   ▝▝   /private/tmp/claude-501/s/687587484661/scratchpad/real/work-claude
+
+
+❯ Use separate tool calls, one at a time: 1) Bash: touch a.txt  2) Bash: touch
+  b.txt  3) Write notes.md with the text hi  4) Edit notes.md changing hi to hello
+  5) Bash: mkdir sub. Then reply only: done
+
+  Creating empty file a.txt
+  ⎿  $ touch a.txt
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+✻ Contemplating… (3s · ↓ 228 tokens)
+                            Update available · run brew upgrade claude-code@latest
+────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt

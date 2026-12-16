@@ -9,7 +9,7 @@
 //! | `SessionStart`（startup、resume、clear） | 空閒 |
 //! | `UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`SubagentStart` … | 執行中 |
 //! | `PermissionRequest`、`Notification`（permission_prompt） | 等你 · 權限 |
-//! | `PreToolUse`（AskUserQuestion）、`Notification`（elicitation、agent_needs_input） | 等你 · 提問 |
+//! | `PreToolUse`、`PermissionRequest`（AskUserQuestion）、`Notification`（elicitation、agent_needs_input） | 等你 · 提問 |
 //! | `Stop` | 已完成 |
 //! | `StopFailure` | 出錯 |
 //! | `Interrupt`（Esc、拒絕） | 空閒（拒絕即停：不繼續被拒絕的操作） |
@@ -87,8 +87,15 @@ pub fn report(agent: Agent, input: &Value) -> Report {
         }
         "PermissionRequest" => {
             r.state = Some(AgentState::Blocked);
-            r.reason = Some(BlockReason::Permission);
-            r.detail = Some(request(tool, tool_input, cwd));
+            // Claude Code 2.1 在 AskUserQuestion 的 PreToolUse 之後也送 PermissionRequest：
+            // 那還是一個問題（選項是答案，不是允許／拒絕），不要蓋成權限請求。
+            if is_question_tool(tool) {
+                r.reason = Some(BlockReason::Question);
+                r.detail = Some(question(tool_input).unwrap_or_else(|| "有問題要問你".into()));
+            } else {
+                r.reason = Some(BlockReason::Permission);
+                r.detail = Some(request(tool, tool_input, cwd));
+            }
         }
         "PostToolUse" => {
             r.state = Some(AgentState::Working);
@@ -450,6 +457,18 @@ mod tests {
             json!({"tool_name": "ExitPlanMode", "tool_input": {"plan": "…"}}),
         );
         assert_eq!(r.detail.as_deref(), Some("批准計劃"));
+        let r = ev(
+            "PermissionRequest",
+            json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Red or blue?", "options": []}]}}),
+        );
+        assert_eq!(
+            (r.state, r.reason, r.detail.as_deref()),
+            (
+                Some(AgentState::Blocked),
+                Some(BlockReason::Question),
+                Some("Red or blue?")
+            )
+        );
 
         let r = ev(
             "PreToolUse",

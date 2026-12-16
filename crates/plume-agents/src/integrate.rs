@@ -3,7 +3,8 @@
 //! - Claude Code：`$CLAUDE_CONFIG_DIR/settings.json`（預設 `~/.claude/settings.json`）的 `hooks`，
 //!   技能放在 `skills/plume/SKILL.md`。
 //! - Codex：`$CODEX_HOME/hooks.json`（預設 `~/.codex/hooks.json`），技能放在 `skills/plume/SKILL.md`。
-//!   Codex 只執行信任過的 hook：裝好以後要在 Codex 裡用 `/hooks` 檢視並信任。
+//!   Codex 只執行信任過的 hook：裝好以後第一次啟動 Codex 會問（「Hooks need review」），或用 `/hooks`。
+//!   信任紀錄是 Codex 寫在 `config.toml` 的 `[hooks.state."…"]`，卸載不動它（那是 Codex 的設定）。
 //!
 //! 每個事件加一組不帶 matcher 的 hook，命令是
 //! `[ -z "$PLUME_TERMINAL" ] || '<plume>' hook claude 2>/dev/null || true #plume-hook`：

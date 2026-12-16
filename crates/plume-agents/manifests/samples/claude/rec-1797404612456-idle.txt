@@ -1,0 +1,34 @@
+#! state=idle origin=recorded
+
+ ▐▛███▛█   Claude Code v2.1.341
+▝▜██████▀  Haiku 5.5
+ ▝▝   ▝▝   /private/tmp/claude-501/s/687587484661/scratchpad/real/work-claude
+
+
+❯ Use separate tool calls, one at a time: 1) Bash: touch a.txt  2) Bash: touch
+  b.txt  3) Write notes.md with the text hi  4) Edit notes.md changing hi to hello
+  5) Bash: mkdir sub. Then reply only: done
+
+  Ran 2 shell commands
+
+⏺ Write(notes.md)
+  ⎿  Wrote 1 line to notes.md
+      1 hi
+
+⏺ Update(notes.md)
+  ⎿  Added 1 line, removed 1 line
+      1 -hi
+        \ No newline at end of file
+      1 +hello
+        \ No newline at end of file
+
+  Ran 1 shell command
+
+⏺ done
+
+✻ Sautéed for 9s · done 3:59 PM
+                                                                ◐ medium · /effort
+────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · ? for shortcuts · ← for agents

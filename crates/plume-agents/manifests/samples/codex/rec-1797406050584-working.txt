@@ -1,0 +1,34 @@
+#! state=working origin=recorded
+  (approval) for each command
+  separately, one at a time: touch m1,
+  touch m2, touch m3, touch m4. Then
+  reply: done
+
+
+• I’ll request approval for each
+  command separately, proceeding to the
+  next only after the previous command
+  is approved and completes.
+
+✔ You approved codex to run touch m1
+  this time
+
+• Ran touch m1
+  └ (no output)
+
+• touch m1 completed. Requesting
+  approval for touch m2 now.
+
+✔ You approved codex to run touch m2
+  this time
+
+• Ran touch m2
+  └ (no output)
+
+• Working (6s • esc to interrupt)
+
+
+› Ask Codex to do anything
+
+  GPT-6-Luna low · /private/tmp/claude…
+  ? for shortcuts             ⚠ 8 · f2

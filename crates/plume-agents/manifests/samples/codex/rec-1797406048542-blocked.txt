@@ -1,0 +1,32 @@
+#! state=blocked reason=permission origin=recorded
+› The workspace is read-only, so requ…
+
+• Ran touch m1
+  └ (no output)
+
+• touch m1 completed. Requesting
+  approval for touch m2 now.
+
+• Running touch m2
+
+
+  Would you like to run the following
+  command?
+
+  Environment: local
+
+  Reason: May I create the file m2
+  with touch?
+
+  $ touch m2
+
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for
+     commands that start with `touch
+     m2` (p)
+  3. No, and tell Codex what to do
+     differently (esc)
+
+  Press enter to confirm or esc to
+  cancel

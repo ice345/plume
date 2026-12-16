@@ -1,0 +1,32 @@
+#! state=blocked reason=permission origin=recorded
+
+  ⎿  Wrote 1 line to notes.md
+      1 hi
+
+⏺ Update(notes.md)
+  ⎿  Added 1 line, removed 1 line
+      1 -hi
+        \ No newline at end of file
+      1 +hello
+        \ No newline at end of file
+
+  Creating directory sub
+  ⎿  $ mkdir sub
+
+────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Create directory sub
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ mkdir sub
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to
+      /private/tmp/claude-501/s/687587484661/scratchpad/real/work-claude from this
+      project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

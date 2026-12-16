@@ -93,6 +93,7 @@ fn golden_samples() {
     let samples = load();
     assert!(!samples.is_empty(), "沒有樣本");
     let mut wrong_synthetic = Vec::new();
+    let mut wrong_recorded = Vec::new();
     let mut blocked: BTreeMap<(String, bool), Counts> = BTreeMap::new();
     for s in &samples {
         let got = d.detect(Some(&s.agent), None, &s.text);
@@ -103,11 +104,17 @@ fn golden_samples() {
             .map(|r| r.as_str().to_string());
         let right = state == s.state
             && (s.state != AgentState::Blocked || s.reason.is_none() || reason == s.reason);
-        if !s.recorded && !right {
-            wrong_synthetic.push(format!(
+        if !right {
+            let line = format!(
                 "{}/{}：標註 {:?} {:?}，判成 {:?} {:?}",
                 s.agent, s.file, s.state, s.reason, state, reason
-            ));
+            );
+            if s.recorded {
+                // 錄下來的只報告：標註來自 hook，畫面可能晚了一步。
+                wrong_recorded.push(line);
+            } else {
+                wrong_synthetic.push(line);
+            }
         }
         let c = blocked.entry((s.agent.clone(), s.recorded)).or_default();
         match (s.state == AgentState::Blocked, state == AgentState::Blocked) {
@@ -130,6 +137,13 @@ fn golden_samples() {
             c.tn,
             c.precision() * 100.0,
             c.recall() * 100.0
+        );
+    }
+    if !wrong_recorded.is_empty() {
+        eprintln!(
+            "錄下來的樣本有 {} 個判得和標註不同：\n{}",
+            wrong_recorded.len(),
+            wrong_recorded.join("\n")
         );
     }
     assert!(wrong_synthetic.is_empty(), "{}", wrong_synthetic.join("\n"));

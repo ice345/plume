@@ -10,7 +10,8 @@ state = "blocked"
 reason = "permission"
 tail = 30
 all = [
-  '(?m)^\W*Would you like to (run the following command|make the following edits|allow|grant)',
+  # 只比對前幾個字：窄的面板裡「run the following command?」會折到下一行。
+  '(?m)^\W*Would you like to (run|make|allow|grant)\b',
   '(?m)^\W*(›|>)?\s*1\.\s+Yes\b',
   '(?i)\(esc\)',
 ]
