@@ -14,6 +14,8 @@
 //! `--bench`、`PLUME_DAEMON=0`，或 `plumed` 不在 `plume` 旁邊時，會話跑在 GUI 程序裡。
 
 mod cli;
+// 代理狀態只經 plumed 而來（Windows 的 daemon 在 M2-07）。
+#[cfg(unix)]
 mod notify;
 #[cfg(unix)]
 mod remote;

@@ -354,7 +354,9 @@ pub struct Workbench {
     answering: Option<String>,
     prompt_note: Option<(SharedString, Instant)>,
     /// 通知：策略與送到哪裡。
+    #[cfg(unix)]
     notices: plume_agents::notify::Policy,
+    #[cfg(unix)]
     notify_mode: crate::notify::Mode,
     /// 設定監看計時器走了幾秒。
     seconds: u64,
@@ -413,7 +415,9 @@ impl Workbench {
             agents: HashMap::new(),
             answering: None,
             prompt_note: None,
+            #[cfg(unix)]
             notices: plume_agents::notify::Policy::default(),
+            #[cfg(unix)]
             notify_mode: crate::notify::Mode::from_env(),
             seconds: 0,
             #[cfg(unix)]
@@ -876,6 +880,7 @@ impl Workbench {
 
     /// 代理狀態變了：等你立即通知，完成與出錯 2.4 秒合併。Plume 在前景時不送（提示列、側欄就看得到），
     /// Dock 徽章一直跟著等你的終端數。
+    #[cfg(unix)]
     fn notice(
         &mut self,
         session: u64,
