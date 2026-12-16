@@ -562,18 +562,19 @@ impl Workbench {
         self.remove_pane(i, window, cx);
     }
 
-    /// 拿掉第 i 個面板（不碰裡面的程式）。最後一個面板拿掉就結束 Plume。
     /// 使用者看到這個終端了：代理的「已完成」變成「空閒」（plumed 會廣播新的狀態）。
     fn mark_seen(&self, session: u64) {
-        if self.agents.get(&session).map(|a| a.state) != Some(AgentState::Done) {
-            return;
-        }
         #[cfg(unix)]
-        if let Backend::Daemon(r) = &self.spawner.backend {
+        if self.agents.get(&session).map(|a| a.state) == Some(AgentState::Done)
+            && let Backend::Daemon(r) = &self.spawner.backend
+        {
             r.seen(session);
         }
+        #[cfg(not(unix))]
+        let _ = session;
     }
 
+    /// 拿掉第 i 個面板（不碰裡面的程式）。最後一個面板拿掉就結束 Plume。
     fn remove_pane(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.panes.len() <= 1 {
             cx.quit();
