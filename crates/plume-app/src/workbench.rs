@@ -1177,10 +1177,23 @@ impl Workbench {
             {
                 self.focus_pane(i, window, cx);
             }
-            return;
+        } else {
+            self.act_on_handoff(id, action, cx);
         }
+    }
+
+    /// 送出、取消、重試：交給 plumed。
+    fn act_on_handoff(
+        &mut self,
+        id: u64,
+        action: crate::handoffs::CardAction,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(not(unix))]
+        let _ = (id, action, cx);
         #[cfg(unix)]
         if let Backend::Daemon(r) = &self.spawner.backend {
+            use crate::handoffs::CardAction;
             let r = r.clone();
             let act = match action {
                 CardAction::Send => plume_ipc::HandoffAction::Send,

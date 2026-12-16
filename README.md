@@ -98,6 +98,13 @@ plume divisi $id 加上分頁 API --agents claude,codex --wait   # 等全部做�
 plume parallel adopt p-1 codex                               # 把 codex 的變更套到原本的工作目錄（套不上就不改）
 plume parallel clean p-1                                     # 拿掉 worktree 與分支
 ```
+
+廣播：同一句話貼給每個有代理的終端（先列出收件者確認；不送給 shell 與在等你回答的代理；記進審計日誌）。
+
+```sh
+plume tutti 等 main rebase 完再繼續           # 列出收件者，確認後送出
+plume broadcast --agent codex --yes 先停下來  # 代理或腳本呼叫時加 --yes
+```
 `PLUME_NOTIFY=dock` 只用 Dock、`off` 都不要。
 daemon 重啟前還在跑的代理：終端待續時寫著「Enter 接回 claude」，重新開始時在代理的工作目錄執行 `claude --resume <會話>`
 （Codex 是 `codex resume <會話>`），代理結束後回到原來的 shell。代理正常結束的終端照原樣重新開始。打包成 .app 之前，橫幅經 `osascript` 送出（通知中心記在「工序指令編寫程式」名下）。

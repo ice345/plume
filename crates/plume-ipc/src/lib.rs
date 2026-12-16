@@ -31,7 +31,7 @@ mod client;
 pub use client::{Client, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -257,6 +257,8 @@ pub enum Request {
         run: u64,
         action: RunAction,
     },
+    /// 廣播（M4-07）：同一句話貼給幾個終端裡的代理並按 Enter。`dry_run` 只列出收件者。
+    Broadcast(BroadcastSpec),
     /// GUI 的佈局（JSON，格式由 GUI 決定；daemon 只負責存）。
     GetLayout,
     SetLayout {
@@ -355,7 +357,40 @@ pub enum Response {
     Runs {
         runs: Vec<Run>,
     },
+    Broadcast {
+        deliveries: Vec<Delivery>,
+    },
     Done,
+}
+
+/// 廣播要送的話與收件者。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BroadcastSpec {
+    /// 發的人所在的終端：不送給自己，全文寫明從哪裡來。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
+    /// 收件的終端；空的是所有有代理的終端。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<u64>,
+    /// 只送給這個代理（claude、codex）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub text: String,
+    /// 只列出收件者與會不會送，不送（給人確認）。
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// 一個收件者：送了（或會送），或為什麼不送。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delivery {
+    pub session: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub state: AgentState,
+    pub send: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -587,6 +622,13 @@ mod tests {
                 run: 2,
                 action: RunAction::Clean { force: true },
             },
+            Request::Broadcast(BroadcastSpec {
+                from: Some(1),
+                to: vec![2, 3],
+                agent: None,
+                text: "等 main rebase 完再繼續".into(),
+                dry_run: true,
+            }),
             Request::Changes { session: 2 },
             Request::Diff {
                 session: 2,

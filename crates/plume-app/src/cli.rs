@@ -49,6 +49,8 @@ const COMMANDS: &[&str] = &[
     "handoffs",
     "parallel",
     "divisi",
+    "broadcast",
+    "tutti",
     "help",
 ];
 
@@ -91,6 +93,11 @@ plume — 終端工作台
   plume parallel adopt p-N LANE               採用一個（1、2… 或代理名稱）：把它相對基準提交的變更套到原本的
                                               工作目錄（套不上就什麼都不改）
   plume parallel clean p-N [--force]          拿掉這次的 worktree 與分支（還沒採用任何一個時要 --force）
+  plume broadcast [--to ID,ID] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
+                                              廣播（別名 tutti）：同一句話貼給每個有代理的終端並按 Enter（或只給
+                                              --to 的終端）。先列出收件者與會不會送，確認後才送；不在終端機裡
+                                              （代理、腳本）要加 --yes。不送：沒有代理的終端、在等你回答的代理。
+                                              每次送出都記進審計日誌（TEXT 為 - 時讀標準輸入）
   plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
   plume integrate claude|codex [--uninstall | --status] [--dry-run]
                                               裝上（或拿掉）代理的 hook 與技能文件，讓 Plume 知道代理的狀態
@@ -247,6 +254,7 @@ mod unix {
             "handoff" | "cue" => handoff(args),
             "handoffs" => handoffs(args),
             "parallel" | "divisi" => parallel(args),
+            "broadcast" | "tutti" => broadcast(args),
             "diff" => diff(args),
             "approve" => answer(args, true),
             "deny" => answer(args, false),
@@ -1450,6 +1458,135 @@ mod unix {
             );
         } else {
             println!("{}：worktree 與分支已經清掉", run.label());
+        }
+        Ok(code::OK)
+    }
+
+    fn broadcast(args: &[String]) -> Result<i32, Failure> {
+        use std::io::IsTerminal;
+        let p = Parsed::new(
+            args,
+            &["--to", "--agent"],
+            &["--yes", "--dry-run", "--json"],
+        )?;
+        let text = match p.positional.as_slice() {
+            [dash] if dash == "-" => {
+                let mut s = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut s)
+                    .map_err(anyhow::Error::from)?;
+                s
+            }
+            words => words.join(" "),
+        };
+        if text.trim().is_empty() {
+            return Err(usage(
+                "要寫廣播的內容：plume broadcast \"等 main rebase 完再繼續\"",
+            ));
+        }
+        let to = match p.value("--to") {
+            Some(list) => list
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    s.parse::<u64>()
+                        .map_err(|_| usage(format!("--to 要是會話 ID，用逗號分開：{s}")))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            None => Vec::new(),
+        };
+        let spec = |dry_run| plume_ipc::BroadcastSpec {
+            from: own_terminal(),
+            to: to.clone(),
+            agent: p.value("--agent").map(str::to_owned),
+            text: text.clone(),
+            dry_run,
+        };
+        let json = p.has("--json");
+        let mut c = connect()?;
+        let call =
+            |c: &mut plume_ipc::Client, dry_run| -> Result<Vec<plume_ipc::Delivery>, Failure> {
+                match c.call(Request::Broadcast(spec(dry_run)))? {
+                    Response::Broadcast { deliveries } => Ok(deliveries),
+                    other => Err(anyhow!("意外的回覆：{other:?}").into()),
+                }
+            };
+        let list = |ds: &[plume_ipc::Delivery], out: &mut dyn Write| {
+            for d in ds {
+                let _ = writeln!(
+                    out,
+                    "  {:<4} {:<8} {:<8} {}",
+                    d.session,
+                    d.agent.as_deref().unwrap_or("—"),
+                    d.state.as_str(),
+                    match &d.reason {
+                        None => "送".to_string(),
+                        Some(r) => format!("不送：{r}"),
+                    }
+                );
+            }
+        };
+        let plan = call(&mut c, true)?;
+        let n = plan.iter().filter(|d| d.send).count();
+        if p.has("--dry-run") {
+            if json {
+                println!("{}", json!({ "deliveries": plan }));
+            } else {
+                println!("會送給 {n} 個終端：");
+                list(&plan, &mut std::io::stdout());
+            }
+            return Ok(code::OK);
+        }
+        if n == 0 {
+            let mut msg = String::from("沒有可以送的終端");
+            if !plan.is_empty() {
+                let mut buf = Vec::new();
+                list(&plan, &mut buf);
+                msg.push_str(&format!("：\n{}", String::from_utf8_lossy(&buf).trim_end()));
+            }
+            return Err(anyhow!(msg).into());
+        }
+        if !p.has("--yes") {
+            if !std::io::stdin().is_terminal() {
+                let mut buf = Vec::new();
+                list(&plan, &mut buf);
+                return Err(usage(format!(
+                    "廣播要先確認收件者：\n{}\n確認後加 --yes",
+                    String::from_utf8_lossy(&buf).trim_end()
+                )));
+            }
+            let mut err = std::io::stderr();
+            let _ = writeln!(err, "廣播給 {n} 個終端：");
+            list(&plan, &mut err);
+            let _ = write!(err, "「{}」\n送出？[y/N] ", text.trim());
+            let _ = err.flush();
+            let mut answer = String::new();
+            std::io::stdin()
+                .read_line(&mut answer)
+                .map_err(anyhow::Error::from)?;
+            if !matches!(answer.trim(), "y" | "Y" | "yes") {
+                eprintln!("沒有送");
+                return Ok(code::ERROR);
+            }
+        }
+        let done = call(&mut c, false)?;
+        if json {
+            println!("{}", json!({ "deliveries": done }));
+        } else {
+            let sent: Vec<String> = done
+                .iter()
+                .filter(|d| d.send)
+                .map(|d| d.session.to_string())
+                .collect();
+            println!("送給了 {} 個終端（{}）", sent.len(), sent.join("、"));
+            for d in done.iter().filter(|d| !d.send) {
+                println!(
+                    "  {} 沒送：{}",
+                    d.session,
+                    d.reason.as_deref().unwrap_or("")
+                );
+            }
         }
         Ok(code::OK)
     }

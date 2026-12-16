@@ -17,6 +17,7 @@
 
 mod handoff;
 mod parallel;
+mod tutti;
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -840,6 +841,7 @@ impl State {
             Request::HandoffPreview(spec) => self.handoff_preview(spec),
             Request::Parallel(spec) => self.parallel_create(spec),
             Request::RunAct { run, action } => self.run_act(run, action),
+            Request::Broadcast(spec) => self.broadcast(spec),
             other => bail!("不是要另外執行的呼叫：{other:?}"),
         }
     }
@@ -1362,7 +1364,8 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     | Request::Handoff(_)
                     | Request::HandoffPreview(_)
                     | Request::Parallel(_)
-                    | Request::RunAct { .. }),
+                    | Request::RunAct { .. }
+                    | Request::Broadcast(_)),
                 ) => {
                     let state = state.clone();
                     let ctl_tx = ctl_tx.clone();
@@ -1493,7 +1496,8 @@ fn handle(
         | Request::Handoff(_)
         | Request::HandoffPreview(_)
         | Request::Parallel(_)
-        | Request::RunAct { .. } => unreachable!("handled by the caller"),
+        | Request::RunAct { .. }
+        | Request::Broadcast(_) => unreachable!("handled by the caller"),
         Request::Handoffs => state.handoff_list(),
         Request::Runs => state.run_list(),
         Request::HandoffAct { handoff, action } => state.handoff_act(handoff, action)?,

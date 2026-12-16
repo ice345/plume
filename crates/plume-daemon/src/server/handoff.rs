@@ -21,7 +21,7 @@ use plume_ipc::{Event, HandoffAction, Response, SpawnRequest};
 use super::{Entry, SHELLS, State, now_ms, sh_quote};
 
 /// 貼上全文到按 Enter 之間等多久（代理的輸入框要先收完貼上的內容）。
-const SUBMIT_DELAY: Duration = Duration::from_millis(300);
+pub(super) const SUBMIT_DELAY: Duration = Duration::from_millis(300);
 
 /// 這個 daemon 的交接單。
 #[derive(Default)]
@@ -67,7 +67,7 @@ fn state_name(s: Step) -> &'static str {
 }
 
 /// 貼進終端的文字：拿掉控制字元（ESC 會提早結束 bracketed paste），換行照真的終端送 CR。
-fn paste_bytes(text: &str) -> Vec<u8> {
+pub(super) fn paste_bytes(text: &str) -> Vec<u8> {
     let body: String = text
         .chars()
         .filter_map(|c| match c {
