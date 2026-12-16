@@ -44,6 +44,9 @@ const COMMANDS: &[&str] = &[
     "deny",
     "changes",
     "diff",
+    "handoff",
+    "cue",
+    "handoffs",
     "help",
 ];
 
@@ -64,12 +67,20 @@ plume — 終端工作台
 
   plume report [ID] [--state STATE] [--reason permission|question|login] [--detail TEXT]
                [--activity TEXT] [--plan 3/7] [--tests 12/18] [--agent NAME] [--branch NAME]
-               [--agent-session ID] [--cwd DIR] [--step ok|failed] [--end]
+               [--agent-session ID] [--cwd DIR] [--step ok|failed] [--message TEXT] [--end]
                                               上報代理狀態（在 Plume 的終端裡 ID 可省略）
   plume approve REQUEST | plume deny REQUEST   回答一個權限請求（REQUEST 是 ls 的 q-N；必須指名，
                                               plumed 先確認畫面上是對話框才送按鍵）
   plume changes [ID] [--json]                 終端所在的 git 工作目錄相對 HEAD 的變更（含未追蹤的檔案）
   plume diff [ID] PATH [--json]               一個檔案相對 HEAD 的 diff（PATH 相對工作目錄的根）
+  plume handoff [ID] --to ID|claude|codex --task TEXT [--accept TEXT] [--diff none|files|full]
+                [--notes TEXT] [--write] [--draft] [--no-summary] [--preview] [--wait] [--timeout SECS] [--json]
+                                              把一段工作交給另一個代理（別名 cue）：交給開著的終端，或在
+                                              這裡的工作目錄開新的代理。預設唯讀、帶上檔案清單與交出者最後的
+                                              回覆；--preview 印出接手者會收到的全文；--wait 等它做完，印出它
+                                              的回覆（ID 在 Plume 的終端裡可以省略，TEXT 為 - 時讀標準輸入）
+  plume handoff send|cancel|retry h-N         送出草稿、取消、重試
+  plume handoffs [--json]                     列出交接
   plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
   plume integrate claude|codex [--uninstall | --status] [--dry-run]
                                               裝上（或拿掉）代理的 hook 與技能文件，讓 Plume 知道代理的狀態
@@ -223,6 +234,8 @@ mod unix {
             "hook" => hook(args),
             "integrate" => integrate(args),
             "changes" => changes(args),
+            "handoff" | "cue" => handoff(args),
+            "handoffs" => handoffs(args),
             "diff" => diff(args),
             "approve" => answer(args, true),
             "deny" => answer(args, false),
@@ -730,6 +743,7 @@ mod unix {
                 "--branch",
                 "--cwd",
                 "--step",
+                "--message",
             ],
             &["--end"],
         )?;
@@ -768,6 +782,7 @@ mod unix {
                 }
             }),
             ended: p.has("--end"),
+            message: p.value("--message").map(str::to_owned),
         };
         let mut c = connect()?;
         find(&mut c, id)?;
@@ -888,6 +903,315 @@ mod unix {
         }
         if diff.truncated {
             println!("（太長，只列出前 {} 行）", plume_git::MAX_DIFF_LINES);
+        }
+        Ok(code::OK)
+    }
+
+    fn handoff(args: &[String]) -> Result<i32, Failure> {
+        use plume_handoff::{DiffMode, Permission, Spec, Target};
+        if let Some(action) = args.first().and_then(|a| match a.as_str() {
+            "send" => Some(plume_ipc::HandoffAction::Send),
+            "cancel" => Some(plume_ipc::HandoffAction::Cancel),
+            "retry" => Some(plume_ipc::HandoffAction::Retry),
+            _ => None,
+        }) {
+            return handoff_act(action, &args[1..]);
+        }
+        let p = Parsed::new(
+            args,
+            &[
+                "--to",
+                "--task",
+                "--accept",
+                "--diff",
+                "--notes",
+                "--timeout",
+            ],
+            &[
+                "--write",
+                "--draft",
+                "--no-summary",
+                "--preview",
+                "--wait",
+                "--json",
+            ],
+        )?;
+        let from = match p.positional.as_slice() {
+            [] => {
+                own_terminal().ok_or_else(|| usage("需要交出者的會話 ID（不在 Plume 的終端裡）"))?
+            }
+            [id] => id
+                .parse()
+                .map_err(|_| usage(format!("會話 ID 要是數字：{id}")))?,
+            _ => return Err(usage("plume handoff [ID] --to ID|claude|codex --task TEXT")),
+        };
+        let to = p.value("--to").ok_or_else(|| {
+            usage("要指名接手者：--to <會話 ID>，或 --to claude|codex 開新的代理")
+        })?;
+        let to = match to.parse::<u64>() {
+            Ok(session) => Target::Terminal { session },
+            Err(_) => Target::New { agent: to.into() },
+        };
+        // 標準輸入只能讀一次：--task 和 --notes 只有一個可以是 -。
+        let mut stdin_used = false;
+        let mut text = |name: &str| -> Result<Option<String>, Failure> {
+            match p.value(name) {
+                Some("-") if stdin_used => Err(usage("只有一個選項可以從標準輸入讀")),
+                Some("-") => {
+                    stdin_used = true;
+                    let mut s = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut s)
+                        .map_err(anyhow::Error::from)?;
+                    Ok(Some(s))
+                }
+                v => Ok(v.map(str::to_owned)),
+            }
+        };
+        let task = text("--task")?
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| usage("要寫任務：--task TEXT"))?;
+        let acceptance = text("--accept")?.unwrap_or_default();
+        let notes = text("--notes")?;
+        let diff = match p.value("--diff").unwrap_or("files") {
+            "none" => DiffMode::None,
+            "files" => DiffMode::Files,
+            "full" => DiffMode::Full,
+            other => return Err(usage(format!("--diff 要是 none、files、full：{other}"))),
+        };
+        let timeout = match p.value("--timeout") {
+            Some(v) => Some(Duration::from_secs_f64(
+                v.parse::<f64>()
+                    .ok()
+                    .filter(|s| *s >= 0.0)
+                    .ok_or_else(|| usage(format!("--timeout 要是秒數：{v}")))?,
+            )),
+            None => None,
+        };
+        let spec = Spec {
+            from,
+            to,
+            task,
+            acceptance,
+            summary: !p.has("--no-summary"),
+            output: None,
+            notes,
+            diff,
+            permission: if p.has("--write") {
+                Permission::Write
+            } else {
+                Permission::ReadOnly
+            },
+            draft: p.has("--draft"),
+        };
+        let json = p.has("--json");
+        let mut c = connect()?;
+        if p.has("--preview") {
+            let Response::Preview { text } = c.call(Request::HandoffPreview(spec))? else {
+                return Err(anyhow!("意外的回覆").into());
+            };
+            if json {
+                println!("{}", json!({ "text": text }));
+            } else {
+                print!("{text}");
+            }
+            return Ok(code::OK);
+        }
+        let Response::Handoff { handoff, duplicate } = c.call(Request::Handoff(spec))? else {
+            return Err(anyhow!("意外的回覆").into());
+        };
+        if !p.has("--wait") {
+            if json {
+                println!("{}", json!({ "handoff": handoff, "duplicate": duplicate }));
+            } else if duplicate {
+                println!(
+                    "已經有同樣的交接 {}（{}；同一個終端、同一個基準提交），沒有開新的",
+                    handoff.label(),
+                    handoff.state.name()
+                );
+            } else {
+                println!(
+                    "{} {}：{}",
+                    handoff.label(),
+                    handoff.state.name(),
+                    describe(&handoff)
+                );
+            }
+            return Ok(code::OK);
+        }
+        if !json {
+            eprintln!(
+                "{} {}{}，等它做完…",
+                handoff.label(),
+                handoff.state.name(),
+                if duplicate {
+                    "（已經有同樣的交接，等那一張）"
+                } else {
+                    ""
+                }
+            );
+        }
+        wait_handoff(&mut c, *handoff, timeout, json)
+    }
+
+    /// 「交給 codex（新終端）· 唯讀 · 2 個檔案 · +13 −3」。
+    fn describe(h: &plume_handoff::Handoff) -> String {
+        let to = match (&h.to, h.to_session) {
+            (plume_handoff::Target::Terminal { session }, _) => format!("交給終端 {session}"),
+            (plume_handoff::Target::New { agent }, Some(s)) => format!("交給 {agent}（終端 {s}）"),
+            (plume_handoff::Target::New { agent }, None) => format!("交給新的 {agent}"),
+        };
+        let mut parts = vec![to];
+        parts.push(match h.permission {
+            plume_handoff::Permission::ReadOnly => "唯讀".into(),
+            plume_handoff::Permission::Write => "可寫".into(),
+        });
+        if let Some(w) = &h.worktree {
+            parts.push(w.stat.to_string());
+        }
+        parts.join(" · ")
+    }
+
+    /// 等交接結束：完成時印出接手者的回覆；失敗、取消是錯誤。
+    fn wait_handoff(
+        c: &mut plume_ipc::Client,
+        mut h: plume_handoff::Handoff,
+        timeout: Option<Duration>,
+        json: bool,
+    ) -> Result<i32, Failure> {
+        use plume_handoff::State;
+        let deadline = timeout.map(|t| Instant::now() + t);
+        c.set_read_timeout(Some(Duration::from_millis(100)))?;
+        while !h.state.finished() {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(Failure(
+                    code::TIMEOUT,
+                    anyhow!("逾時，{} 還在{}", h.label(), h.state.name()),
+                ));
+            }
+            match c.recv() {
+                Ok(Envelope::Control(b)) => {
+                    if let Ok(ServerMessage::Event {
+                        event: Event::Handoff { handoff },
+                    }) = serde_json::from_slice(&b)
+                        && handoff.id == h.id
+                    {
+                        h = *handoff;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if is_timeout(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string(&h).map_err(anyhow::Error::from)?
+            );
+        }
+        match h.state {
+            State::Done => {
+                if !json {
+                    println!(
+                        "{}",
+                        h.result.as_deref().unwrap_or("（接手者沒有留下回覆）")
+                    );
+                }
+                Ok(code::OK)
+            }
+            _ => Err(anyhow!(
+                "{} {}{}",
+                h.label(),
+                h.state.name(),
+                h.error
+                    .as_deref()
+                    .map(|e| format!("：{e}"))
+                    .unwrap_or_default()
+            )
+            .into()),
+        }
+    }
+
+    fn handoff_act(action: plume_ipc::HandoffAction, args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--json"])?;
+        let [label] = p.positional.as_slice() else {
+            return Err(usage("要指名交接，例如 h-3（plume handoffs 的 ID 欄）"));
+        };
+        let id = plume_handoff::parse_label(label)
+            .ok_or_else(|| usage(format!("{label} 不是交接編號：交接編號長得像 h-3")))?;
+        let mut c = connect()?;
+        let Response::Handoff { handoff, duplicate } = c.call(Request::HandoffAct {
+            handoff: id,
+            action,
+        })?
+        else {
+            return Err(anyhow!("意外的回覆").into());
+        };
+        if p.has("--json") {
+            println!("{}", json!({ "handoff": handoff, "duplicate": duplicate }));
+        } else if duplicate {
+            println!(
+                "已經有同樣的交接 {}（{}），沒有再送",
+                handoff.label(),
+                handoff.state.name()
+            );
+        } else {
+            println!("{} {}", handoff.label(), handoff.state.name());
+        }
+        Ok(code::OK)
+    }
+
+    fn handoffs(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--json"])?;
+        // 沒有 daemon 就是沒有交接：不為了列出而啟動它。
+        let list = match plume_ipc::connect(&plume_ipc::socket_path(), "cli") {
+            Ok(mut c) => match c.call(Request::Handoffs)? {
+                Response::Handoffs { handoffs } => handoffs,
+                other => return Err(anyhow!("意外的回覆：{other:?}").into()),
+            },
+            Err(_) => Vec::new(),
+        };
+        if p.has("--json") {
+            println!(
+                "{}",
+                serde_json::to_string(&list).map_err(anyhow::Error::from)?
+            );
+            return Ok(code::OK);
+        }
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(
+            out,
+            "{:<6} {:<10} {:<5} {:<16} TASK",
+            "ID", "STATE", "FROM", "TO"
+        );
+        for h in &list {
+            let state = serde_json::to_value(h.state)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let to = match (&h.to, h.to_session) {
+                (plume_handoff::Target::Terminal { session }, _) => session.to_string(),
+                (plume_handoff::Target::New { agent }, Some(s)) => format!("{agent}:{s}"),
+                (plume_handoff::Target::New { agent }, None) => format!("{agent}:new"),
+            };
+            let task: String = h
+                .task
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect();
+            let _ = writeln!(
+                out,
+                "{:<6} {:<10} {:<5} {:<16} {}",
+                h.label(),
+                state,
+                h.from.session,
+                to,
+                task
+            );
         }
         Ok(code::OK)
     }

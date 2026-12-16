@@ -165,6 +165,9 @@ pub struct Report {
     /// 代理結束了：忘掉它上報過的一切，回到畫面判定。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
+    /// 這一輪最後的回覆（Stop hook 的 `last_assistant_message`）：交接的結果、交出者的摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// 一次工具呼叫的結果。

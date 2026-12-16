@@ -21,6 +21,7 @@ use std::path::PathBuf;
 
 pub use plume_agents::{AgentState, AgentStatus, BlockReason, Report, Source};
 pub use plume_git::{Changes, DiffStat, FileDiff};
+pub use plume_handoff::{Handoff, Spec as HandoffSpec};
 use plume_proto::SessionId;
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +31,7 @@ mod client;
 pub use client::{Client, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -235,6 +236,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         old_path: Option<String>,
     },
+    /// 開一張交接單（草稿，或直接排隊送出）。同一個交出者、同一個基準提交已經有進行中的交接時，
+    /// 不開新的，回那一張（`duplicate`）。
+    Handoff(HandoffSpec),
+    /// 接手者會收到的全文（不開交接單）。
+    HandoffPreview(HandoffSpec),
+    /// 這個工作區的交接單（依 ID）。
+    Handoffs,
+    /// 送出草稿、取消、重試。（不叫 `id`：呼叫本身的 `id` 和請求攤在同一層。）
+    HandoffAct {
+        handoff: u64,
+        action: HandoffAction,
+    },
     /// GUI 的佈局（JSON，格式由 GUI 決定；daemon 只負責存）。
     GetLayout,
     SetLayout {
@@ -315,6 +328,18 @@ pub enum Response {
     Diff {
         diff: FileDiff,
     },
+    Handoff {
+        handoff: Box<Handoff>,
+        /// 已經有一張同樣的在進行：這是那一張，沒有開新的。
+        #[serde(default)]
+        duplicate: bool,
+    },
+    Handoffs {
+        handoffs: Vec<Handoff>,
+    },
+    Preview {
+        text: String,
+    },
     Done,
 }
 
@@ -344,6 +369,18 @@ pub struct SessionInfo {
     /// 終端所在的 git 工作目錄與相對 HEAD 的變更（上次算的；不在倉庫裡是 None）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitSummary>,
+}
+
+/// 對一張交接單做的事。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffAction {
+    /// 送出草稿。
+    Send,
+    /// 取消（草稿、排隊中、已送出但接手者還沒開始）。
+    Cancel,
+    /// 重試失敗或取消的交接。
+    Retry,
 }
 
 /// 終端所在的工作目錄摘要（側欄與 `plume ls` 用；完整清單用 `Request::Changes`）。
@@ -377,6 +414,10 @@ pub enum Event {
     Agent {
         session: u64,
         status: Box<AgentStatus>,
+    },
+    /// 交接單變了（新開、狀態、結果）。
+    Handoff {
+        handoff: Box<Handoff>,
     },
     /// 終端所在的工作目錄或它的變更變了（行數沒變、內容變了也發；離開倉庫時 git 是 None）。
     Git {
@@ -482,6 +523,34 @@ mod tests {
             d.next_envelope(),
             Err(DecodeError::Malformed("missing session id"))
         );
+    }
+
+    /// 請求和呼叫的 `id` 攤在同一層：請求不能有叫 `id` 的欄位（解析不了，客戶端會一直等）。
+    #[test]
+    fn requests_do_not_clash_with_the_call_id() {
+        let spec: HandoffSpec = serde_json::from_str(
+            r#"{"from":1,"to":{"kind":"new","agent":"codex"},"task":"review"}"#,
+        )
+        .unwrap();
+        for request in [
+            Request::Handoff(spec.clone()),
+            Request::HandoffPreview(spec),
+            Request::Handoffs,
+            Request::HandoffAct {
+                handoff: 4,
+                action: HandoffAction::Retry,
+            },
+            Request::Changes { session: 2 },
+            Request::Diff {
+                session: 2,
+                path: "a.rs".into(),
+                old_path: None,
+            },
+        ] {
+            let call = Call { id: 7, request };
+            let json = serde_json::to_string(&call).unwrap();
+            assert_eq!(serde_json::from_str::<Call>(&json).unwrap(), call, "{json}");
+        }
     }
 
     #[test]

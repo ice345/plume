@@ -181,18 +181,20 @@ M3-04：計劃來自 TodoWrite 的 todos 與 Codex 的 update_plan（完成幾�
 |---|---|---|
 | M4-01 | `plume-git`：worktree 建立與清理、變更監看、diffstat 與 diff | [x] |
 | M4-02 | 詳情欄「變更」分頁 + Diff 檢視（終端主題的增刪色 + 色條 + 記號） | [x] |
-| M4-03 | 交接領域模型與狀態機：Draft → Queued → Sent → Running → Done / Failed / Cancelled | [ ] |
+| M4-03 | 交接領域模型與狀態機：Draft → Queued → Sent → Running → Done / Failed / Cancelled | [x] |
 | M4-04 | 交接單 UI：預覽、排隊、取消、重試、去重（同 `from` + 同 `head`）、結果寫回 | [ ] |
-| M4-05 | 唯讀交接：以接手代理的唯讀模式啟動 | [ ] |
+| M4-05 | 唯讀交接：以接手代理的唯讀模式啟動 | [ ] 已實作，待真實代理驗證 |
 | M4-06 | 並行執行：多代理、各自 worktree；完成後比較測試、變更、用時；採用一個 | [ ] |
 | M4-07 | 廣播：收件者確認；審計日誌 | [ ] |
-| M4-08 | CLI：`handoff` / `parallel` / `broadcast`（別名 `cue` / `divisi` / `tutti`） | [ ] |
+| M4-08 | CLI：`handoff` / `parallel` / `broadcast`（別名 `cue` / `divisi` / `tutti`） | [ ] `handoff` 完成 |
 
 **驗收**：一條 Claude Code → Codex 審閱鏈不靠複製貼上就能跑完；並行執行後能比較並採用一個結果。
 
 M4-01：新 crate `plume-git`，經 git 命令列（不連結 libgit2：使用者的 git 設定、hook、大檔案外掛都照常）。每次都帶 `--no-optional-locks`（不和使用者自己的 git 搶 index 鎖）、`core.quotepath=off`、關掉顏色與會改變輸出格式的設定，環境 `LC_ALL=C`、`GIT_TERMINAL_PROMPT=0`，不繼承 `GIT_DIR` 之類。「變更」是工作目錄相對 HEAD（還沒有提交時相對空的樹）：已追蹤的用 `diff --name-status` 與 `--numstat`（偵測改名），加上沒被忽略的未追蹤檔案（自己數行數；超過 4 MiB 或前 8000 位元組有 NUL 當成二進位）。diff 解析成區塊與行（舊、新行號），超過 2 萬行截斷。worktree：列出（`--porcelain -z`）、建立（分支名先用 `check-ref-format` 檢查、不接受 `-` 開頭）、移除。plumed：每個終端的目錄是 代理報的工作目錄 > 前景程序的工作目錄 > shell 的 > 開終端時的（`plume_pty::process_cwd`：macOS `proc_pidinfo`、Linux `/proc`）；目錄 → 倉庫快取 10 秒。輸出停下來、代理做完一步或狀態變了就標成該算，每秒的 ticker 隔至少 1.5 秒才算一次（代理連續改檔案時不會一直跑 git），在倉庫裡的終端每 30 秒也算一次；摘要（工作目錄、分支、檔案數、增刪行數）或指紋（每個變更檔案的修改時間與大小，行數沒變、內容變了也算）變了就發 `Event::Git`。協議版本 5：`Changes`、`Diff`（路徑必須是工作目錄裡的相對路徑），兩者在 spawn_blocking 裡跑、不擋住連線；`plume ls --json` 帶摘要。CLI：`plume changes [ID] [--json]`、`plume diff [ID] PATH [--json]`（在 Plume 的終端裡可以省略 ID）。
 
 M4-02：詳情欄「變更」分頁列出焦點終端的變更：倉庫名與分支、檔案數與增刪行數，每個檔案一列（記號 M/A/D/R/U/C/!、目錄淡色檔名深色、刪除的加刪除線、增刪數用終端主題的綠與紅、襯線斜體）；分頁標題帶檔案數。點檔案打開 diff：詳情欄加寬到 620px，每行舊、新行號，新增與刪除用終端主題的底色（Plume Light `#DDF6E9` / `#FFE5E9`，Plume Dark `#123B32` / `#49222F`），另有左側色條與 + / − 記號，不只靠顏色；區塊標頭用主聲部的淡底。只畫看得見的行（`uniform_list`）。收到 `Event::Git` 時清單與打開的 diff 都重新拿，檔案不在清單上了就回到清單。截圖用 `PLUME_SHOW_DIFF=<路徑>` 打開一個檔案（不送點擊）。實測（暫存倉庫，晨與夜兩種光線）：改名、刪除、未追蹤都列對；在終端裡改檔案後 diff 約 2 秒內更新。還沒有：水平捲動（長行截斷）、語法上色、逐字差異、鍵盤在清單裡移動。
+
+M4-03：新 crate `plume-handoff`（只有邏輯）：交接單（交出者、接手者、工作目錄與分支、基準提交、變更的檔案、任務、驗收條件、上下文、權限、狀態、結果）、狀態機、去重、接手者收到的全文。plumed（`server/handoff.rs`）：開單時取交出者的工作目錄、git 狀態與它最後的回覆（Stop hook 的 `last_assistant_message`，Claude Code 2.1.47 起與 Codex 都有；`plume report --message` 也可以給）；同一個交出者、同一個基準提交已經有排隊中、已送出或進行中的交接時不開新的，回那一張。送出：交給開著的終端時，接手的代理空閒、做完或出錯時把全文用 bracketed paste 貼進輸入框（拿掉控制字元，ESC 不能提早結束貼上），0.3 秒後按 Enter；它在忙或已經在接另一張就繼續排隊（每秒再看）。交給新的代理時，用檢測清單的 `start` 在交出者的工作目錄、經和交出者同一種 shell 啟動，全文是第一個參數（放在選項前面）；唯讀交接加上 `readonly`：Claude Code `--permission-mode default --disallowedTools Edit,Write,NotebookEdit`（不管使用者預設的模式，每個操作都要問、沒有編輯工具），Codex `--sandbox read-only`。之後依接手者仲裁後的狀態推進：開始工作或等你 → 進行中；送出之後的完成 → 完成，最後的回覆寫回交接單；出錯、被中斷（拒絕即停、Esc）、代理結束、終端結束 → 失敗。草稿、排隊中、已送出可以取消；失敗與取消的可以重試（同一張單，第幾次加一）。存在資料庫第 3 版的 `handoffs`（JSON）；daemon 重啟時沒結束的標成失敗（會話換了），草稿留著。協議版本 6：`Handoff`、`HandoffPreview`、`Handoffs`、`HandoffAct`、`Event::Handoff`。全文寫中文，變更用「修改、未追蹤」之類的字（git 的 U 是衝突，不用記號），結尾請接手者用幾句話總結。實測找到：`HandoffAct` 原本有叫 `id` 的欄位，和呼叫本身攤在同一層的 `id` 撞名，daemon 解析失敗、回覆給 0 號呼叫，客戶端一直等——改名，解析失敗時盡量回給那個呼叫，加了每種請求都能來回的測試。
 
 ---
 
@@ -254,3 +256,5 @@ M4-02：詳情欄「變更」分頁列出焦點終端的變更：倉庫名與分
 - 發現 daemon 重啟後開著的 Plume 不會自動重連（M2-02 原本寫「屬於 M2-06」但沒做），移到 M5-03。
 - 使用者手測通過：輸入法、快捷鍵、滑鼠。通知橫幅還沒實際跳過。
 - M4 開始。M4-01（`plume-git`、plumed 的變更監看、協議版本 5、`plume changes` / `plume diff`）與 M4-02（「變更」分頁與 Diff 檢視）完成。實測發現只比較增刪行數會漏掉「行數不變、內容變了」的修改，改為同時比對檔案指紋，加了回歸測試。
+- M4-03 完成：交接單、狀態機、去重、送出（貼進開著的代理，或在交出者的目錄啟動新的代理）、依接手者的狀態推進、結果寫回、存檔。CLI `plume handoff`（別名 `cue`）/ `plume handoffs` / `plume handoff send|cancel|retry`；`--wait` 等接手者做完並印出它的回覆，讓代理自己就能跑審閱鏈。用假的代理測過整條流程；真的 Claude Code / Codex 還沒跑（需要使用者同意）。
+- CI：plume-git 在 Windows 上把 `\\?\C:\…` 形式的路徑交給 git，git 不認得；傳給 git 前拿掉這個前綴。

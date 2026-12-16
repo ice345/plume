@@ -76,6 +76,17 @@ GUI 的詳情欄「變更」分頁依檔案列出，點一個檔案看 diff。�
 plume changes $id          # README.md  +3 −1 …（在 Plume 的終端裡可以省略 ID）
 plume diff $id src/lib.rs  # 一個檔案相對 HEAD 的 diff；--json 給程式用
 ```
+
+交接（M4）：把一段工作交給另一個代理，不用複製貼上。交接單帶著工作目錄、分支、基準提交、變更的檔案、
+交出者最後的回覆、任務與驗收條件；預設唯讀。接手者空下來時才送，做完時它的回覆寫回交接單。
+
+```sh
+plume handoff $id --to codex --task "審閱 auth 的修改" --accept "指出會讓測試失敗的地方" --preview  # 先看全文
+plume handoff $id --to codex --task "審閱 auth 的修改" --wait     # 在這個目錄開新的 Codex（唯讀沙盒），等它的回覆
+plume cue --to 3 --task "接著寫測試" --write                      # 在 Plume 的終端裡：交給終端 3 裡的代理
+plume handoffs                                                   # h-1 done 1 codex:4 審閱 auth 的修改
+plume handoff retry h-2                                          # 失敗或取消的重試；草稿用 send，排隊中的用 cancel
+```
 `PLUME_NOTIFY=dock` 只用 Dock、`off` 都不要。
 daemon 重啟前還在跑的代理：終端待續時寫著「Enter 接回 claude」，重新開始時在代理的工作目錄執行 `claude --resume <會話>`
 （Codex 是 `codex resume <會話>`），代理結束後回到原來的 shell。代理正常結束的終端照原樣重新開始。打包成 .app 之前，橫幅經 `osascript` 送出（通知中心記在「工序指令編寫程式」名下）。
@@ -105,6 +116,7 @@ Codex 只執行信任過的 hook：裝好後第一次啟動 Codex 會出現「Ho
 | `plume-store` | 持久資料：工作區、終端、筆記（SQLite）與回滾快照（zstd） | — |
 | `plume-agents` | 代理狀態：OSC 7501 嗅探、hook 載荷、狀態仲裁 | — |
 | `plume-git` | 經 git 命令列：相對 HEAD 的變更、diff 解析、worktree | — |
+| `plume-handoff` | 交接單、狀態機、去重、接手者收到的全文 | — |
 | `plume-daemon` | `plumed`：持有所有會話、多客戶端、保存與還原、LaunchAgent | — |
 | `plume-term-view` | GPUI 終端元素：網格、游標、輸入法、鍵盤編碼、終端主題 | ✓ |
 | `plume-app` | GUI 與 `plume` 命令列 | ✓ |

@@ -23,6 +23,7 @@ plume-daemon = { path = "crates/plume-daemon" }
 plume-store = { path = "crates/plume-store" }
 plume-agents = { path = "crates/plume-agents" }
 plume-git = { path = "crates/plume-git" }
+plume-handoff = { path = "crates/plume-handoff" }
 # 上游 master（尚未發佈到 crates.io）：對準官方 libghostty-vt 1.0.2 穩定 ABI，連結 GHOSTTY_DIR 的靜態庫。
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "0d92d01ea5da465961d82f33a3eacbdb40b38a56", default-features = false }
 portable-pty = "0.9"

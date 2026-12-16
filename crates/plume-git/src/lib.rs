@@ -60,6 +60,20 @@ impl Status {
             Self::Conflicted => "!",
         }
     }
+
+    /// 寫給人（與代理）看的名字：記號在 git 裡的意思不一樣（git 的 U 是衝突）。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Added => "新增",
+            Self::Modified => "修改",
+            Self::Deleted => "刪除",
+            Self::Renamed => "改名",
+            Self::Copied => "複製",
+            Self::TypeChanged => "類型改變",
+            Self::Untracked => "未追蹤",
+            Self::Conflicted => "衝突",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,10 +181,22 @@ pub struct Worktree {
     pub prunable: bool,
 }
 
+/// 給 git 的路徑：Windows 的 `canonicalize` 給的是 `\\?\C:\…`，git 不認得，拿掉這個前綴
+/// （`\\?\UNC\…` 之類的不動）。
+fn plain(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return std::borrow::Cow::Owned(PathBuf::from(rest));
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
 fn git(dir: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C")
-        .arg(dir)
+        .arg(plain(dir).as_ref())
         .args([
             "--no-optional-locks",
             "-c",
@@ -337,6 +363,24 @@ impl Repo {
         Ok(Changes { head, files })
     }
 
+    /// 已追蹤的檔案相對 HEAD 的完整 diff（統一格式的文字，交接時帶給接手的代理）。
+    /// 未追蹤的檔案不在裡面（變更清單裡有）。
+    pub fn patch(&self) -> Result<String> {
+        let head = self.head()?;
+        let base = self.base(&head)?;
+        let mut c = git(&self.root);
+        c.args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-M",
+            "-U3",
+            &base,
+            "--",
+        ]);
+        Ok(String::from_utf8_lossy(&run(c)?).into_owned())
+    }
+
     /// 一個檔案相對 HEAD 的 diff（未追蹤的檔案整個是新增）。`old_path`：改名前的路徑。
     pub fn diff(&self, path: &str, old_path: Option<&str>) -> Result<FileDiff> {
         let head = self.head()?;
@@ -404,7 +448,7 @@ impl Repo {
         }
         let mut c = git(&self.root);
         c.args(["worktree", "add", "--quiet", "-b", branch])
-            .arg(path)
+            .arg(plain(path).as_ref())
             .arg(base.unwrap_or("HEAD"));
         run(c)?;
         Repo::discover(path)?.ok_or_else(|| anyhow!("{} 不是工作目錄", path.display()))
@@ -417,7 +461,7 @@ impl Repo {
         if force {
             c.arg("--force");
         }
-        c.arg(path);
+        c.arg(plain(path).as_ref());
         run(c)?;
         Ok(())
     }
@@ -816,6 +860,14 @@ mod tests {
             ]
         );
 
+        // 整個工作目錄的 diff（交接用）：已追蹤的檔案，含 a/ b/ 前綴。
+        let patch = repo.patch().unwrap();
+        assert!(
+            patch.starts_with("diff --git a/src/a.rs b/src/a.rs\n"),
+            "{patch}"
+        );
+        assert!(patch.contains("\n-    1\n+    2\n"));
+
         // 未追蹤的檔案：整個是新增。
         write(&dir, "new.md", "one\ntwo");
         let d = repo.diff("new.md", None).unwrap();
@@ -889,6 +941,22 @@ mod tests {
         repo.remove_worktree(&wt_path, true).unwrap();
         assert!(!wt_path.exists());
         assert_eq!(repo.worktrees().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn verbatim_windows_paths_are_plain_for_git() {
+        assert_eq!(plain(Path::new("/tmp/x")).as_ref(), Path::new("/tmp/x"));
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                plain(Path::new(r"\\?\C:\Users\a")).as_ref(),
+                Path::new(r"C:\Users\a")
+            );
+            assert_eq!(
+                plain(Path::new(r"\\?\UNC\server\share")).as_ref(),
+                Path::new(r"\\?\UNC\server\share")
+            );
+        }
     }
 
     #[test]

@@ -136,7 +136,12 @@ pub fn report(agent: Agent, input: &Value) -> Report {
             "idle_prompt" => r.state = Some(AgentState::Idle),
             _ => {}
         },
-        "Stop" => r.state = Some(AgentState::Done),
+        "Stop" => {
+            r.state = Some(AgentState::Done);
+            r.message = s(input, "last_assistant_message")
+                .map(clip_message)
+                .filter(|m| !m.is_empty());
+        }
         "StopFailure" => {
             r.state = Some(AgentState::Errored);
             r.detail = s(input, "error").map(clip);
@@ -159,6 +164,17 @@ fn is_question_tool(tool: &str) -> bool {
 }
 
 /// 截成一行、最多 80 個字。
+/// 最後的回覆最多留這麼多字元（交接單上的結果）。
+pub const MAX_MESSAGE: usize = 8000;
+
+fn clip_message(text: &str) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(MAX_MESSAGE) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_owned(),
+    }
+}
+
 fn clip(text: &str) -> String {
     let line = text
         .lines()
@@ -566,6 +582,23 @@ mod tests {
             report(Agent::Codex, &json!({"hook_event_name": "Stop"})).state,
             Some(AgentState::Done)
         );
+        // 最後的回覆（交接的結果）：整段留著，只修掉頭尾空白、太長的截斷。
+        let r = report(
+            Agent::Codex,
+            &json!({"hook_event_name": "Stop", "last_assistant_message": "  看過了。\n\n兩個問題：…\n"}),
+        );
+        assert_eq!(r.message.as_deref(), Some("看過了。\n\n兩個問題：…"));
+        let long = "字".repeat(MAX_MESSAGE + 5);
+        let r = report(
+            Agent::Claude,
+            &json!({"hook_event_name": "Stop", "last_assistant_message": long}),
+        );
+        assert_eq!(r.message.unwrap().chars().count(), MAX_MESSAGE + 1);
+        let r = report(
+            Agent::Claude,
+            &json!({"hook_event_name": "Stop", "last_assistant_message": "  "}),
+        );
+        assert_eq!(r.message, None);
     }
 
     #[test]

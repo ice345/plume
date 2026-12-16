@@ -25,6 +25,10 @@ struct ManifestToml {
     #[serde(default)]
     resume: Vec<String>,
     #[serde(default)]
+    start: Vec<String>,
+    #[serde(default)]
+    readonly: Vec<String>,
+    #[serde(default)]
     rules: Vec<RuleToml>,
 }
 
@@ -67,6 +71,8 @@ pub struct Manifest {
     processes: Vec<String>,
     signature: Option<Regex>,
     resume: Vec<String>,
+    start: Vec<String>,
+    readonly: Vec<String>,
     rules: Vec<Rule>,
 }
 
@@ -148,8 +154,13 @@ impl Manifest {
         if !m.resume.is_empty() && !m.resume.iter().any(|a| a.contains("{session}")) {
             return Err(format!("{} 的 resume 沒有 {{session}}", m.name));
         }
+        if !m.start.is_empty() && !m.start.iter().any(|a| a == "{prompt}") {
+            return Err(format!("{} 的 start 沒有 {{prompt}}", m.name));
+        }
         Ok(Self {
             resume: m.resume,
+            start: m.start,
+            readonly: m.readonly,
             signature: match &m.signature {
                 Some(s) => {
                     Some(Regex::new(s).map_err(|e| format!("{} 的 signature：{e}", m.name))?)
@@ -173,6 +184,29 @@ impl Manifest {
                 .map(|a| a.replace("{session}", session))
                 .collect(),
         )
+    }
+
+    /// 交接給新的代理：啟動它、全文是第一個指示的命令列（argv）。`readonly`：用它的唯讀模式。
+    /// 清單沒寫時是 None。
+    pub fn start(&self, prompt: &str, readonly: bool) -> Option<Vec<String>> {
+        if self.start.is_empty() {
+            return None;
+        }
+        let mut argv: Vec<String> = self
+            .start
+            .iter()
+            .map(|a| {
+                if a == "{prompt}" {
+                    prompt.to_owned()
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        if readonly {
+            argv.extend(self.readonly.iter().cloned());
+        }
+        Some(argv)
     }
 
     /// 前景程序名是不是這個代理。
@@ -356,6 +390,36 @@ all = ['busy']
             assert_eq!(c.resume(bad), None, "{bad}");
         }
         assert!(Manifest::parse("name = \"x\"\nresume = [\"x\"]\n").is_err());
+    }
+
+    #[test]
+    fn handoffs_start_agents_with_the_prompt_first() {
+        let d = Detector::builtin();
+        let c = d.manifest("claude").unwrap();
+        assert_eq!(
+            c.start("review it", false).unwrap(),
+            ["claude", "review it"]
+        );
+        assert_eq!(
+            c.start("review it", true).unwrap(),
+            [
+                "claude",
+                "review it",
+                "--permission-mode",
+                "default",
+                "--disallowedTools",
+                "Edit,Write,NotebookEdit"
+            ]
+        );
+        assert_eq!(
+            d.manifest("codex").unwrap().start("x", true).unwrap(),
+            ["codex", "x", "--sandbox", "read-only"]
+        );
+        assert!(Manifest::parse("name = \"x\"\nstart = [\"x\"]\n").is_err());
+        assert_eq!(
+            Manifest::parse("name = \"x\"\n").unwrap().start("p", true),
+            None
+        );
     }
 
     #[test]

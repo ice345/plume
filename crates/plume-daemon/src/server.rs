@@ -15,6 +15,8 @@
 //! `PLUME_RECORD=<目錄>` 時，hook 或協議改變狀態後 0.6 秒錄下畫面，以那個狀態為標註
 //! （黃金測試的 recorded 樣本；內容是使用者的畫面，留在本機，由使用者決定要不要分享）。
 
+mod handoff;
+
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::future::Future;
@@ -109,6 +111,10 @@ struct State {
     agent_commands: HashMap<String, String>,
     /// 目錄 → git 工作目錄的快取。
     repos: crate::gitwatch::Repos,
+    /// 交接單（M4-03）。
+    handoffs: Mutex<handoff::Book>,
+    /// 正在送出排隊中的交接（同時只有一個）。
+    dispatching: AtomicBool,
 }
 
 // 接回代理時，原來的程式是這些 shell 就經它執行（`-l -c '…; exec <shell> -l'`）。
@@ -180,6 +186,8 @@ struct Agent {
     arbiter: Arbiter,
     /// 代理上報時終端的前景程序。之後前景回到 shell，就表示代理不在了（當掉、或沒有結束的 hook）。
     foreground: Option<u32>,
+    /// 代理這一輪最後的回覆（Stop hook）：交接的結果、交出者的摘要。新的一輪開始時清掉。
+    last_message: Option<String>,
 }
 
 /// 重新開始一個會話需要的東西。
@@ -512,6 +520,11 @@ impl State {
             if !report.ended && source != Source::Screen {
                 a.foreground = fg;
             }
+            if let Some(m) = &report.message {
+                a.last_message = Some(m.clone());
+            } else if report.state == Some(AgentState::Working) && source != Source::Screen {
+                a.last_message = None;
+            }
             let before = (a.arbiter.status().state, a.arbiter.status().reason);
             let changed = a.arbiter.apply(source, report, now_ms(), &self.request_ids);
             (changed, before, a.arbiter.status().clone())
@@ -820,6 +833,8 @@ impl State {
                 path,
                 old_path,
             } => self.git_diff(session, &path, old_path.as_deref()),
+            Request::Handoff(spec) => self.handoff_create(spec),
+            Request::HandoffPreview(spec) => self.handoff_preview(spec),
             other => bail!("不是要另外執行的呼叫：{other:?}"),
         }
     }
@@ -854,6 +869,7 @@ impl State {
     fn publish(&self, id: u64, e: &Entry) {
         let status = e.agent.lock().unwrap().arbiter.status().clone();
         self.persist_agent(e, &status);
+        self.observe_handoffs(id, e, &status);
         let _ = self.events.send(Event::Agent {
             session: id,
             status: Box::new(status),
@@ -923,6 +939,10 @@ impl State {
                     tokio::task::spawn_blocking(move || state.detect(id, false));
                 }
             }
+            // 排隊中的交接：接手者空下來了就送。
+            if self.handoffs.lock().unwrap().has_queued() {
+                self.kick();
+            }
         }
     }
 
@@ -990,6 +1010,7 @@ impl State {
                     // daemon 結束時程式是被我們結束的，終端下次是「待續」：不告訴客戶端它結束或關了，
                     // 不然 Plume 會把面板拿掉（最後一個面板拿掉就整個退出）。
                     if !self.stopping.load(Ordering::Relaxed) {
+                        self.handoff_target_gone(session.0);
                         let _ = self.events.send(Event::SessionExited {
                             session: session.0,
                             code,
@@ -1091,7 +1112,7 @@ impl Daemon {
         self
     }
 
-    /// 接回某個代理時改用這個執行檔（測試用：不要真的執行代理）。
+    /// 接回或交接給新的某個代理時改用這個執行檔（測試用：不要真的執行代理）。
     pub fn agent_command(mut self, agent: &str, program: &str) -> Self {
         self.agent_commands.insert(agent.into(), program.into());
         self
@@ -1145,10 +1166,17 @@ impl Daemon {
             record: self.record.clone(),
             agent_commands: self.agent_commands.clone(),
             repos: Default::default(),
+            handoffs: Mutex::default(),
+            dispatching: AtomicBool::new(false),
         });
         let restored = {
             let state = state.clone();
-            tokio::task::spawn_blocking(move || state.restore()).await?
+            tokio::task::spawn_blocking(move || {
+                let n = state.restore();
+                state.load_handoffs();
+                n
+            })
+            .await?
         };
         tokio::spawn(state.clone().pump(ev_rx));
         tokio::spawn(state.clone().saver(self.save_every));
@@ -1268,7 +1296,12 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
             let call: Call = match serde_json::from_slice(&bytes) {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = ctl_tx.send(reply(0, Reply::Error(format!("無法解析的呼叫：{e}"))));
+                    // 回給那個呼叫（讀得出它的 id 的話），不然客戶端會一直等。
+                    let id = serde_json::from_slice::<serde_json::Value>(&bytes)
+                        .ok()
+                        .and_then(|v| v.get("id")?.as_u64())
+                        .unwrap_or(0);
+                    let _ = ctl_tx.send(reply(id, Reply::Error(format!("無法解析的呼叫：{e}"))));
                     continue;
                 }
             };
@@ -1313,7 +1346,9 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     Some(_),
                     request @ (Request::Answer { .. }
                     | Request::Changes { .. }
-                    | Request::Diff { .. }),
+                    | Request::Diff { .. }
+                    | Request::Handoff(_)
+                    | Request::HandoffPreview(_)),
                 ) => {
                     let state = state.clone();
                     let ctl_tx = ctl_tx.clone();
@@ -1438,9 +1473,13 @@ fn handle(
             state.seen(session)?;
             Response::Done
         }
-        Request::Answer { .. } | Request::Changes { .. } | Request::Diff { .. } => {
-            unreachable!("handled by the caller")
-        }
+        Request::Answer { .. }
+        | Request::Changes { .. }
+        | Request::Diff { .. }
+        | Request::Handoff(_)
+        | Request::HandoffPreview(_) => unreachable!("handled by the caller"),
+        Request::Handoffs => state.handoff_list(),
+        Request::HandoffAct { handoff, action } => state.handoff_act(handoff, action)?,
         Request::GetLayout => Response::Layout {
             layout: state.get_layout(),
         },

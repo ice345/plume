@@ -13,6 +13,11 @@ processes = ["claude"]
 signature = '(?i)claude'
 # daemon 重啟後接回代理的會話（`{session}` 換成 hook 報的會話 ID，在代理的工作目錄執行）。
 resume = ["claude", "--resume", "{session}"]
+# 交接給新的 Claude Code：全文是第一個指示（`{prompt}`，在交出者的工作目錄執行）。
+# 唯讀交接再加上 readonly：每個操作都要問（不管使用者預設的模式），而且沒有編輯檔案的工具。
+# 全文放在選項前面：--disallowedTools 會把後面的參數都當成工具名。
+start = ["claude", "{prompt}"]
+readonly = ["--permission-mode", "default", "--disallowedTools", "Edit,Write,NotebookEdit"]
 
 [[rules]]
 state = "blocked"

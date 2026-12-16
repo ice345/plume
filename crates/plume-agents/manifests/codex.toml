@@ -4,6 +4,9 @@ name = "codex"
 processes = ["codex"]
 signature = '(?i)codex'
 resume = ["codex", "resume", "{session}"]
+# 交接給新的 Codex：全文是第一個指示。唯讀交接用唯讀沙盒（要改檔案時它會請求提升權限）。
+start = ["codex", "{prompt}"]
+readonly = ["--sandbox", "read-only"]
 
 [[rules]]
 state = "blocked"

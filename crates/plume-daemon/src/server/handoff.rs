@@ -1,0 +1,513 @@
+//! 交接（M4-03）：開單、去重、等接手者空下來再送、依接手者的狀態推進、寫回結果、存檔。
+//!
+//! - 交給開著的終端：接手的代理空閒、做完或出錯（停在輸入框）時，把全文用 bracketed paste
+//!   貼進它的輸入框，再按 Enter。它在忙（執行中、等你）或已經在接另一張交接時繼續排隊。
+//! - 交給新代理：在交出者的工作目錄開一個終端，用檢測清單的 `start`（唯讀時加上 `readonly`）
+//!   經登入 shell 啟動它（代理結束後回到 shell），全文是第一個指示。
+//! - 接手者的狀態（仲裁後）推進交接單：開始工作 → 進行中；完成 → 完成，它最後的回覆
+//!   （Stop hook 的 `last_assistant_message`）是結果；出錯、被中斷、結束 → 失敗。
+//! - daemon 重新啟動時，沒結束的交接標成失敗（會話換了，可以重試）；草稿留著。
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use plume_agents::{AgentState, AgentStatus};
+use plume_handoff::{DiffMode, Handoff, Permission, Seen, Sender, Spec, State as Step, Target};
+use plume_ipc::{Event, HandoffAction, Response, SpawnRequest};
+
+use super::{Entry, SHELLS, State, now_ms, sh_quote};
+
+/// 貼上全文到按 Enter 之間等多久（代理的輸入框要先收完貼上的內容）。
+const SUBMIT_DELAY: Duration = Duration::from_millis(300);
+
+/// 這個 daemon 的交接單。
+#[derive(Default)]
+pub(super) struct Book {
+    map: BTreeMap<u64, Handoff>,
+    /// 下一張的 ID（從資料庫的最大值加一開始）。
+    next: u64,
+}
+
+impl Book {
+    fn next_id(&self) -> u64 {
+        self.next.max(1)
+    }
+
+    pub(super) fn has_queued(&self) -> bool {
+        self.map.values().any(|h| h.state == Step::Queued)
+    }
+}
+
+fn state_name(s: Step) -> &'static str {
+    match s {
+        Step::Draft => "draft",
+        Step::Queued => "queued",
+        Step::Sent => "sent",
+        Step::Running => "running",
+        Step::Done => "done",
+        Step::Failed => "failed",
+        Step::Cancelled => "cancelled",
+    }
+}
+
+/// 貼進終端的文字：拿掉控制字元（ESC 會提早結束 bracketed paste），換行照真的終端送 CR。
+fn paste_bytes(text: &str) -> Vec<u8> {
+    let body: String = text
+        .chars()
+        .filter_map(|c| match c {
+            '\n' => Some('\r'),
+            '\t' => Some('\t'),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    let mut out = b"\x1b[200~".to_vec();
+    out.extend_from_slice(body.as_bytes());
+    out.extend_from_slice(b"\x1b[201~");
+    out
+}
+
+impl State {
+    /// daemon 啟動時讀回交接單。沒結束的（排隊、已送出、進行中）被這次重啟打斷了：標成失敗。
+    pub(super) fn load_handoffs(&self) {
+        let Some((rows, last)) = self.with_store("讀取交接", |s| {
+            Ok((s.handoffs(self.workspace)?, s.last_handoff_id()?))
+        }) else {
+            return;
+        };
+        let now = now_ms();
+        let mut failed = Vec::new();
+        {
+            let mut book = self.handoffs.lock().unwrap();
+            book.next = last.max(0) as u64 + 1;
+            for (id, body) in rows {
+                match serde_json::from_str::<Handoff>(&body) {
+                    Ok(mut h) => {
+                        if h.fail("plumed 重新啟動，交接中斷了", now) {
+                            failed.push(h.clone());
+                        }
+                        book.map.insert(h.id, h);
+                    }
+                    Err(e) => log::warn!("交接 h-{id} 讀不出來：{e}"),
+                }
+            }
+        }
+        for h in failed {
+            self.save_handoff(&h);
+        }
+    }
+
+    fn save_handoff(&self, h: &Handoff) {
+        match serde_json::to_string(h) {
+            Ok(body) => {
+                self.with_store("記下交接", |s| {
+                    s.save_handoff(self.workspace, h.id as i64, state_name(h.state), &body)
+                });
+            }
+            Err(e) => log::warn!("交接 {} 存不下來：{e}", h.label()),
+        }
+    }
+
+    /// 存下來、告訴客戶端。
+    fn announce(&self, h: &Handoff) {
+        if self.stopping.load(Ordering::Relaxed) {
+            return;
+        }
+        self.save_handoff(h);
+        log::info!(
+            "交接 {}：{}{}",
+            h.label(),
+            h.state.name(),
+            h.error
+                .as_deref()
+                .map(|e| format!("（{e}）"))
+                .unwrap_or_default()
+        );
+        let _ = self.events.send(Event::Handoff {
+            handoff: Box::new(h.clone()),
+        });
+    }
+
+    /// 改一張交接單；`f` 回傳 true（有改）才存檔、通知。
+    fn update_handoff(&self, id: u64, f: impl FnOnce(&mut Handoff) -> bool) {
+        let h = {
+            let mut book = self.handoffs.lock().unwrap();
+            let Some(h) = book.map.get_mut(&id) else {
+                return;
+            };
+            if !f(h) {
+                return;
+            }
+            h.clone()
+        };
+        self.announce(&h);
+    }
+
+    /// 依要求組出交接單（阻塞：跑 git）。不放進簿子。
+    fn build_handoff(&self, id: u64, spec: &Spec) -> Result<Handoff> {
+        if spec.task.trim().is_empty() {
+            bail!("交接要寫任務");
+        }
+        let from = self.entry(spec.from)?;
+        match &spec.to {
+            Target::Terminal { session } => {
+                if *session == spec.from {
+                    bail!("不能交給自己");
+                }
+                let to = self.entry(*session)?;
+                if to.agent.lock().unwrap().arbiter.status().agent.is_none() {
+                    bail!("終端 {session} 裡沒有代理：要交給新的代理，指名 claude 或 codex");
+                }
+            }
+            Target::New { agent } => {
+                let startable = self
+                    .detector
+                    .manifest(agent)
+                    .is_some_and(|m| m.start("", false).is_some());
+                if !startable {
+                    bail!("不知道怎麼啟動 {agent}");
+                }
+            }
+        }
+        let (agent, summary) = {
+            let a = from.agent.lock().unwrap();
+            (a.arbiter.status().agent.clone(), a.last_message.clone())
+        };
+        let cwd = self.session_dir(&from);
+        let worktree = match cwd.as_deref().and_then(|d| self.repos.find(d)) {
+            Some(repo) => {
+                let ch = repo.changes()?;
+                Some(plume_handoff::Worktree {
+                    root: repo.root().to_path_buf(),
+                    branch: ch.head.branch.clone(),
+                    head: ch.head.sha.clone(),
+                    stat: ch.stat(),
+                    files: ch.files,
+                })
+            }
+            None => None,
+        };
+        let sender = Sender {
+            session: spec.from,
+            terminal: from.terminal,
+            agent,
+        };
+        Ok(Handoff::new(
+            id,
+            spec,
+            sender,
+            cwd,
+            worktree,
+            summary,
+            now_ms(),
+        ))
+    }
+
+    /// 開一張交接單（阻塞）。已經有同樣的在進行就回那一張。
+    pub(super) fn handoff_create(self: &Arc<Self>, spec: Spec) -> Result<Response> {
+        let id = self.handoffs.lock().unwrap().next_id();
+        let mut h = self.build_handoff(id, &spec)?;
+        {
+            let mut book = self.handoffs.lock().unwrap();
+            if !spec.draft
+                && let Some(d) = h.duplicate(book.map.values())
+            {
+                return Ok(Response::Handoff {
+                    handoff: Box::new(book.map[&d].clone()),
+                    duplicate: true,
+                });
+            }
+            // 跑 git 的時候別的交接可能用掉了這個 ID。
+            h.id = book.next_id();
+            book.next = h.id + 1;
+            book.map.insert(h.id, h.clone());
+        }
+        self.announce(&h);
+        self.kick();
+        Ok(Response::Handoff {
+            handoff: Box::new(h),
+            duplicate: false,
+        })
+    }
+
+    /// 接手者會收到的全文（阻塞）。
+    pub(super) fn handoff_preview(&self, spec: Spec) -> Result<Response> {
+        let id = self.handoffs.lock().unwrap().next_id();
+        let h = self.build_handoff(id, &spec)?;
+        let diff = self.handoff_diff(&h);
+        Ok(Response::Preview {
+            text: h.prompt(diff.as_deref()),
+        })
+    }
+
+    pub(super) fn handoff_list(&self) -> Response {
+        Response::Handoffs {
+            handoffs: self
+                .handoffs
+                .lock()
+                .unwrap()
+                .map
+                .values()
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub(super) fn handoff_act(
+        self: &Arc<Self>,
+        id: u64,
+        action: HandoffAction,
+    ) -> Result<Response> {
+        let now = now_ms();
+        let h = {
+            let mut book = self.handoffs.lock().unwrap();
+            let mut h = book
+                .map
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| anyhow!("沒有交接 h-{id}"))?;
+            match action {
+                HandoffAction::Cancel => h.cancel(now)?,
+                HandoffAction::Send | HandoffAction::Retry => {
+                    match (action, h.state) {
+                        (HandoffAction::Send, Step::Draft) => {}
+                        (HandoffAction::Retry, Step::Failed | Step::Cancelled) => {}
+                        (HandoffAction::Send, _) => {
+                            bail!("{} 不是草稿（失敗或取消的用重試）", h.label())
+                        }
+                        _ => bail!("{} {}，不能重試", h.label(), h.state.name()),
+                    }
+                    if let Some(d) = h.duplicate(book.map.values()) {
+                        return Ok(Response::Handoff {
+                            handoff: Box::new(book.map[&d].clone()),
+                            duplicate: true,
+                        });
+                    }
+                    h.queue(now)?;
+                }
+            }
+            book.map.insert(id, h.clone());
+            h
+        };
+        self.announce(&h);
+        if h.state == Step::Queued {
+            self.kick();
+        }
+        Ok(Response::Handoff {
+            handoff: Box::new(h),
+            duplicate: false,
+        })
+    }
+
+    /// 在背景送出排隊中的交接。
+    pub(super) fn kick(self: &Arc<Self>) {
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || state.dispatch());
+    }
+
+    /// 把排隊中的交接送出去（阻塞：可能跑 git、等貼上完成）。同時只有一個在送。
+    fn dispatch(self: &Arc<Self>) {
+        if self.dispatching.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let queued: Vec<u64> = {
+            let book = self.handoffs.lock().unwrap();
+            book.map
+                .values()
+                .filter(|h| h.state == Step::Queued)
+                .map(|h| h.id)
+                .collect()
+        };
+        for id in queued {
+            if let Err(e) = self.send_handoff(id) {
+                self.update_handoff(id, |h| h.fail(format!("{e:#}"), now_ms()));
+            }
+        }
+        self.dispatching.store(false, Ordering::Release);
+    }
+
+    /// 完整的 diff（只有要帶的時候）。
+    fn handoff_diff(&self, h: &Handoff) -> Option<String> {
+        if h.context.diff != DiffMode::Full {
+            return None;
+        }
+        let root = &h.worktree.as_ref()?.root;
+        self.repos.find(root)?.patch().ok()
+    }
+
+    /// 送出一張排隊中的交接。接手者在忙就留著（Ok）；送不出去是 Err（交接失敗）。
+    fn send_handoff(self: &Arc<Self>, id: u64) -> Result<()> {
+        let Some(h) = self.handoffs.lock().unwrap().map.get(&id).cloned() else {
+            return Ok(());
+        };
+        if h.state != Step::Queued {
+            return Ok(());
+        }
+        match &h.to {
+            Target::Terminal { session } => self.paste_handoff(&h, *session),
+            Target::New { agent } => self.start_handoff(&h, agent),
+        }
+    }
+
+    fn paste_handoff(&self, h: &Handoff, session: u64) -> Result<()> {
+        let e = self
+            .entry(session)
+            .map_err(|_| anyhow!("接手的終端 {session} 不在了"))?;
+        let st = e.session.status();
+        if st.pending || st.exit_code.is_some() {
+            bail!("接手的終端 {session} 已經結束");
+        }
+        let status = e.agent.lock().unwrap().arbiter.status().clone();
+        if status.agent.is_none() {
+            bail!("接手的終端 {session} 裡沒有代理了");
+        }
+        if matches!(status.state, AgentState::Working | AgentState::Blocked) {
+            return Ok(());
+        }
+        // 一次只接一張：前一張還沒結束就等。
+        let busy = self.handoffs.lock().unwrap().map.values().any(|o| {
+            o.id != h.id
+                && o.to_session == Some(session)
+                && matches!(o.state, Step::Sent | Step::Running)
+        });
+        if busy {
+            return Ok(());
+        }
+        let text = h.prompt(self.handoff_diff(h).as_deref());
+        // 先記成已送出（之後的狀態才算數），再貼上；這之間被取消就不送。
+        let mut sent = false;
+        self.update_handoff(h.id, |x| {
+            sent = x.state == Step::Queued && x.sent(session, now_ms()).is_ok();
+            sent
+        });
+        if !sent {
+            return Ok(());
+        }
+        e.session.input(paste_bytes(&text));
+        std::thread::sleep(SUBMIT_DELAY);
+        e.session.input(b"\r".to_vec());
+        Ok(())
+    }
+
+    fn start_handoff(self: &Arc<Self>, h: &Handoff, agent: &str) -> Result<()> {
+        let m = self
+            .detector
+            .manifest(agent)
+            .ok_or_else(|| anyhow!("不知道怎麼啟動 {agent}"))?;
+        let text = h.prompt(self.handoff_diff(h).as_deref());
+        let mut argv = m
+            .start(&text, h.permission == Permission::ReadOnly)
+            .ok_or_else(|| anyhow!("不知道怎麼啟動 {agent}"))?;
+        if let Some(bin) = self.agent_commands.get(agent) {
+            argv[0] = bin.clone();
+        }
+        // 和交出者的終端用同一種 shell（它不是 shell 時用登入 shell）；代理結束後回到 shell。
+        let from = self.entry(h.from.session).ok();
+        let shell = from
+            .as_ref()
+            .and_then(|e| e.launch.program.clone())
+            .filter(|p| {
+                std::path::Path::new(p)
+                    .file_name()
+                    .is_some_and(|n| SHELLS.contains(&n.to_string_lossy().as_ref()))
+            })
+            .unwrap_or_else(|| std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()));
+        let cmd = argv
+            .iter()
+            .map(|a| sh_quote(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let size = from.as_ref().map(|e| e.session.status().size);
+        if self
+            .handoffs
+            .lock()
+            .unwrap()
+            .map
+            .get(&h.id)
+            .map(|x| x.state)
+            != Some(Step::Queued)
+        {
+            return Ok(());
+        }
+        let session = self.spawn(SpawnRequest {
+            args: vec![
+                "-l".into(),
+                "-c".into(),
+                format!("{cmd}; exec {} -l", sh_quote(&shell)),
+            ],
+            program: Some(shell),
+            cwd: h.cwd.clone().filter(|d| d.is_dir()),
+            cols: size.map_or(100, |s| s.cols),
+            rows: size.map_or(30, |s| s.rows),
+            ..Default::default()
+        })?;
+        self.update_handoff(h.id, |x| x.sent(session, now_ms()).is_ok());
+        Ok(())
+    }
+
+    /// 接手者的代理狀態變了：推進送給它的交接。
+    pub(super) fn observe_handoffs(&self, id: u64, e: &Entry, status: &AgentStatus) {
+        let seen = match status.state {
+            AgentState::Unknown if status.agent.is_none() => Seen::Gone,
+            AgentState::Unknown => return,
+            AgentState::Idle => Seen::Idle,
+            AgentState::Working => Seen::Working,
+            AgentState::Blocked => Seen::Waiting,
+            AgentState::Done => Seen::Done {
+                message: e.agent.lock().unwrap().last_message.clone(),
+            },
+            AgentState::Errored => Seen::Error {
+                detail: status.detail.clone(),
+            },
+        };
+        let now = now_ms();
+        let changed: Vec<Handoff> = {
+            let mut book = self.handoffs.lock().unwrap();
+            book.map
+                .values_mut()
+                .filter(|h| {
+                    h.to_session == Some(id) && matches!(h.state, Step::Sent | Step::Running)
+                })
+                .filter_map(|h| h.observe(&seen, status.since, now).then(|| h.clone()))
+                .collect()
+        };
+        for h in changed {
+            self.announce(&h);
+        }
+    }
+
+    /// 接手的終端結束了（不是 daemon 結束時）：送給它、或排隊要給它的交接失敗。
+    pub(super) fn handoff_target_gone(&self, id: u64) {
+        let now = now_ms();
+        let failed: Vec<Handoff> = {
+            let mut book = self.handoffs.lock().unwrap();
+            book.map
+                .values_mut()
+                .filter(|h| {
+                    h.to_session == Some(id) && h.state.active()
+                        || h.state == Step::Queued && h.to == Target::Terminal { session: id }
+                })
+                .filter_map(|h| h.fail("接手的終端結束了", now).then(|| h.clone()))
+                .collect()
+        };
+        for h in failed {
+            self.announce(&h);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_text_cannot_end_the_paste_early() {
+        assert_eq!(
+            paste_bytes("a\nb\x1b[201~c\td\x07"),
+            b"\x1b[200~a\rb[201~c\td\x1b[201~"
+        );
+    }
+}

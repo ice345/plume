@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// 目前的資料表版本（`PRAGMA user_version`）。
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 
 /// 解壓縮的上限：壞掉的資料不能讓 daemon 配置任意大的記憶體。
 const MAX_SNAPSHOT: usize = 256 * 1024 * 1024;
@@ -76,6 +76,18 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE terminals ADD COLUMN agent TEXT;
     ALTER TABLE terminals ADD COLUMN agent_session TEXT;
     ALTER TABLE terminals ADD COLUMN agent_cwd TEXT;
+    ",
+    // 3：交接單（內容是 JSON，格式由 plume-handoff 決定；這裡只管存取）。
+    "
+    CREATE TABLE handoffs (
+        id         INTEGER PRIMARY KEY,
+        workspace  INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        state      TEXT NOT NULL,
+        body       TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX handoffs_workspace ON handoffs(workspace, id);
     ",
 ];
 
@@ -564,6 +576,38 @@ impl Store {
         Ok(())
     }
 
+    // ── 交接 ──────────────────────────────────────────────
+
+    /// 存一張交接單（ID 由呼叫者決定；已經有就覆寫）。
+    pub fn save_handoff(&self, workspace: i64, id: i64, state: &str, body: &str) -> Result<()> {
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO handoffs (id, workspace, state, body, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT(id) DO UPDATE SET state = ?3, body = ?4, updated_at = ?5",
+            params![id, workspace, state, body, t],
+        )?;
+        Ok(())
+    }
+
+    /// 這個工作區的交接單（ID, JSON），依 ID 排序。
+    pub fn handoffs(&self, workspace: i64) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, body FROM handoffs WHERE workspace = ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![workspace], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// 用過的最大交接 ID（所有工作區；新的從它加一開始）。
+    pub fn last_handoff_id(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM handoffs", [], |r| {
+                r.get(0)
+            })?)
+    }
+
     /// 執行一個 UPDATE；目標不存在不算錯（例如終端剛被刪掉）。
     fn touch(&self, sql: &str, p: impl rusqlite::Params) -> Result<()> {
         self.conn.execute(sql, p)?;
@@ -920,5 +964,24 @@ mod tests {
         assert_eq!(s.terminal(t[0].id).unwrap().unwrap().agent, None);
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handoffs_are_kept_per_workspace() {
+        let s = Store::open_in_memory().unwrap();
+        let w = s.ensure_workspace("w", None).unwrap();
+        let v = s.ensure_workspace("v", Some(Path::new("/v"))).unwrap();
+        assert_eq!(s.last_handoff_id().unwrap(), 0);
+        s.save_handoff(w, 1, "queued", r#"{"id":1}"#).unwrap();
+        s.save_handoff(v, 2, "draft", r#"{"id":2}"#).unwrap();
+        s.save_handoff(w, 1, "done", r#"{"id":1,"x":true}"#)
+            .unwrap();
+        assert_eq!(
+            s.handoffs(w).unwrap(),
+            [(1, r#"{"id":1,"x":true}"#.to_string())]
+        );
+        assert_eq!(s.last_handoff_id().unwrap(), 2);
+        s.remove_workspace(v).unwrap();
+        assert!(s.handoffs(v).unwrap().is_empty());
     }
 }

@@ -29,6 +29,7 @@ log.workspace = true
 # 和 plumed 說話（remote.rs、cli.rs）；Windows 版的 daemon 在 M2-07。
 [target.'cfg(unix)'.dependencies]
 plume-ipc.workspace = true
+plume-handoff.workspace = true
 plume-vt.workspace = true
 serde_json.workspace = true
 

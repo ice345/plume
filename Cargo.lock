@@ -3552,6 +3552,7 @@ dependencies = [
  "plume-config",
  "plume-daemon",
  "plume-git",
+ "plume-handoff",
  "plume-ipc",
  "plume-kit",
  "plume-proto",
@@ -3583,6 +3584,7 @@ dependencies = [
  "log",
  "plume-agents",
  "plume-git",
+ "plume-handoff",
  "plume-ipc",
  "plume-proto",
  "plume-pty",
@@ -3602,6 +3604,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "plume-handoff"
+version = "0.0.1"
+dependencies = [
+ "plume-git",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "plume-ipc"
 version = "0.0.1"
 dependencies = [
@@ -3609,6 +3620,7 @@ dependencies = [
  "dirs",
  "plume-agents",
  "plume-git",
+ "plume-handoff",
  "plume-proto",
  "serde",
  "serde_json",
