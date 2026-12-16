@@ -13,6 +13,7 @@
 //! 會話平常跑在 `plumed` 裡（找不到時自動啟動）：關掉 Plume，終端與代理繼續跑，下次打開接回來。
 //! `--bench`、`PLUME_DAEMON=0`，或 `plumed` 不在 `plume` 旁邊時，會話跑在 GUI 程序裡。
 
+mod changes;
 mod cli;
 // 代理狀態只經 plumed 而來（Windows 的 daemon 在 M2-07）。
 #[cfg(unix)]

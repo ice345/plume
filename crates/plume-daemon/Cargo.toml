@@ -18,6 +18,7 @@ plume-proto.workspace = true
 plume-session.workspace = true
 plume-store.workspace = true
 plume-pty.workspace = true
+plume-git.workspace = true
 async-channel.workspace = true
 anyhow.workspace = true
 log = { workspace = true, features = ["std"] }

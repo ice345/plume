@@ -350,6 +350,12 @@ pub struct Workbench {
     daemon_lost: bool,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
+    /// 每個會話所在的工作目錄相對 HEAD 的變更摘要（plumed 送來；不在倉庫裡的不在表上）。
+    git_stats: HashMap<u64, plume_git::DiffStat>,
+    /// 詳情欄的「變更」分頁：焦點終端的變更清單與打開的 diff。
+    changes: crate::changes::Panel,
+    /// `PLUME_SHOW_DIFF=<路徑>`：清單第一次載入後打開這個檔案的 diff（截圖用，不必送點擊）。
+    show_diff: Option<String>,
     /// 提示列：正在回答的請求，與回答的結果（出錯時；幾秒後消失）。
     answering: Option<String>,
     prompt_note: Option<(SharedString, Instant)>,
@@ -413,6 +419,9 @@ impl Workbench {
             config_note: None,
             daemon_lost: false,
             agents: HashMap::new(),
+            git_stats: HashMap::new(),
+            changes: Default::default(),
+            show_diff: std::env::var("PLUME_SHOW_DIFF").ok(),
             answering: None,
             prompt_note: None,
             #[cfg(unix)]
@@ -610,6 +619,9 @@ impl Workbench {
             && let Ok(list) = r.list()
         {
             for s in list {
+                if let Some(g) = &s.git {
+                    self.git_stats.insert(s.id, g.stat);
+                }
                 if !s.agent.is_unknown() {
                     // 開窗前就在等的不通知（使用者正看著），只算進徽章。
                     let _ = self.notices.observe(s.id, &s.agent, now_ms());
@@ -620,6 +632,23 @@ impl Workbench {
         }
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = events.recv().await {
+                if let plume_ipc::Event::Git { session, git } = ev {
+                    let alive = this.update(cx, |wb: &mut Workbench, cx| {
+                        match git {
+                            Some(g) => wb.git_stats.insert(session, g.stat),
+                            None => wb.git_stats.remove(&session),
+                        };
+                        // 正看著的清單：重新拿一次（摘要變了，清單或 diff 也變了）。
+                        if wb.changes.session == Some(session) {
+                            wb.load_changes(session, cx);
+                        }
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 if let plume_ipc::Event::Agent { session, status } = ev {
                     let alive = this.update_in(cx, |wb: &mut Workbench, window, cx| {
                         let done = status.state == AgentState::Done;
@@ -1640,25 +1669,223 @@ impl Workbench {
             .child(rows)
     }
 
+    // ---------- 變更（M4-02） ----------
+
+    fn focused_session(&self, cx: &App) -> Option<u64> {
+        self.panes
+            .get(self.focused)
+            .map(|p| p.read(cx).session_id().0)
+    }
+
+    /// 「變更」分頁開著、焦點換到別的終端時，換成它的清單。
+    fn sync_changes(&mut self, cx: &mut Context<Self>) {
+        if self.inspector_tab != 0 {
+            return;
+        }
+        let focused = self.focused_session(cx);
+        if focused != self.changes.session {
+            self.changes = crate::changes::Panel {
+                session: focused,
+                ..Default::default()
+            };
+            if let Some(session) = focused {
+                self.load_changes(session, cx);
+            }
+        }
+    }
+
+    /// 向 plumed 拿這個終端的變更（背景執行；回來時焦點換了就丟掉）。打開的 diff 也重新拿。
+    fn load_changes(&mut self, session: u64, cx: &mut Context<Self>) {
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            self.changes.loading = true;
+            let task = cx.background_spawn(async move { r.changes(session) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                    let p = &mut wb.changes;
+                    if p.session != Some(session) {
+                        return;
+                    }
+                    p.loading = false;
+                    match result {
+                        Ok((root, changes)) => {
+                            p.error = None;
+                            p.root = root;
+                            p.changes = changes;
+                        }
+                        Err(e) => p.error = Some(format!("{e:#}").into()),
+                    }
+                    if p.open.is_none()
+                        && let Some(want) = wb.show_diff.take()
+                        && let Some(i) = p
+                            .changes
+                            .as_ref()
+                            .and_then(|c| c.files.iter().position(|f| f.path == want))
+                    {
+                        wb.open_change(i, cx);
+                        cx.notify();
+                        return;
+                    }
+                    // 打開的檔案已經不在清單上（還原了、提交了）：回到清單；還在就重新拿 diff。
+                    let p = &mut wb.changes;
+                    if let Some(o) = &p.open {
+                        let still = p
+                            .changes
+                            .as_ref()
+                            .is_some_and(|c| c.files.iter().any(|f| f.path == o.path));
+                        if still {
+                            let (path, old) = (o.path.clone(), o.old_path.clone());
+                            wb.load_diff(session, path, old, cx);
+                        } else {
+                            p.open = None;
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(unix))]
+        let _ = (session, cx);
+    }
+
+    /// 打開清單上第 i 個檔案的 diff；再點一次同一個檔案就關上。
+    fn open_change(&mut self, i: usize, cx: &mut Context<Self>) {
+        let (Some(session), Some(ch)) = (self.changes.session, &self.changes.changes) else {
+            return;
+        };
+        let Some(f) = ch.files.get(i) else { return };
+        if self.changes.open.as_ref().is_some_and(|o| o.path == f.path) {
+            self.changes.open = None;
+            cx.notify();
+            return;
+        }
+        let (path, old) = (f.path.clone(), f.old_path.clone());
+        self.changes.open = Some(crate::changes::Open {
+            session,
+            path: path.clone(),
+            old_path: old.clone(),
+            rows: None,
+            binary: f.binary,
+            truncated: false,
+            error: None,
+        });
+        self.load_diff(session, path, old, cx);
+        cx.notify();
+    }
+
+    fn load_diff(
+        &mut self,
+        session: u64,
+        path: String,
+        old_path: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            let want = path.clone();
+            let task = cx.background_spawn(async move {
+                r.diff(session, path, old_path).map(|d| {
+                    let rows = crate::changes::flatten(&d);
+                    (d, rows)
+                })
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                    let Some(o) = wb.changes.open.as_mut() else {
+                        return;
+                    };
+                    if o.session != session || o.path != want {
+                        return;
+                    }
+                    match result {
+                        Ok((d, rows)) => {
+                            o.binary = d.binary;
+                            o.truncated = d.truncated;
+                            o.rows = Some(std::rc::Rc::new(rows));
+                            o.error = None;
+                        }
+                        Err(e) => o.error = Some(format!("{e:#}").into()),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(unix))]
+        let _ = (session, path, old_path, cx);
+    }
+
     fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = plume_kit::tokens(cx);
         let wb = cx.entity().downgrade();
+        let daemon = !matches!(self.spawner.backend, Backend::Local(_));
         let empty = match self.inspector_tab {
-            0 => "還沒有變更。代理修改檔案以後，會在這裡依檔案列出。",
+            0 => "變更需要 plumed：在 GUI 程序裡跑的終端不追蹤 git 工作目錄。",
             1 => "還沒有交接。把一段工作交給另一個代理時，交接單會放在這裡。",
             _ => "這個工作區的筆記與共享上下文會放在這裡，交接時自動附上。",
+        };
+        let diff_open = self.inspector_tab == 0 && self.changes.open.is_some();
+        let count = self
+            .focused_session(cx)
+            .and_then(|s| self.git_stats.get(&s))
+            .map(|st| st.files as usize)
+            .filter(|n| *n > 0);
+        let body = if self.inspector_tab == 0 && daemon {
+            let term = &self.spawner.theme;
+            if let Some(o) = &self.changes.open {
+                let wb = wb.clone();
+                crate::changes::render_diff(
+                    o,
+                    t,
+                    term,
+                    std::rc::Rc::new(move |_, cx| {
+                        wb.update(cx, |this, cx| {
+                            this.changes.open = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+                )
+            } else {
+                let wb = wb.clone();
+                crate::changes::render_list(
+                    &self.changes,
+                    t,
+                    term,
+                    std::rc::Rc::new(move |i, _, cx| {
+                        wb.update(cx, |this, cx| this.open_change(i, cx)).ok();
+                    }),
+                )
+            }
+        } else {
+            div()
+                .p(px(16.0))
+                .text_size(px(13.0))
+                .line_height(px(20.0))
+                .text_color(color(t.color.ink_soft))
+                .child(empty)
+                .into_any_element()
         };
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(300.0))
+            .w(px(if diff_open {
+                crate::changes::WIDE
+            } else {
+                300.0
+            }))
             .min_h_0()
             .border_l_1()
             .border_color(hair(t))
             .child(
                 Tabs::new("inspector", self.inspector_tab)
-                    .tab("變更", None)
+                    .tab("變更", count)
                     .tab("交接", None)
                     .tab("筆記", None)
                     .on_select(move |i, _, cx| {
@@ -1669,14 +1896,7 @@ impl Workbench {
                         .ok();
                     }),
             )
-            .child(
-                div()
-                    .p(px(16.0))
-                    .text_size(px(13.0))
-                    .line_height(px(20.0))
-                    .text_color(color(t.color.ink_soft))
-                    .child(empty),
-            )
+            .child(body)
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1846,6 +2066,7 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames += 1;
         self.tick(cx);
+        self.sync_changes(cx);
         if self.bench.is_some() {
             window.request_animation_frame();
         }

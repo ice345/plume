@@ -107,6 +107,8 @@ struct State {
     record: Option<PathBuf>,
     /// 接回代理時用的執行檔（測試用；預設是清單裡的名字，經登入 shell 的 PATH 找）。
     agent_commands: HashMap<String, String>,
+    /// 目錄 → git 工作目錄的快取。
+    repos: crate::gitwatch::Repos,
 }
 
 // 接回代理時，原來的程式是這些 shell 就經它執行（`-l -c '…; exec <shell> -l'`）。
@@ -225,6 +227,8 @@ struct Entry {
     screen_seq: AtomicU64,
     /// 正在看畫面（同一個終端不同時看兩次）。
     detecting: AtomicBool,
+    /// 終端所在的 git 工作目錄與變更摘要。
+    git: Mutex<crate::gitwatch::Watch>,
 }
 
 impl Entry {
@@ -239,6 +243,7 @@ impl Entry {
             agent_record: Mutex::default(),
             screen_seq: AtomicU64::new(u64::MAX),
             detecting: AtomicBool::new(false),
+            git: Mutex::default(),
         }
     }
 }
@@ -324,6 +329,7 @@ impl State {
             self.publish(id, &e);
         }
         e.session.resume(&spec)?;
+        e.git.lock().unwrap().dirty = true;
         if let Some(t) = e.terminal {
             self.with_store("記下重新開始", |s| {
                 s.set_state(t, TerminalState::Running)
@@ -512,6 +518,10 @@ impl State {
         };
         if changed {
             self.publish(id, &e);
+        }
+        // 代理做完一步（可能改了檔案）或停下來了：變更該重算。
+        if report.step.is_some() || (after.state, after.reason) != before {
+            e.git.lock().unwrap().dirty = true;
         }
         if source != Source::Screen
             && (after.state, after.reason) != before
@@ -722,6 +732,98 @@ impl State {
     }
 
     /// 程式結束或重新開始：忘掉它的代理狀態。
+    /// 終端現在的目錄：代理報的工作目錄 > 前景程序的 > shell 的 > 開終端時的。
+    fn session_dir(&self, e: &Entry) -> Option<PathBuf> {
+        let agent_cwd = e.agent.lock().unwrap().arbiter.status().cwd.clone();
+        if let Some(d) = agent_cwd.map(PathBuf::from).filter(|d| d.is_dir()) {
+            return Some(d);
+        }
+        let st = e.session.status();
+        [st.foreground, st.pid]
+            .into_iter()
+            .flatten()
+            .find_map(plume_pty::process_cwd)
+            .or_else(|| e.launch.cwd.clone())
+    }
+
+    /// 重算終端的變更（阻塞：跑 git）。摘要變了就發 `Event::Git`。回傳工作目錄與完整的變更。
+    fn refresh_git(&self, id: u64) -> Result<(Option<PathBuf>, Option<plume_git::Changes>)> {
+        let e = self.entry(id)?;
+        let result = (|| -> Result<_> {
+            let Some(repo) = self.session_dir(&e).and_then(|d| self.repos.find(&d)) else {
+                return Ok((None, None));
+            };
+            let changes = repo.changes()?;
+            Ok((Some(repo.root().to_path_buf()), Some(changes)))
+        })();
+        let (summary, print) = match &result {
+            Ok((Some(root), Some(c))) => (
+                Some(plume_ipc::GitSummary {
+                    root: root.clone(),
+                    branch: c.head.branch.clone(),
+                    stat: c.stat(),
+                }),
+                crate::gitwatch::fingerprint(root, c),
+            ),
+            Ok(_) => (None, 0),
+            // git 出錯（例如倉庫正在 rebase 中被鎖）：保留上次的摘要，下次再算。
+            Err(_) => {
+                let g = e.git.lock().unwrap();
+                (g.summary.clone(), g.print)
+            }
+        };
+        let changed = {
+            let mut g = e.git.lock().unwrap();
+            g.busy = false;
+            g.dirty = false;
+            g.last = Some(std::time::Instant::now());
+            let changed = g.summary != summary || g.print != print;
+            g.summary = summary.clone();
+            g.print = print;
+            changed
+        };
+        if changed {
+            let _ = self.events.send(Event::Git {
+                session: id,
+                git: summary,
+            });
+        }
+        result
+    }
+
+    /// 一個檔案相對 HEAD 的 diff（阻塞）。
+    fn git_diff(&self, id: u64, path: &str, old_path: Option<&str>) -> Result<Response> {
+        crate::gitwatch::check_path(path)?;
+        if let Some(old) = old_path {
+            crate::gitwatch::check_path(old)?;
+        }
+        let e = self.entry(id)?;
+        let repo = self
+            .session_dir(&e)
+            .and_then(|d| self.repos.find(&d))
+            .ok_or_else(|| anyhow!("終端 {id} 不在 git 倉庫裡"))?;
+        Ok(Response::Diff {
+            diff: repo.diff(path, old_path)?,
+        })
+    }
+
+    /// 要跑一陣子的呼叫（看畫面、跑 git）：在 spawn_blocking 裡執行，不擋住連線。
+    fn blocking(self: &Arc<Self>, request: Request) -> Result<Response> {
+        match request {
+            Request::Answer { request, allow } => self.answer(&request, allow),
+            Request::Changes { session } => {
+                let (root, changes) = self.refresh_git(session)?;
+                Ok(Response::Changes { root, changes })
+            }
+            Request::Diff {
+                session,
+                path,
+                old_path,
+            } => self.git_diff(session, &path, old_path.as_deref()),
+            other => bail!("不是要另外執行的呼叫：{other:?}"),
+        }
+    }
+
     /// 先讓仲裁器知道終端裡是哪個代理、哪個會話（daemon 重啟後還原、接回代理時）。
     /// 之後的 `publish` 會把它記進資料庫。
     fn seed_agent(&self, e: &Entry, rec: &AgentRecord) {
@@ -803,6 +905,18 @@ impl State {
                 if changed {
                     self.publish(id, &e);
                 }
+                // 變更：有動靜且隔夠久、或太久沒算（在 spawn_blocking 裡跑 git）。
+                if !st.pending && st.exit_code.is_none() {
+                    let mut g = e.git.lock().unwrap();
+                    if g.due(std::time::Instant::now()) {
+                        g.busy = true;
+                        drop(g);
+                        let state = self.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let _ = state.refresh_git(id);
+                        });
+                    }
+                }
                 // 一直在動的畫面（代理的轉圈）等不到輸出停下來：每秒看一次。
                 if st.seq != e.screen_seq.load(Ordering::Relaxed) {
                     let state = self.clone();
@@ -841,6 +955,7 @@ impl State {
                     pending: st.pending,
                     foreground: st.foreground_name,
                     agent: e.agent.lock().unwrap().arbiter.status().clone(),
+                    git: e.git.lock().unwrap().summary.clone(),
                 }
             })
             .collect();
@@ -856,6 +971,9 @@ impl State {
                     let _ = self.report(session.0, Source::Protocol, &report);
                 }
                 SessionEvent::Quiet { session } => {
+                    if let Ok(e) = self.entry(session.0) {
+                        e.git.lock().unwrap().dirty = true;
+                    }
                     let state = self.clone();
                     tokio::task::spawn_blocking(move || state.detect(session.0, false));
                 }
@@ -1026,6 +1144,7 @@ impl Daemon {
             detector: Detector::builtin(),
             record: self.record.clone(),
             agent_commands: self.agent_commands.clone(),
+            repos: Default::default(),
         });
         let restored = {
             let state = state.clone();
@@ -1188,16 +1307,21 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     let _ = ctl_tx.send(reply(id, Reply::Ok(Response::Done)));
                     break 'read;
                 }
-                // 回答權限請求要看畫面、等對話框消失（最多約 2 秒）：不擋住這條連線上的其他呼叫。
-                (Some(_), Request::Answer { request, allow }) => {
+                // 回答權限請求要看畫面、等對話框消失（最多約 2 秒），變更與 diff 要跑 git：
+                // 不擋住這條連線上的其他呼叫。
+                (
+                    Some(_),
+                    request @ (Request::Answer { .. }
+                    | Request::Changes { .. }
+                    | Request::Diff { .. }),
+                ) => {
                     let state = state.clone();
                     let ctl_tx = ctl_tx.clone();
                     tokio::spawn(async move {
-                        let result =
-                            tokio::task::spawn_blocking(move || state.answer(&request, allow))
-                                .await
-                                .map_err(|e| anyhow!("{e}"))
-                                .and_then(|r| r);
+                        let result = tokio::task::spawn_blocking(move || state.blocking(request))
+                            .await
+                            .map_err(|e| anyhow!("{e}"))
+                            .and_then(|r| r);
                         let result = match result {
                             Ok(r) => Reply::Ok(r),
                             Err(e) => Reply::Error(format!("{e:#}")),
@@ -1314,7 +1438,9 @@ fn handle(
             state.seen(session)?;
             Response::Done
         }
-        Request::Answer { .. } => unreachable!("handled by the caller"),
+        Request::Answer { .. } | Request::Changes { .. } | Request::Diff { .. } => {
+            unreachable!("handled by the caller")
+        }
         Request::GetLayout => Response::Layout {
             layout: state.get_layout(),
         },

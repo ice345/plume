@@ -13,6 +13,9 @@ pub struct TerminalTheme {
     pub selection: Hsla,
     /// ANSI 0–15。
     pub ansi: [Hsla; 16],
+    /// Diff 檢視的新增與刪除底色（字用 ANSI 綠與紅；對比度見 PROPOSAL §3.9）。
+    pub diff_add: Hsla,
+    pub diff_del: Hsla,
 }
 
 const fn hex(v: u32) -> Rgba {
@@ -40,6 +43,8 @@ impl TerminalTheme {
             secondary: h(sub),
             cursor: h(blue),
             selection: h(0xd6e6fa),
+            diff_add: h(0xddf6e9),
+            diff_del: h(0xffe5e9),
             ansi: [
                 h(ink),
                 h(red),
@@ -72,6 +77,8 @@ impl TerminalTheme {
             secondary: h(sub),
             cursor: h(blue),
             selection: h(0x24405f),
+            diff_add: h(0x123b32),
+            diff_del: h(0x49222f),
             ansi: [
                 h(0x2a3a50),
                 h(red),

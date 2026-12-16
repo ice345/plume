@@ -250,6 +250,46 @@ fn group_child(leader: u32) -> Option<u32> {
         .max()
 }
 
+/// 程序目前的工作目錄（macOS：`proc_pidinfo`；Linux：`/proc/PID/cwd`）。拿不到（程序不在、不是自己的）是 None。
+pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        // SAFETY：info 可寫、大小正確；成功時回傳寫入的位元組數。
+        let n = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                (&mut info as *mut libc::proc_vnodepathinfo).cast(),
+                size,
+            )
+        };
+        if n != size {
+            return None;
+        }
+        // vip_path 是 MAXPATHLEN 個 c_char（libc 寫成 32×32），以 NUL 結尾。
+        let raw: &[libc::c_char] = info.pvi_cdir.vip_path.as_flattened();
+        let bytes: Vec<u8> = raw
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|&c| c as u8)
+            .collect();
+        use std::os::unix::ffi::OsStringExt;
+        (!bytes.is_empty()).then(|| std::ffi::OsString::from_vec(bytes).into())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// 程序的名字（macOS：核心記的執行檔名，最多 32 個位元組；Linux：`/proc/PID/comm`）。
 pub fn process_name(pid: u32) -> Option<String> {
     #[cfg(target_os = "macos")]
@@ -432,6 +472,18 @@ mod tests {
         }
         pty.kill().unwrap();
         pty.wait().unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn reads_the_working_directory_of_a_process() {
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let got = process_cwd(std::process::id())
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        assert_eq!(got, here);
+        assert_eq!(process_cwd(u32::MAX - 1), None);
     }
 
     #[cfg(unix)]

@@ -5,6 +5,8 @@
 //! M2-01 是骨架：單實例、socket 權限、握手、ping、列出會話（目前是空的）、結束。
 //! 會話管理在 M2-02 搬進來。
 
+#[cfg(unix)]
+mod gitwatch;
 #[cfg(target_os = "macos")]
 pub mod launchagent;
 #[cfg(unix)]

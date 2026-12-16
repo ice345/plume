@@ -42,6 +42,8 @@ const COMMANDS: &[&str] = &[
     "integrate",
     "approve",
     "deny",
+    "changes",
+    "diff",
     "help",
 ];
 
@@ -66,6 +68,8 @@ plume — 終端工作台
                                               上報代理狀態（在 Plume 的終端裡 ID 可省略）
   plume approve REQUEST | plume deny REQUEST   回答一個權限請求（REQUEST 是 ls 的 q-N；必須指名，
                                               plumed 先確認畫面上是對話框才送按鍵）
+  plume changes [ID] [--json]                 終端所在的 git 工作目錄相對 HEAD 的變更（含未追蹤的檔案）
+  plume diff [ID] PATH [--json]               一個檔案相對 HEAD 的 diff（PATH 相對工作目錄的根）
   plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
   plume integrate claude|codex [--uninstall | --status] [--dry-run]
                                               裝上（或拿掉）代理的 hook 與技能文件，讓 Plume 知道代理的狀態
@@ -218,6 +222,8 @@ mod unix {
             "report" => report(args),
             "hook" => hook(args),
             "integrate" => integrate(args),
+            "changes" => changes(args),
+            "diff" => diff(args),
             "approve" => answer(args, true),
             "deny" => answer(args, false),
             _ => unreachable!(),
@@ -774,6 +780,118 @@ mod unix {
     }
 
     /// `plume approve q-3` / `plume deny q-3`。
+    /// 給了數字就是會話 ID，不然在 Plume 的終端裡用自己的。回傳 ID 與剩下的參數。
+    fn session_or_own(positional: &[String]) -> Result<(u64, &[String]), Failure> {
+        match positional.first().map(|a| a.parse::<u64>()) {
+            Some(Ok(id)) => Ok((id, &positional[1..])),
+            _ => Ok((
+                own_terminal().ok_or_else(|| usage("需要會話 ID（不在 Plume 的終端裡）"))?,
+                positional,
+            )),
+        }
+    }
+
+    fn changes(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--json"])?;
+        let (id, rest) = session_or_own(&p.positional)?;
+        if !rest.is_empty() {
+            return Err(usage("plume changes [ID] [--json]"));
+        }
+        let mut c = connect()?;
+        find(&mut c, id)?;
+        let Response::Changes { root, changes } = c.call(Request::Changes { session: id })? else {
+            return Err(anyhow!("意外的回覆").into());
+        };
+        if p.has("--json") {
+            println!(
+                "{}",
+                serde_json::json!({ "root": root, "changes": changes })
+            );
+            return Ok(code::OK);
+        }
+        let (Some(root), Some(ch)) = (root, changes) else {
+            println!("終端 {id} 不在 git 倉庫裡");
+            return Ok(code::OK);
+        };
+        let at = match (&ch.head.branch, &ch.head.sha) {
+            (Some(b), _) => b.clone(),
+            (None, Some(sha)) => format!("分離於 {}", &sha[..sha.len().min(7)]),
+            (None, None) => "還沒有提交".into(),
+        };
+        println!("{}（{at}）· {}", root.display(), ch.stat());
+        for f in &ch.files {
+            let name = match &f.old_path {
+                Some(old) => format!("{old} → {}", f.path),
+                None => f.path.clone(),
+            };
+            let counts = if f.binary {
+                "二進位".to_string()
+            } else {
+                format!("+{} −{}", f.insertions, f.deletions)
+            };
+            println!("{}  {name}  {counts}", f.status.mark());
+        }
+        Ok(code::OK)
+    }
+
+    fn diff(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--json"])?;
+        let (id, rest) = session_or_own(&p.positional)?;
+        let [path] = rest else {
+            return Err(usage("plume diff [ID] PATH [--json]"));
+        };
+        let mut c = connect()?;
+        find(&mut c, id)?;
+        // 改名的檔案：從變更清單找出原來的路徑（diff 兩邊都要）。
+        let old_path = match c.call(Request::Changes { session: id })? {
+            Response::Changes {
+                changes: Some(ch), ..
+            } => ch
+                .files
+                .into_iter()
+                .find(|f| &f.path == path)
+                .and_then(|f| f.old_path),
+            _ => None,
+        };
+        let Response::Diff { diff } = c.call(Request::Diff {
+            session: id,
+            path: path.clone(),
+            old_path,
+        })?
+        else {
+            return Err(anyhow!("意外的回覆").into());
+        };
+        if p.has("--json") {
+            println!(
+                "{}",
+                serde_json::to_string(&diff).map_err(anyhow::Error::from)?
+            );
+            return Ok(code::OK);
+        }
+        if diff.binary {
+            println!("{path}：二進位檔案");
+            return Ok(code::OK);
+        }
+        for h in &diff.hunks {
+            println!(
+                "@@ -{},{} +{},{} @@ {}",
+                h.old_start, h.old_lines, h.new_start, h.new_lines, h.section
+            );
+            for l in &h.lines {
+                let mark = match l.kind {
+                    plume_git::LineKind::Context => ' ',
+                    plume_git::LineKind::Add => '+',
+                    plume_git::LineKind::Del => '-',
+                };
+                println!("{mark}{}", l.text);
+            }
+        }
+        if diff.truncated {
+            println!("（太長，只列出前 {} 行）", plume_git::MAX_DIFF_LINES);
+        }
+        Ok(code::OK)
+    }
+
     fn answer(args: &[String], allow: bool) -> Result<i32, Failure> {
         let p = Parsed::new(args, &[], &[])?;
         let [request] = p.positional.as_slice() else {

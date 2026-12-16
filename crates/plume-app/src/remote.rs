@@ -67,6 +67,10 @@ impl Remote {
 
     /// 呼叫並等回覆（本機 socket，通常不到 1 ms）。
     pub fn call(&self, request: Request) -> Result<Response> {
+        self.call_within(request, Duration::from_secs(5))
+    }
+
+    fn call_within(&self, request: Request, wait: Duration) -> Result<Response> {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::sync_channel(1);
         self.0.pending.lock().unwrap().insert(id, tx);
@@ -75,7 +79,7 @@ impl Remote {
             self.0.pending.lock().unwrap().remove(&id);
             return Err(e);
         }
-        match rx.recv_timeout(Duration::from_secs(5)) {
+        match rx.recv_timeout(wait) {
             Ok(Reply::Ok(r)) => Ok(r),
             Ok(Reply::Error(e)) => Err(anyhow!(e)),
             Err(_) => {
@@ -159,7 +163,6 @@ impl Remote {
         self.send_only(Request::Resume { session });
     }
 
-    /// 使用者看過這個終端了（代理的「已完成」變成「空閒」）。
     /// 回答權限請求；Ok(true)：對話框關掉了。plumed 要看畫面、等對話框消失，可能要 2 秒：不要在 UI 執行緒呼叫。
     pub fn answer(&self, request: &str, allow: bool) -> Result<bool> {
         match self.call(Request::Answer {
@@ -171,6 +174,33 @@ impl Remote {
         }
     }
 
+    /// 終端所在的 git 工作目錄相對 HEAD 的變更。要跑 git（大倉庫可能好幾秒）：不要在 UI 執行緒呼叫。
+    pub fn changes(&self, session: u64) -> Result<(Option<PathBuf>, Option<plume_git::Changes>)> {
+        match self.call_within(Request::Changes { session }, Duration::from_secs(60))? {
+            Response::Changes { root, changes } => Ok((root, changes)),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
+    /// 一個檔案相對 HEAD 的 diff。不要在 UI 執行緒呼叫。
+    pub fn diff(
+        &self,
+        session: u64,
+        path: String,
+        old_path: Option<String>,
+    ) -> Result<plume_git::FileDiff> {
+        let request = Request::Diff {
+            session,
+            path,
+            old_path,
+        };
+        match self.call_within(request, Duration::from_secs(60))? {
+            Response::Diff { diff } => Ok(diff),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
+    /// 使用者看過這個終端了（代理的「已完成」變成「空閒」）。
     pub fn seen(&self, session: u64) {
         self.send_only(Request::Seen { session });
     }

@@ -20,6 +20,7 @@
 use std::path::PathBuf;
 
 pub use plume_agents::{AgentState, AgentStatus, BlockReason, Report, Source};
+pub use plume_git::{Changes, DiffStat, FileDiff};
 use plume_proto::SessionId;
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +30,7 @@ mod client;
 pub use client::{Client, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -223,6 +224,17 @@ pub enum Request {
         request: String,
         allow: bool,
     },
+    /// 終端所在的 git 工作目錄相對 HEAD 的變更（現算）。
+    Changes {
+        session: u64,
+    },
+    /// 一個檔案相對 HEAD 的 diff。`old_path`：改名前的路徑（變更清單給的）。
+    Diff {
+        session: u64,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_path: Option<String>,
+    },
     /// GUI 的佈局（JSON，格式由 GUI 決定；daemon 只負責存）。
     GetLayout,
     SetLayout {
@@ -295,6 +307,14 @@ pub enum Response {
         session: u64,
         closed: bool,
     },
+    /// 不在 git 倉庫裡時兩個都是 None。
+    Changes {
+        root: Option<PathBuf>,
+        changes: Option<Changes>,
+    },
+    Diff {
+        diff: FileDiff,
+    },
     Done,
 }
 
@@ -321,6 +341,18 @@ pub struct SessionInfo {
     /// 代理狀態（沒有代理時 state 是 unknown）。
     #[serde(default)]
     pub agent: AgentStatus,
+    /// 終端所在的 git 工作目錄與相對 HEAD 的變更（上次算的；不在倉庫裡是 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitSummary>,
+}
+
+/// 終端所在的工作目錄摘要（側欄與 `plume ls` 用；完整清單用 `Request::Changes`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitSummary {
+    pub root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub stat: DiffStat,
 }
 
 /// daemon 主動通知（所有連線都會收到）。
@@ -345,6 +377,11 @@ pub enum Event {
     Agent {
         session: u64,
         status: Box<AgentStatus>,
+    },
+    /// 終端所在的工作目錄或它的變更變了（行數沒變、內容變了也發；離開倉庫時 git 是 None）。
+    Git {
+        session: u64,
+        git: Option<GitSummary>,
     },
 }
 

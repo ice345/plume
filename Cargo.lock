@@ -3551,6 +3551,7 @@ dependencies = [
  "plume-agents",
  "plume-config",
  "plume-daemon",
+ "plume-git",
  "plume-ipc",
  "plume-kit",
  "plume-proto",
@@ -3581,6 +3582,7 @@ dependencies = [
  "libc",
  "log",
  "plume-agents",
+ "plume-git",
  "plume-ipc",
  "plume-proto",
  "plume-pty",
@@ -3592,12 +3594,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "plume-git"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "serde",
+]
+
+[[package]]
 name = "plume-ipc"
 version = "0.0.1"
 dependencies = [
  "anyhow",
  "dirs",
  "plume-agents",
+ "plume-git",
  "plume-proto",
  "serde",
  "serde_json",

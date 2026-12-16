@@ -1,0 +1,15 @@
+[package]
+name = "plume-git"
+description = "Plume 的 git 資料：倉庫與 HEAD、相對 HEAD 的變更、單一檔案的 diff、worktree（經 git 命令列）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,912 @@
+//! git 的資料（M4-01）：倉庫與 HEAD、相對 HEAD 的變更（含未追蹤的檔案）、單一檔案的 diff、worktree。
+//!
+//! 用 git 命令列：worktree、設定、各種倉庫格式都照 git 自己的規則。只讀機器可讀的輸出（`-z`、
+//! `--porcelain`），使用者的設定不影響結果：不用外部 diff 與 textconv、不上色、路徑不加引號、
+//! 不取可有可無的鎖（`--no-optional-locks`：代理同時在跑 git 時不會撞上 `index.lock`）。
+//!
+//! 「變更」是工作目錄相對 HEAD 的差異（暫存與未暫存的都算），加上沒被忽略的未追蹤檔案（每一行都算新增）。
+//! 還沒有提交的倉庫相對空的樹。
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+
+/// 單一檔案的 diff 最多幾行（超過就截斷，標 `truncated`）。
+pub const MAX_DIFF_LINES: usize = 20_000;
+/// 未追蹤的檔案超過這個大小就不數行數（當成二進位）。
+const MAX_UNTRACKED_BYTES: u64 = 4 << 20;
+
+/// 一個工作目錄（主工作目錄或某個 worktree）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repo {
+    root: PathBuf,
+    common: PathBuf,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Head {
+    /// 提交；還沒有提交時是 None。
+    pub sha: Option<String>,
+    /// 分支名（不含 `refs/heads/`）；分離 HEAD 時是 None。
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+    TypeChanged,
+    Untracked,
+    Conflicted,
+}
+
+impl Status {
+    /// 一個字的記號（變更清單用）。
+    pub fn mark(self) -> &'static str {
+        match self {
+            Self::Added => "A",
+            Self::Modified => "M",
+            Self::Deleted => "D",
+            Self::Renamed => "R",
+            Self::Copied => "C",
+            Self::TypeChanged => "T",
+            Self::Untracked => "U",
+            Self::Conflicted => "!",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    /// 相對工作目錄根的路徑（`/` 分隔）。
+    pub path: String,
+    /// 改名或複製前的路徑。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub status: Status,
+    pub insertions: u32,
+    pub deletions: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffStat {
+    pub files: u32,
+    pub insertions: u32,
+    pub deletions: u32,
+}
+
+impl std::fmt::Display for DiffStat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} 個檔案 · +{} −{}",
+            self.files, self.insertions, self.deletions
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes {
+    pub head: Head,
+    pub files: Vec<FileChange>,
+}
+
+impl Changes {
+    pub fn stat(&self) -> DiffStat {
+        DiffStat {
+            files: self.files.len() as u32,
+            insertions: self.files.iter().map(|f| f.insertions).sum(),
+            deletions: self.files.iter().map(|f| f.deletions).sum(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineKind {
+    Context,
+    Add,
+    Del,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    pub kind: LineKind,
+    /// 舊檔的行號（新增的行沒有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<u32>,
+    /// 新檔的行號（刪除的行沒有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<u32>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hunk {
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    /// `@@ … @@` 後面的上下文（通常是函式名）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub section: String,
+    pub lines: Vec<Line>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDiff {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binary: bool,
+    /// 太長，只給了前 [`MAX_DIFF_LINES`] 行。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    pub hunks: Vec<Hunk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub head: Head,
+    /// 主工作目錄（第一個）。
+    pub main: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// 目錄已經不在了（`git worktree prune` 會清掉）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prunable: bool,
+}
+
+fn git(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C")
+        .arg(dir)
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.quotepath=off",
+            "-c",
+            "color.ui=never",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "diff.relative=false",
+        ])
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null());
+    c
+}
+
+fn output(mut c: Command, ok_codes: &[i32]) -> Result<Output> {
+    let out = c.output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            anyhow!("找不到 git（要先安裝 git）")
+        } else {
+            anyhow!("無法執行 git：{e}")
+        }
+    })?;
+    let code = out.status.code().unwrap_or(-1);
+    if !out.status.success() && !ok_codes.contains(&code) {
+        bail!(
+            "git 失敗（{code}）：{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out)
+}
+
+fn run(c: Command) -> Result<Vec<u8>> {
+    Ok(output(c, &[])?.stdout)
+}
+
+fn text(c: Command) -> Result<String> {
+    Ok(String::from_utf8_lossy(&run(c)?).trim_end().to_owned())
+}
+
+/// `-z` 輸出的欄位。
+fn fields(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|&b| b == 0)
+        .map(|f| String::from_utf8_lossy(f).into_owned())
+        .collect()
+}
+
+impl Repo {
+    /// `dir` 所在的工作目錄；不在 git 倉庫裡是 None（git 不在也是錯誤）。
+    pub fn discover(dir: &Path) -> Result<Option<Self>> {
+        let mut c = git(dir);
+        c.args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ]);
+        let out = output(c, &[128])?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let s = String::from_utf8_lossy(&out.stdout);
+        let mut lines = s.lines();
+        let (Some(root), Some(common)) = (lines.next(), lines.next()) else {
+            // 裸倉庫或在 .git 裡：沒有工作目錄。
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            root: PathBuf::from(root),
+            common: PathBuf::from(common),
+        }))
+    }
+
+    /// 工作目錄的根。
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// 所有 worktree 共用的 `.git` 目錄（同一個倉庫的不同 worktree 這個相同）。
+    pub fn common_dir(&self) -> &Path {
+        &self.common
+    }
+
+    pub fn head(&self) -> Result<Head> {
+        let mut c = git(&self.root);
+        c.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+        let out = output(c, &[1])?;
+        let sha = out
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let mut c = git(&self.root);
+        c.args(["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        let out = output(c, &[1])?;
+        let branch = out
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .filter(|s| !s.is_empty());
+        Ok(Head { sha, branch })
+    }
+
+    /// 比對的基準：HEAD，還沒有提交時是空的樹。
+    fn base(&self, head: &Head) -> Result<String> {
+        match &head.sha {
+            Some(sha) => Ok(sha.clone()),
+            None => {
+                let mut c = git(&self.root);
+                c.args(["hash-object", "-t", "tree", "--stdin"]);
+                text(c)
+            }
+        }
+    }
+
+    /// 工作目錄相對 HEAD 的變更（含未追蹤、沒被忽略的檔案），依路徑排序。
+    pub fn changes(&self) -> Result<Changes> {
+        let head = self.head()?;
+        let base = self.base(&head)?;
+        let diff = |what: &str| -> Result<Vec<String>> {
+            let mut c = git(&self.root);
+            c.args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "-z",
+                what,
+                &base,
+                "--",
+            ]);
+            Ok(fields(&run(c)?))
+        };
+        let mut files = parse_name_status(&diff("--name-status")?);
+        let numstat = parse_numstat(&diff("--numstat")?);
+        for f in &mut files {
+            if let Some(&(ins, del, bin)) = numstat.get(&f.path) {
+                (f.insertions, f.deletions, f.binary) = (ins, del, bin);
+            }
+        }
+        let mut c = git(&self.root);
+        c.args(["ls-files", "--others", "--exclude-standard", "-z"]);
+        for path in fields(&run(c)?).into_iter().filter(|p| !p.is_empty()) {
+            let (insertions, binary) = count_lines(&self.root.join(&path));
+            files.push(FileChange {
+                path,
+                old_path: None,
+                status: Status::Untracked,
+                insertions,
+                deletions: 0,
+                binary,
+            });
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(Changes { head, files })
+    }
+
+    /// 一個檔案相對 HEAD 的 diff（未追蹤的檔案整個是新增）。`old_path`：改名前的路徑。
+    pub fn diff(&self, path: &str, old_path: Option<&str>) -> Result<FileDiff> {
+        let head = self.head()?;
+        let base = self.base(&head)?;
+        let mut c = git(&self.root);
+        c.args(["ls-files", "--error-unmatch", "--", path]);
+        let tracked =
+            output(c, &[1])?.status.success() || old_path.is_some() || self.in_tree(&base, path)?;
+        let mut c = git(&self.root);
+        if tracked {
+            c.args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "-U3",
+                &base,
+                "--",
+            ]);
+            if let Some(old) = old_path {
+                c.arg(old);
+            }
+            c.arg(path);
+            let out = run(c)?;
+            Ok(parse_diff(path, old_path, &out))
+        } else {
+            // 未追蹤：和空檔案比（有差異時 git 以 1 結束）。
+            c.args([
+                "diff",
+                "--no-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-U3",
+                "--",
+                // git 自己認得 /dev/null（Windows 上也是）。
+                "/dev/null",
+                path,
+            ]);
+            let out = output(c, &[1])?.stdout;
+            Ok(parse_diff(path, None, &out))
+        }
+    }
+
+    fn in_tree(&self, base: &str, path: &str) -> Result<bool> {
+        let mut c = git(&self.root);
+        c.args(["cat-file", "-e", &format!("{base}:{path}")]);
+        Ok(output(c, &[1, 128])?.status.success())
+    }
+
+    pub fn worktrees(&self) -> Result<Vec<Worktree>> {
+        let mut c = git(&self.root);
+        c.args(["worktree", "list", "--porcelain", "-z"]);
+        Ok(parse_worktrees(&fields(&run(c)?)))
+    }
+
+    /// 在 `path` 開一個新的 worktree，從 `base`（預設 HEAD）開出新分支 `branch`。
+    pub fn add_worktree(&self, path: &Path, branch: &str, base: Option<&str>) -> Result<Repo> {
+        check_branch(&self.root, branch)?;
+        if path.exists() {
+            bail!("{} 已經存在", path.display());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("無法建立 {}", parent.display()))?;
+        }
+        let mut c = git(&self.root);
+        c.args(["worktree", "add", "--quiet", "-b", branch])
+            .arg(path)
+            .arg(base.unwrap_or("HEAD"));
+        run(c)?;
+        Repo::discover(path)?.ok_or_else(|| anyhow!("{} 不是工作目錄", path.display()))
+    }
+
+    /// 拿掉一個 worktree（不刪分支）。有沒提交的變更時要 `force`。
+    pub fn remove_worktree(&self, path: &Path, force: bool) -> Result<()> {
+        let mut c = git(&self.root);
+        c.args(["worktree", "remove"]);
+        if force {
+            c.arg("--force");
+        }
+        c.arg(path);
+        run(c)?;
+        Ok(())
+    }
+}
+
+/// `git check-ref-format --branch`：分支名不合法就拒絕（它也會進到命令列）。
+fn check_branch(dir: &Path, branch: &str) -> Result<()> {
+    if branch.starts_with('-') {
+        bail!("分支名不能以 - 開頭：{branch}");
+    }
+    let mut c = git(dir);
+    c.args(["check-ref-format", "--branch", branch]);
+    output(c, &[])
+        .map(|_| ())
+        .map_err(|_| anyhow!("不合法的分支名：{branch}"))
+}
+
+/// 未追蹤檔案的行數與是不是二進位（前 8 KB 有 NUL，或太大）。
+fn count_lines(path: &Path) -> (u32, bool) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (0, false);
+    };
+    if !meta.is_file() {
+        return (0, false);
+    }
+    if meta.len() > MAX_UNTRACKED_BYTES {
+        return (0, true);
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return (0, false);
+    };
+    if bytes.iter().take(8000).any(|&b| b == 0) {
+        return (0, true);
+    }
+    let mut n = bytes.iter().filter(|&&b| b == b'\n').count();
+    if bytes.last().is_some_and(|&b| b != b'\n') {
+        n += 1;
+    }
+    (n as u32, false)
+}
+
+/// `git diff --name-status -z`：`M\0path\0`、`R100\0old\0new\0` …
+fn parse_name_status(f: &[String]) -> Vec<FileChange> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < f.len() {
+        let code = f[i].as_str();
+        if code.is_empty() {
+            i += 1;
+            continue;
+        }
+        let status = match code.as_bytes()[0] {
+            b'A' => Status::Added,
+            b'D' => Status::Deleted,
+            b'R' => Status::Renamed,
+            b'C' => Status::Copied,
+            b'T' => Status::TypeChanged,
+            b'U' => Status::Conflicted,
+            _ => Status::Modified,
+        };
+        let two = matches!(status, Status::Renamed | Status::Copied);
+        let (old_path, path) = if two {
+            (f.get(i + 1).cloned(), f.get(i + 2).cloned())
+        } else {
+            (None, f.get(i + 1).cloned())
+        };
+        i += if two { 3 } else { 2 };
+        if let Some(path) = path {
+            out.push(FileChange {
+                path,
+                old_path,
+                status,
+                insertions: 0,
+                deletions: 0,
+                binary: false,
+            });
+        }
+    }
+    out
+}
+
+/// `git diff --numstat -z`：`ins\tdel\tpath\0`；改名是 `ins\tdel\t\0old\0new\0`；二進位是 `-\t-\t`。
+fn parse_numstat(f: &[String]) -> std::collections::HashMap<String, (u32, u32, bool)> {
+    let mut out = std::collections::HashMap::new();
+    let mut i = 0;
+    while i < f.len() {
+        let rec = &f[i];
+        let mut parts = rec.splitn(3, '\t');
+        let (Some(ins), Some(del), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            i += 1;
+            continue;
+        };
+        let (path, step) = if path.is_empty() {
+            (f.get(i + 2).cloned().unwrap_or_default(), 3)
+        } else {
+            (path.to_owned(), 1)
+        };
+        let binary = ins == "-";
+        out.insert(
+            path,
+            (ins.parse().unwrap_or(0), del.parse().unwrap_or(0), binary),
+        );
+        i += step;
+    }
+    out
+}
+
+fn parse_worktrees(f: &[String]) -> Vec<Worktree> {
+    let mut out: Vec<Worktree> = Vec::new();
+    let mut cur: Option<Worktree> = None;
+    for field in f {
+        if field.is_empty() {
+            out.extend(cur.take());
+            continue;
+        }
+        let (key, value) = field.split_once(' ').unwrap_or((field.as_str(), ""));
+        match key {
+            "worktree" => {
+                out.extend(cur.take());
+                cur = Some(Worktree {
+                    path: PathBuf::from(value),
+                    head: Head::default(),
+                    main: out.is_empty(),
+                    locked: false,
+                    prunable: false,
+                });
+            }
+            "HEAD" => {
+                if let Some(w) = &mut cur {
+                    w.head.sha = Some(value.to_owned()).filter(|s| !s.chars().all(|c| c == '0'));
+                }
+            }
+            "branch" => {
+                if let Some(w) = &mut cur {
+                    w.head.branch = Some(
+                        value
+                            .strip_prefix("refs/heads/")
+                            .unwrap_or(value)
+                            .to_owned(),
+                    );
+                }
+            }
+            "locked" => {
+                if let Some(w) = &mut cur {
+                    w.locked = true;
+                }
+            }
+            "prunable" => {
+                if let Some(w) = &mut cur {
+                    w.prunable = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    out.extend(cur);
+    out
+}
+
+/// 解析一個檔案的統一 diff。
+pub fn parse_diff(path: &str, old_path: Option<&str>, raw: &[u8]) -> FileDiff {
+    let text = String::from_utf8_lossy(raw);
+    let mut d = FileDiff {
+        path: path.to_owned(),
+        old_path: old_path.map(str::to_owned),
+        ..FileDiff::default()
+    };
+    let mut lines = 0usize;
+    let (mut old_no, mut new_no) = (0u32, 0u32);
+    for l in text.split('\n') {
+        if let Some(rest) = l.strip_prefix("@@ ") {
+            let Some((ranges, section)) = rest.split_once(" @@") else {
+                continue;
+            };
+            let mut it = ranges.split(' ');
+            let (os, ol) = range(it.next().unwrap_or("").trim_start_matches('-'));
+            let (ns, nl) = range(it.next().unwrap_or("").trim_start_matches('+'));
+            (old_no, new_no) = (os, ns);
+            d.hunks.push(Hunk {
+                old_start: os,
+                old_lines: ol,
+                new_start: ns,
+                new_lines: nl,
+                section: section.trim().to_owned(),
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        if l.starts_with("Binary files ") || l == "GIT binary patch" {
+            d.binary = true;
+            continue;
+        }
+        let Some(h) = d.hunks.last_mut() else {
+            continue; // 檔頭（diff --git、index、---、+++）
+        };
+        if lines >= MAX_DIFF_LINES {
+            d.truncated = true;
+            break;
+        }
+        let (kind, body) = match l.as_bytes().first() {
+            Some(b' ') => (LineKind::Context, &l[1..]),
+            Some(b'+') => (LineKind::Add, &l[1..]),
+            Some(b'-') => (LineKind::Del, &l[1..]),
+            // 「\ No newline at end of file」與結尾的空字串
+            _ => continue,
+        };
+        let line = match kind {
+            LineKind::Context => {
+                old_no += 1;
+                new_no += 1;
+                Line {
+                    kind,
+                    old: Some(old_no - 1),
+                    new: Some(new_no - 1),
+                    text: body.to_owned(),
+                }
+            }
+            LineKind::Add => {
+                new_no += 1;
+                Line {
+                    kind,
+                    old: None,
+                    new: Some(new_no - 1),
+                    text: body.to_owned(),
+                }
+            }
+            LineKind::Del => {
+                old_no += 1;
+                Line {
+                    kind,
+                    old: Some(old_no - 1),
+                    new: None,
+                    text: body.to_owned(),
+                }
+            }
+        };
+        h.lines.push(line);
+        lines += 1;
+    }
+    d
+}
+
+/// `12,3` → (12, 3)；`12` → (12, 1)。
+fn range(s: &str) -> (u32, u32) {
+    match s.split_once(',') {
+        Some((a, b)) => (a.parse().unwrap_or(0), b.parse().unwrap_or(0)),
+        None => (s.parse().unwrap_or(0), 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn temp_dir() -> PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pg{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // macOS 的 /var 是 /private/var 的連結：git 回報的是真正的路徑。
+        dir.canonicalize().unwrap()
+    }
+
+    /// 測試自己的 git：不讀使用者與系統的設定（簽署、hook 路徑等）。
+    fn sh_git(dir: &Path, args: &[&str]) {
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    }
+
+    fn write(dir: &Path, path: &str, body: &str) {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+
+    fn repo_with_commit() -> (PathBuf, Repo) {
+        let dir = temp_dir();
+        sh_git(&dir, &["init", "-q"]);
+        write(&dir, "src/a.rs", "fn a() {\n    1\n}\n");
+        write(&dir, "old.txt", "keep\nthis\nfile\nalmost\nthe same\n");
+        write(&dir, "gone.txt", "bye\n");
+        write(&dir, ".gitignore", "target/\n");
+        sh_git(&dir, &["add", "-A"]);
+        sh_git(&dir, &["commit", "-q", "-m", "init"]);
+        let repo = Repo::discover(&dir.join("src")).unwrap().unwrap();
+        (dir, repo)
+    }
+
+    #[test]
+    fn outside_a_repo_is_none() {
+        let dir = temp_dir();
+        assert_eq!(Repo::discover(&dir).unwrap(), None);
+    }
+
+    #[test]
+    fn changes_cover_edits_renames_deletions_and_untracked_files() {
+        let (dir, repo) = repo_with_commit();
+        assert_eq!(repo.root().canonicalize().unwrap(), dir);
+        let head = repo.head().unwrap();
+        assert_eq!(head.branch.as_deref(), Some("main"));
+        assert_eq!(head.sha.as_ref().map(String::len), Some(40));
+        assert!(repo.changes().unwrap().files.is_empty());
+
+        write(&dir, "src/a.rs", "fn a() {\n    2\n}\n\nfn b() {}\n");
+        sh_git(&dir, &["mv", "old.txt", "renamed.txt"]);
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        write(&dir, "new.md", "one\ntwo\nthree");
+        write(&dir, "target/build.log", "ignored\n");
+        std::fs::write(dir.join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
+        let ch = repo.changes().unwrap();
+        let got: Vec<_> = ch
+            .files
+            .iter()
+            .map(|f| {
+                (
+                    f.path.as_str(),
+                    f.old_path.as_deref(),
+                    f.status,
+                    f.insertions,
+                    f.deletions,
+                    f.binary,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("blob.bin", None, Status::Untracked, 0, 0, true),
+                ("gone.txt", None, Status::Deleted, 0, 1, false),
+                ("new.md", None, Status::Untracked, 3, 0, false),
+                ("renamed.txt", Some("old.txt"), Status::Renamed, 0, 0, false),
+                ("src/a.rs", None, Status::Modified, 3, 1, false),
+            ]
+        );
+        assert_eq!(
+            ch.stat(),
+            DiffStat {
+                files: 5,
+                insertions: 6,
+                deletions: 2
+            }
+        );
+        assert_eq!(ch.stat().to_string(), "5 個檔案 · +6 −2");
+    }
+
+    #[test]
+    fn diffs_number_their_lines() {
+        let (dir, repo) = repo_with_commit();
+        write(&dir, "src/a.rs", "fn a() {\n    2\n}\n\nfn b() {}\n");
+        let d = repo.diff("src/a.rs", None).unwrap();
+        assert!(!d.binary && !d.truncated);
+        assert_eq!(d.hunks.len(), 1);
+        let h = &d.hunks[0];
+        assert_eq!(
+            (h.old_start, h.old_lines, h.new_start, h.new_lines),
+            (1, 3, 1, 5)
+        );
+        let lines: Vec<_> = h
+            .lines
+            .iter()
+            .map(|l| (l.kind, l.old, l.new, l.text.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (LineKind::Context, Some(1), Some(1), "fn a() {"),
+                (LineKind::Del, Some(2), None, "    1"),
+                (LineKind::Add, None, Some(2), "    2"),
+                (LineKind::Context, Some(3), Some(3), "}"),
+                (LineKind::Add, None, Some(4), ""),
+                (LineKind::Add, None, Some(5), "fn b() {}"),
+            ]
+        );
+
+        // 未追蹤的檔案：整個是新增。
+        write(&dir, "new.md", "one\ntwo");
+        let d = repo.diff("new.md", None).unwrap();
+        let lines: Vec<_> = d.hunks[0]
+            .lines
+            .iter()
+            .map(|l| (l.kind, l.new, l.text.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (LineKind::Add, Some(1), "one"),
+                (LineKind::Add, Some(2), "two")
+            ]
+        );
+
+        // 刪掉的檔案：整個是刪除。
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        let d = repo.diff("gone.txt", None).unwrap();
+        assert_eq!(d.hunks[0].lines[0].kind, LineKind::Del);
+
+        // 二進位。
+        std::fs::write(dir.join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
+        assert!(repo.diff("blob.bin", None).unwrap().binary);
+    }
+
+    #[test]
+    fn a_repo_without_commits_compares_with_the_empty_tree() {
+        let dir = temp_dir();
+        sh_git(&dir, &["init", "-q"]);
+        write(&dir, "a.txt", "x\ny\n");
+        sh_git(&dir, &["add", "a.txt"]);
+        write(&dir, "b.txt", "z\n");
+        let repo = Repo::discover(&dir).unwrap().unwrap();
+        assert_eq!(repo.head().unwrap().sha, None);
+        let ch = repo.changes().unwrap();
+        let got: Vec<_> = ch
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.status, f.insertions))
+            .collect();
+        assert_eq!(
+            got,
+            [("a.txt", Status::Added, 2), ("b.txt", Status::Untracked, 1)]
+        );
+        assert_eq!(repo.diff("a.txt", None).unwrap().hunks[0].lines.len(), 2);
+    }
+
+    #[test]
+    fn worktrees_are_created_listed_and_removed() {
+        let (dir, repo) = repo_with_commit();
+        let wt_path = temp_dir().join("wt").join("feat-auth");
+        assert!(repo.add_worktree(&wt_path, "-x", None).is_err());
+        assert!(repo.add_worktree(&wt_path, "bad..name", None).is_err());
+        let wt = repo.add_worktree(&wt_path, "feat/auth", None).unwrap();
+        assert_eq!(wt.common_dir(), repo.common_dir());
+        assert_eq!(wt.head().unwrap().branch.as_deref(), Some("feat/auth"));
+        assert_eq!(wt.head().unwrap().sha, repo.head().unwrap().sha);
+        write(&wt_path, "src/a.rs", "changed\n");
+        assert_eq!(wt.changes().unwrap().files.len(), 1);
+        assert!(repo.changes().unwrap().files.is_empty());
+
+        let list = repo.worktrees().unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].main && list[0].path.canonicalize().unwrap() == dir);
+        assert_eq!(list[1].head.branch.as_deref(), Some("feat/auth"));
+        assert!(!list[1].main);
+
+        // 有沒提交的變更：不 force 就不拿掉。
+        assert!(repo.remove_worktree(&wt_path, false).is_err());
+        repo.remove_worktree(&wt_path, true).unwrap();
+        assert!(!wt_path.exists());
+        assert_eq!(repo.worktrees().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parses_hunk_headers_and_no_newline_markers() {
+        let raw = b"diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -3 +3,2 @@ fn main() {\n-a\n\\ No newline at end of file\n+a\n+b\n";
+        let d = parse_diff("x", None, raw);
+        let h = &d.hunks[0];
+        assert_eq!(
+            (
+                h.old_start,
+                h.old_lines,
+                h.new_start,
+                h.new_lines,
+                h.section.as_str()
+            ),
+            (3, 1, 3, 2, "fn main() {")
+        );
+        assert_eq!(h.lines.len(), 3);
+        assert_eq!(h.lines[2].new, Some(4));
+    }
+}
