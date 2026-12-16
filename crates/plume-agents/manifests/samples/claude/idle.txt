@@ -1,0 +1,8 @@
+#! state=idle origin=synthetic
+⏺ All 24 tests pass. The refresh race is fixed by holding a single in-flight
+  promise per session.
+
+────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts

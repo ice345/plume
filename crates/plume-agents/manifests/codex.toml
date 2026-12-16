@@ -1,0 +1,29 @@
+# Codex CLI 的畫面檢測清單（M3-07）。格式見 claude.toml。
+
+name = "codex"
+processes = ["codex"]
+signature = '(?i)codex'
+
+[[rules]]
+state = "blocked"
+reason = "permission"
+tail = 30
+all = [
+  '(?m)^\W*Would you like to (run the following command|make the following edits|allow|grant)',
+  '(?m)^\W*(›|>)?\s*1\.\s+Yes\b',
+  '(?i)\(esc\)',
+]
+# y 是「Yes, proceed」；Esc 是拒絕。
+approve = "y"
+deny = "\u001b"
+
+[[rules]]
+state = "working"
+tail = 12
+all = ['(?i)esc to interrupt']
+
+[[rules]]
+state = "idle"
+tail = 8
+all = ['(?i)(\? for shortcuts|context left)']
+none = ['(?i)esc to interrupt']

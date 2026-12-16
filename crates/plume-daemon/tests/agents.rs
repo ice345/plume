@@ -228,3 +228,77 @@ fn an_agent_leaving_the_foreground_is_forgotten() {
     server.join().unwrap().unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// 畫面檢測：程式只說了自己是 claude（沒有狀態），畫面出現權限對話框就判成等你；
+/// 換成輸入框就是空閒。PLUME_RECORD 錄下 hook 標註的畫面。
+#[test]
+fn screen_detection_and_recording() {
+    let path = temp_socket();
+    let record = path.with_file_name("samples");
+    let daemon = Daemon::bind(&path)
+        .unwrap()
+        .store(None)
+        .record(Some(record.clone()));
+    let server = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(daemon.serve(std::future::pending()))
+    });
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let dialog = "Bash command\\n\\n  rm -rf build\\n\\n Do you want to proceed?\\n ❯ 1. Yes\\n   2. Yes, and do not ask again\\n   3. No, and tell Claude what to do differently (esc)\\n";
+    let script = format!(
+        "printf '\\033]7501;agent=claude\\007'; sleep 0.3; printf '{dialog}'; sleep 3; \
+         printf '\\033[2J\\033[H done.\\n>\\n  ? for shortcuts\\n'; sleep 30"
+    );
+    let s = spawn(&mut c, "/bin/sh", &["-c", &script], &[]);
+    let st = wait_agent(&mut c, s, "blocked from the screen", |st| {
+        st.state == AgentState::Blocked
+    });
+    assert_eq!(
+        (st.source, st.reason, st.agent.as_deref()),
+        (
+            Some(Source::Screen),
+            Some(BlockReason::Permission),
+            Some("claude")
+        )
+    );
+    assert!(st.request.is_some());
+    let st = wait_agent(&mut c, s, "idle from the screen", |st| {
+        st.state == AgentState::Idle
+    });
+    assert_eq!(st.source, Some(Source::Screen));
+
+    // hook 改變狀態 → 0.6 秒後錄下畫面，以 hook 的狀態標註。
+    let blocked = Report {
+        state: Some(AgentState::Blocked),
+        reason: Some(BlockReason::Permission),
+        agent: Some("claude".into()),
+        ..Report::default()
+    };
+    report(&mut c, s, Source::Hook, blocked).unwrap();
+    let dir = record.join("claude");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let file = loop {
+        if let Some(f) = std::fs::read_dir(&dir)
+            .ok()
+            .and_then(|mut d| d.next())
+            .and_then(|e| e.ok())
+        {
+            break f.path();
+        }
+        assert!(Instant::now() < deadline, "no sample recorded");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.starts_with("#! state=blocked reason=permission origin=recorded\n"),
+        "{text}"
+    );
+    assert!(text.contains("? for shortcuts"), "{text}");
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

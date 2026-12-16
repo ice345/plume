@@ -1,0 +1,14 @@
+#! state=blocked reason=question origin=synthetic
+⏺ User answered Claude's questions:
+
+ ☐ Database
+
+ Which database should the cache use?
+
+ ❯ 1. SQLite
+      Embedded, no server
+   2. Redis
+      Needs a running server
+   3. Type something.
+
+ Enter to select · ↑/↓ to navigate · Esc to cancel

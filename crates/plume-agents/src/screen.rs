@@ -1,0 +1,318 @@
+//! 畫面檢測（M3-07）：按檢測清單比對終端畫面上的文字。
+//!
+//! 清單是 TOML（`manifests/*.toml`，內建在執行檔裡）。選哪一份：hook 說了代理是誰就用那份；
+//! 否則看終端前景的程序名；都不知道時，畫面要符合清單的 `signature` 才用。
+//! 規則由上往下比對，第一條符合的就是答案；只看畫面最後 `tail` 行。
+
+use regex::Regex;
+use serde::Deserialize;
+
+use crate::{AgentState, BlockReason, Report};
+
+/// 內建的清單。
+pub const BUILTIN: &[(&str, &str)] = &[
+    ("claude.toml", include_str!("../manifests/claude.toml")),
+    ("codex.toml", include_str!("../manifests/codex.toml")),
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestToml {
+    name: String,
+    #[serde(default)]
+    processes: Vec<String>,
+    signature: Option<String>,
+    #[serde(default)]
+    rules: Vec<RuleToml>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleToml {
+    state: String,
+    reason: Option<String>,
+    #[serde(default = "default_tail")]
+    tail: usize,
+    #[serde(default)]
+    all: Vec<String>,
+    #[serde(default)]
+    any: Vec<String>,
+    #[serde(default)]
+    none: Vec<String>,
+    approve: Option<String>,
+    deny: Option<String>,
+}
+
+fn default_tail() -> usize {
+    24
+}
+
+#[derive(Debug)]
+struct Rule {
+    state: AgentState,
+    reason: Option<BlockReason>,
+    tail: usize,
+    all: Vec<Regex>,
+    any: Vec<Regex>,
+    none: Vec<Regex>,
+    approve: Option<String>,
+    deny: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Manifest {
+    pub name: String,
+    processes: Vec<String>,
+    signature: Option<Regex>,
+    rules: Vec<Rule>,
+}
+
+/// 一次比對的結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detection {
+    pub agent: String,
+    pub state: AgentState,
+    pub reason: Option<BlockReason>,
+    /// 規則裡 `detail` 擷取群組的內容。
+    pub detail: Option<String>,
+    /// 批准、拒絕要送的按鍵（只有對話框規則有）。
+    pub approve: Option<String>,
+    pub deny: Option<String>,
+}
+
+impl Detection {
+    /// 當成畫面來源的上報。
+    pub fn report(&self) -> Report {
+        Report {
+            state: Some(self.state),
+            reason: self.reason,
+            detail: self.detail.clone(),
+            ..Report::default()
+        }
+    }
+}
+
+fn compile(list: &[String], what: &str) -> Result<Vec<Regex>, String> {
+    list.iter()
+        .map(|p| Regex::new(p).map_err(|e| format!("{what}：{p}：{e}")))
+        .collect()
+}
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let m: ManifestToml = toml::from_str(text).map_err(|e| e.to_string())?;
+        let rules = m
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let what = format!("{} 的第 {} 條規則", m.name, i + 1);
+                let state = AgentState::parse(&r.state)
+                    .filter(|s| *s != AgentState::Unknown)
+                    .ok_or_else(|| format!("{what}：不認得的狀態 {}", r.state))?;
+                let reason = match &r.reason {
+                    Some(x) => Some(
+                        BlockReason::parse(x).ok_or_else(|| format!("{what}：不認得的原因 {x}"))?,
+                    ),
+                    None => None,
+                };
+                if r.all.is_empty() && r.any.is_empty() {
+                    return Err(format!("{what}：沒有任何條件"));
+                }
+                Ok(Rule {
+                    state,
+                    reason,
+                    tail: r.tail.max(1),
+                    all: compile(&r.all, &what)?,
+                    any: compile(&r.any, &what)?,
+                    none: compile(&r.none, &what)?,
+                    approve: r.approve.clone(),
+                    deny: r.deny.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Self {
+            signature: match &m.signature {
+                Some(s) => {
+                    Some(Regex::new(s).map_err(|e| format!("{} 的 signature：{e}", m.name))?)
+                }
+                None => None,
+            },
+            name: m.name,
+            processes: m.processes,
+            rules,
+        })
+    }
+
+    /// 比對畫面文字（整個可見畫面，一行一列）。
+    pub fn detect(&self, screen: &str) -> Option<Detection> {
+        let lines: Vec<&str> = screen.trim_end().lines().collect();
+        for r in &self.rules {
+            let tail = lines[lines.len().saturating_sub(r.tail)..].join("\n");
+            if !r.all.iter().all(|p| p.is_match(&tail))
+                || (!r.any.is_empty() && !r.any.iter().any(|p| p.is_match(&tail)))
+                || r.none.iter().any(|p| p.is_match(&tail))
+            {
+                continue;
+            }
+            let detail = r
+                .all
+                .iter()
+                .chain(&r.any)
+                .find_map(|p| p.captures(&tail)?.name("detail"))
+                .map(|m| m.as_str().trim().to_owned())
+                .filter(|d| !d.is_empty());
+            return Some(Detection {
+                agent: self.name.clone(),
+                state: r.state,
+                reason: r.reason,
+                detail,
+                approve: r.approve.clone(),
+                deny: r.deny.clone(),
+            });
+        }
+        None
+    }
+}
+
+/// 所有清單。
+#[derive(Debug)]
+pub struct Detector {
+    manifests: Vec<Manifest>,
+}
+
+impl Detector {
+    /// 內建的清單（寫錯是程式的錯：測試會抓到）。
+    pub fn builtin() -> Self {
+        Self {
+            manifests: BUILTIN
+                .iter()
+                .map(|(file, text)| {
+                    Manifest::parse(text).unwrap_or_else(|e| panic!("內建清單 {file}：{e}"))
+                })
+                .collect(),
+        }
+    }
+
+    pub fn manifest(&self, name: &str) -> Option<&Manifest> {
+        self.manifests.iter().find(|m| m.name == name)
+    }
+
+    /// 這個終端該用哪份清單：`agent`（hook 說的）> 前景程序名 > 畫面符合 signature（不知道前景程序時）。
+    pub fn pick(
+        &self,
+        agent: Option<&str>,
+        process: Option<&str>,
+        screen: &str,
+    ) -> Option<&Manifest> {
+        if let Some(a) = agent {
+            return self.manifest(a);
+        }
+        // 知道前景程序：是代理就用它的清單，不是（例如回到了 shell）就不猜——
+        // 代理結束後它的畫面還留著，不能再拿來判斷。
+        if let Some(p) = process {
+            return self
+                .manifests
+                .iter()
+                .find(|m| m.processes.iter().any(|x| x == p));
+        }
+        self.manifests
+            .iter()
+            .find(|m| m.signature.as_ref().is_some_and(|s| s.is_match(screen)))
+    }
+
+    /// 該用的清單比對出的結果；認不出來是 None。
+    pub fn detect(
+        &self,
+        agent: Option<&str>,
+        process: Option<&str>,
+        screen: &str,
+    ) -> Option<Detection> {
+        self.pick(agent, process, screen)?.detect(screen)
+    }
+
+    /// 前景程序是不是某個清單認得的代理。
+    pub fn knows_process(&self, process: &str) -> bool {
+        self.manifests
+            .iter()
+            .any(|m| m.processes.iter().any(|x| x == process))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_manifests_compile() {
+        let d = Detector::builtin();
+        assert!(d.manifest("claude").is_some());
+        assert!(d.manifest("codex").is_some());
+        assert!(d.knows_process("claude"));
+        assert!(!d.knows_process("zsh"));
+    }
+
+    #[test]
+    fn rules_need_all_none_and_any() {
+        let m = Manifest::parse(
+            r#"
+name = "t"
+[[rules]]
+state = "blocked"
+reason = "question"
+tail = 2
+all = ['(?m)^Q: (?P<detail>.+)$']
+any = ['\[y/n\]', '\[Y/n\]']
+none = ['answered']
+approve = "y"
+[[rules]]
+state = "working"
+all = ['busy']
+"#,
+        )
+        .unwrap();
+        let d = m.detect("noise\nQ: delete it?\n[y/n]\n").unwrap();
+        assert_eq!(
+            (d.state, d.reason, d.detail.as_deref(), d.approve.as_deref()),
+            (
+                AgentState::Blocked,
+                Some(BlockReason::Question),
+                Some("delete it?"),
+                Some("y")
+            )
+        );
+        // 只看最後 2 行：問題捲上去了就不算。
+        assert!(m.detect("Q: delete it?\n[y/n]\nmore\nmore\n").is_none());
+        assert!(m.detect("Q: x\n[y/n] answered\n").is_none());
+        assert_eq!(m.detect("busy\n").unwrap().state, AgentState::Working);
+        assert!(
+            Manifest::parse("name = \"x\"\n[[rules]]\nstate = \"sleeping\"\nall = ['a']\n")
+                .is_err()
+        );
+        assert!(Manifest::parse("name = \"x\"\n[[rules]]\nstate = \"idle\"\n").is_err());
+        assert!(
+            Manifest::parse("name = \"x\"\n[[rules]]\nstate = \"idle\"\nall = ['(']\n").is_err()
+        );
+        assert!(Manifest::parse("name = \"x\"\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn picks_by_agent_then_process_then_signature() {
+        let d = Detector::builtin();
+        assert_eq!(
+            d.pick(Some("codex"), Some("claude"), "").unwrap().name,
+            "codex"
+        );
+        assert_eq!(d.pick(None, Some("claude"), "").unwrap().name, "claude");
+        assert_eq!(
+            d.pick(None, None, "OpenAI Codex (v0.164)").unwrap().name,
+            "codex"
+        );
+        assert!(
+            d.pick(None, Some("zsh"), "claude · ? for shortcuts")
+                .is_none()
+        );
+        assert!(d.pick(None, None, "$ ls").is_none());
+        assert!(d.pick(Some("my-agent"), None, "claude").is_none());
+    }
+}

@@ -158,6 +158,14 @@ impl Arbiter {
         self.status != before
     }
 
+    /// 畫面來源此刻的判定（沒有、或「不知道」時是 None）。
+    pub fn screen_state(&self) -> Option<AgentState> {
+        self.slots[Source::Screen.index()]
+            .as_ref()
+            .map(|s| s.state)
+            .filter(|s| *s != AgentState::Unknown)
+    }
+
     /// 時間過去了：重新仲裁（過時的判定讓位）。
     pub fn tick(&mut self, now: u64, ids: &AtomicU64) -> bool {
         let before = self.status.clone();

@@ -45,6 +45,7 @@ libc = "0.2"
 rusqlite = { version = "0.44", features = ["bundled"] }
 zstd = "0.14"
 memchr = "2"
+regex = "1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

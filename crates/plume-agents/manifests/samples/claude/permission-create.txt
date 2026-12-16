@@ -1,0 +1,8 @@
+#! state=blocked reason=permission origin=synthetic
+ Create file
+ docs/notes.md
+
+ Do you want to create notes.md?
+ ❯ 1. Yes
+   2. Yes, allow all edits during this session (shift+tab)
+   3. No, and tell Claude what to do differently (esc)

@@ -1,0 +1,49 @@
+# Claude Code 的畫面檢測清單（M3-07）。
+#
+# 沒有 hook 時（或 hook 過時了）用畫面判斷狀態，也用來確認 `plume approve` 送按鍵之前
+# 畫面上真的是權限對話框。規則由上往下比對，第一條符合的就是答案；都不符合是「不知道」。
+# 每條規則只看畫面最後 `tail` 行（對話框與狀態列都在底部）：
+#   all  每一個都要符合    any  至少一個符合（空的不檢查）    none  一個都不能符合
+# 「等你」要求幾個特徵同時出現：寧可認不出來（交給 hook），也不要把沒在等的畫面當成等你。
+# 規則裡名為 detail 的擷取群組會成為請求內容。
+
+name = "claude"
+processes = ["claude"]
+# 沒有 hook、也不知道前景程序時，用這個認出 Claude Code 的畫面。
+signature = '(?i)claude'
+
+[[rules]]
+state = "blocked"
+reason = "permission"
+tail = 30
+all = [
+  '(?m)^\W*Do you want to (proceed|make this edit to|create|allow|run|fetch|use)\b',
+  '(?m)^\W*(❯|>)?\s*1\.\s+Yes\b',
+  '(?m)^\W*\d\.\s+No\b.*\(esc\)',
+]
+# 按 1 選「Yes」；Esc 是拒絕（Claude Code 文件：Esc 在權限對話框上即拒絕並結束這一輪）。
+approve = "1"
+deny = "\u001b"
+
+[[rules]]
+state = "blocked"
+reason = "question"
+tail = 30
+all = ['(?i)enter to select', '(?i)esc to cancel']
+
+[[rules]]
+state = "blocked"
+reason = "permission"
+tail = 30
+all = ['(?m)^\W*Would you like to proceed\?', '(?m)^\W*(❯|>)?\s*1\.\s+Yes\b']
+
+[[rules]]
+state = "working"
+tail = 12
+all = ['(?i)esc to interrupt']
+
+[[rules]]
+state = "idle"
+tail = 8
+all = ['(?i)\? for shortcuts']
+none = ['(?i)esc to interrupt']

@@ -3528,8 +3528,10 @@ name = "plume-agents"
 version = "0.0.1"
 dependencies = [
  "memchr",
+ "regex",
  "serde",
  "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]

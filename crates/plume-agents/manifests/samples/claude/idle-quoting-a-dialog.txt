@@ -1,0 +1,12 @@
+#! state=idle origin=synthetic
+⏺ When the hook fires, Claude Code shows a dialog like:
+
+    Do you want to proceed?
+    1. Yes
+
+  and waits. Plume picks that up from the PermissionRequest hook.
+
+────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts

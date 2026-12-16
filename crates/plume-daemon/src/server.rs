@@ -9,6 +9,11 @@
 //! `plume report` 與 `plume hook`（連線送來）；每秒重新仲裁一次（過時的判定讓位），
 //! 終端的前景回到 shell 就表示代理不在了。狀態變了就廣播 [`Event::Agent`]。
 //! 終端裡的程式拿到 `PLUME_TERMINAL`（會話 ID）與 `PLUME_SOCKET`，hook 用它們找回自己的終端。
+//!
+//! 畫面檢測（M3-07）：有代理（hook 說的，或前景程序是清單認得的代理）的終端，輸出停下來時、
+//! 以及每秒（畫面變了的話）看一眼可見畫面，按檢測清單判斷，當作最低優先級的來源。
+//! `PLUME_RECORD=<目錄>` 時，hook 或協議改變狀態後 0.6 秒錄下畫面，以那個狀態為標註
+//! （黃金測試的 recorded 樣本；內容是使用者的畫面，留在本機，由使用者決定要不要分享）。
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -20,7 +25,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use plume_agents::{Arbiter, Report, Source};
+use plume_agents::screen::Detector;
+use plume_agents::{AgentState, Arbiter, Report, Source};
 use plume_ipc::{
     Call, Decoder, Envelope, Event, PROTOCOL, Reply, Request, Response, ServerMessage, SessionInfo,
     SpawnRequest, private_dir,
@@ -74,6 +80,7 @@ pub struct Daemon {
     _lock: File,
     store: Option<PathBuf>,
     save_every: Duration,
+    record: Option<PathBuf>,
 }
 
 struct State {
@@ -94,6 +101,9 @@ struct State {
     socket: PathBuf,
     /// 等你的請求編號（`q-1`、`q-2` …，整個 daemon 共用）。
     request_ids: AtomicU64,
+    detector: Detector,
+    /// `PLUME_RECORD`：錄下標註過的畫面樣本。
+    record: Option<PathBuf>,
 }
 
 /// 代理狀態仲裁多久重新跑一次（過時、前景改變）。
@@ -152,6 +162,25 @@ struct Entry {
     /// 最後存進資料庫的快照的序號。
     saved_seq: AtomicU64,
     agent: Mutex<Agent>,
+    /// 上次看畫面時的序號（沒變就不必再看）。
+    screen_seq: AtomicU64,
+    /// 正在看畫面（同一個終端不同時看兩次）。
+    detecting: AtomicBool,
+}
+
+impl Entry {
+    fn new(session: Session, program: String, launch: Launch, terminal: Option<i64>) -> Self {
+        Self {
+            session,
+            program,
+            launch,
+            terminal,
+            saved_seq: AtomicU64::new(0),
+            agent: Mutex::default(),
+            screen_seq: AtomicU64::new(u64::MAX),
+            detecting: AtomicBool::new(false),
+        }
+    }
 }
 
 impl State {
@@ -211,17 +240,10 @@ impl State {
                 },
             )
         });
-        self.sessions.lock().unwrap().insert(
-            id,
-            Arc::new(Entry {
-                session,
-                program,
-                launch,
-                terminal,
-                saved_seq: AtomicU64::new(0),
-                agent: Mutex::default(),
-            }),
-        );
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(id, Arc::new(Entry::new(session, program, launch, terminal)));
         let _ = self.events.send(Event::SessionAdded { session: id });
         Ok(id)
     }
@@ -299,14 +321,7 @@ impl State {
                 .into_owned();
             self.sessions.lock().unwrap().insert(
                 id,
-                Arc::new(Entry {
-                    session,
-                    program,
-                    launch,
-                    terminal: Some(t.id),
-                    saved_seq: AtomicU64::new(0),
-                    agent: Mutex::default(),
-                }),
+                Arc::new(Entry::new(session, program, launch, Some(t.id))),
             );
             restored += 1;
         }
@@ -365,20 +380,111 @@ impl State {
     }
 
     /// 套用一則代理狀態的上報。
-    fn report(&self, id: u64, source: Source, report: &Report) -> Result<()> {
+    fn report(self: &Arc<Self>, id: u64, source: Source, report: &Report) -> Result<()> {
         let e = self.entry(id)?;
         let fg = e.session.status().foreground;
-        let changed = {
+        let (changed, before, after) = {
             let mut a = e.agent.lock().unwrap();
-            if !report.ended {
+            // 代理（hook、協議）上報時的前景程序：之後前景回到 shell 就表示代理不在了。
+            if !report.ended && source != Source::Screen {
                 a.foreground = fg;
             }
-            a.arbiter.apply(source, report, now_ms(), &self.request_ids)
+            let before = (a.arbiter.status().state, a.arbiter.status().reason);
+            let changed = a.arbiter.apply(source, report, now_ms(), &self.request_ids);
+            (changed, before, a.arbiter.status().clone())
         };
         if changed {
             self.publish(id, &e);
         }
+        if source != Source::Screen
+            && (after.state, after.reason) != before
+            && after.source == Some(source)
+            && let Some(dir) = &self.record
+        {
+            self.record_sample(dir.clone(), id, e, after);
+        }
         Ok(())
+    }
+
+    /// 看一眼畫面，按檢測清單判斷（阻塞：在 spawn_blocking 裡呼叫）。`force` 時畫面沒變也看。
+    fn detect(self: &Arc<Self>, id: u64, force: bool) {
+        let Ok(e) = self.entry(id) else { return };
+        if e.detecting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let st = e.session.status();
+        if force || st.seq != e.screen_seq.load(Ordering::Relaxed) {
+            let (agent, screen) = {
+                let a = e.agent.lock().unwrap();
+                (
+                    a.arbiter.status().agent.clone(),
+                    a.arbiter.screen_state().is_some(),
+                )
+            };
+            let running = st.exit_code.is_none() && !st.pending;
+            let process = st.foreground_name.clone().filter(|_| running);
+            // 沒有代理的終端不看；畫面之前有判定的要看，才能在代理離開後清掉它。
+            let relevant = running
+                && (agent.is_some()
+                    || process
+                        .as_deref()
+                        .is_some_and(|p| self.detector.knows_process(p))
+                    || screen);
+            if !relevant {
+                e.screen_seq.store(st.seq, Ordering::Relaxed);
+            } else if let Some((text, seq)) = e.session.screen_text(Duration::from_millis(500)) {
+                e.screen_seq.store(seq, Ordering::Relaxed);
+                let report = self
+                    .detector
+                    .detect(agent.as_deref(), process.as_deref(), &text)
+                    .map(|d| d.report())
+                    .unwrap_or_else(|| Report::state(AgentState::Unknown));
+                let _ = self.report(id, Source::Screen, &report);
+            }
+        }
+        e.detecting.store(false, Ordering::Release);
+    }
+
+    /// 錄一個樣本：等畫面跟上（0.6 秒），狀態還是同一個才錄，標註就是那個狀態。
+    fn record_sample(
+        self: &Arc<Self>,
+        dir: PathBuf,
+        id: u64,
+        e: Arc<Entry>,
+        label: plume_agents::AgentStatus,
+    ) {
+        let state = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let now = e.agent.lock().unwrap().arbiter.status().clone();
+            if (now.state, now.reason, &now.request) != (label.state, label.reason, &label.request)
+                || state.entry(id).is_err()
+            {
+                return;
+            }
+            let Some((text, _)) = e.session.screen_text(Duration::from_secs(1)) else {
+                return;
+            };
+            // 畫面分不出「已完成」與「空閒」。
+            let s = match label.state {
+                AgentState::Done => AgentState::Idle,
+                s => s,
+            };
+            let mut head = format!("#! state={}", s.as_str());
+            if let (AgentState::Blocked, Some(r)) = (s, label.reason) {
+                head.push_str(&format!(" reason={}", r.as_str()));
+            }
+            head.push_str(" origin=recorded");
+            let agent = label.agent.as_deref().unwrap_or("unknown");
+            let dir = dir.join(agent.replace(['/', '.'], "_"));
+            let file = dir.join(format!("{}-{}.txt", now_ms(), s.as_str()));
+            let body = format!("{head}\n{}\n", text.trim_end());
+            if let Err(err) =
+                std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, body))
+            {
+                log::warn!("錄不下畫面樣本 {}：{err}", file.display());
+            }
+        });
     }
 
     fn seen(&self, id: u64) -> Result<()> {
@@ -446,6 +552,11 @@ impl State {
                 if changed {
                     self.publish(id, &e);
                 }
+                // 一直在動的畫面（代理的轉圈）等不到輸出停下來：每秒看一次。
+                if st.seq != e.screen_seq.load(Ordering::Relaxed) {
+                    let state = self.clone();
+                    tokio::task::spawn_blocking(move || state.detect(id, false));
+                }
             }
         }
     }
@@ -492,6 +603,10 @@ impl State {
             match ev {
                 SessionEvent::Report { session, report } => {
                     let _ = self.report(session.0, Source::Protocol, &report);
+                }
+                SessionEvent::Quiet { session } => {
+                    let state = self.clone();
+                    tokio::task::spawn_blocking(move || state.detect(session.0, false));
                 }
                 SessionEvent::Exited { session, code } => {
                     if let Ok(e) = self.entry(session.0) {
@@ -578,6 +693,9 @@ impl Daemon {
             _lock: lock,
             store: Some(plume_ipc::sibling(path, "plume.db")),
             save_every: SAVE_EVERY,
+            record: std::env::var_os("PLUME_RECORD")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
         })
     }
 
@@ -588,6 +706,12 @@ impl Daemon {
     /// 資料庫的位置（預設是 socket 旁的 `plume.db`）；None：不存任何東西。
     pub fn store(mut self, path: Option<PathBuf>) -> Self {
         self.store = path;
+        self
+    }
+
+    /// 錄下標註過的畫面樣本的目錄（預設是 `PLUME_RECORD`）；None：不錄。
+    pub fn record(mut self, dir: Option<PathBuf>) -> Self {
+        self.record = dir;
         self
     }
 
@@ -635,6 +759,8 @@ impl Daemon {
             stopping: AtomicBool::new(false),
             socket: self.path.clone(),
             request_ids: AtomicU64::new(1),
+            detector: Detector::builtin(),
+            record: self.record.clone(),
         });
         let restored = {
             let state = state.clone();
@@ -821,7 +947,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
 }
 
 fn handle(
-    state: &State,
+    state: &Arc<State>,
     attached: &mut HashMap<u64, Attached>,
     frames: &mpsc::Sender<Vec<u8>>,
     request: Request,

@@ -1,0 +1,16 @@
+#! state=blocked reason=permission origin=synthetic
+⏺ Update(src/auth/session.ts)
+
+╭──────────────────────────────────────────────────────────────────────────╮
+│ Edit file                                                                │
+│ ╭──────────────────────────────────────────────────────────────────────╮ │
+│ │ src/auth/session.ts                                                  │ │
+│ │                                                                      │ │
+│ │  12 -  const token = await refresh();                                │ │
+│ │  12 +  const token = await refreshOnce();                            │ │
+│ ╰──────────────────────────────────────────────────────────────────────╯ │
+│ Do you want to make this edit to session.ts?                             │
+│ ❯ 1. Yes                                                                 │
+│   2. Yes, allow all edits during this session (shift+tab)                │
+│   3. No, and tell Claude what to do differently (esc)                    │
+╰──────────────────────────────────────────────────────────────────────────╯

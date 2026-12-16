@@ -225,8 +225,14 @@ fn daemon_sessions_outlive_their_clients() {
         .unwrap();
     assert!(b.pump_until(wait, |m| m.exit == Some(7)));
     assert!(b.text().contains("after x"));
+    // 中間可能有「輸出停下來了」（Quiet），略過。
+    let next = || {
+        std::iter::from_fn(|| ev_rx.recv_blocking().ok())
+            .find(|e| !matches!(e, SessionEvent::Quiet { .. }))
+            .unwrap()
+    };
     assert_eq!(
-        ev_rx.recv_blocking().unwrap(),
+        next(),
         SessionEvent::Exited {
             session: SessionId(3),
             code: 7
@@ -244,7 +250,7 @@ fn daemon_sessions_outlive_their_clients() {
     // 關閉。
     s.kill();
     assert_eq!(
-        ev_rx.recv_blocking().unwrap(),
+        next(),
         SessionEvent::Ended {
             session: SessionId(3)
         }

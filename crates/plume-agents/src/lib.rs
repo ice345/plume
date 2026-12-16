@@ -17,6 +17,7 @@ pub mod hooks;
 pub mod integrate;
 pub mod osc;
 pub mod protocol;
+pub mod screen;
 
 pub use arbiter::Arbiter;
 

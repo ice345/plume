@@ -66,6 +66,9 @@ plume wait $id --until blocked,done --timeout 600                               
 Claude Code 與 Codex 不用改：`plume integrate claude`（或 `codex`）裝上 hook，代理的狀態、活動、計劃就會出現在 Plume。
 hook 加在使用者自己的 hook 後面，原檔備份成 `.before-plume`；`--dry-run` 先看會改成什麼，`--uninstall` 拿掉。
 Codex 只執行信任過的 hook：裝好後在 Codex 裡輸入 `/hooks` 信任它們。
+沒有 hook 時，plumed 看終端畫面（`crates/plume-agents/manifests/*.toml` 的檢測清單）判斷代理是不是在等你；hook 與協議優先。
+`PLUME_RECORD=<目錄> plumed` 會在 hook 改變狀態時錄下當時的畫面，標註成黃金測試的樣本（放進 `manifests/samples/<代理>/`，
+`cargo test -p plume-agents --test golden -- --nocapture` 印出精確率與召回率）。樣本就是你的畫面，分享前自己看過。
 
 終端、回滾與佈局存在 socket 旁的 `plume.db`（SQLite，0600）。plumed 重啟後終端依原來的順序回來：上次還在跑的標為「待續」，
 在面板按 Enter（或 `plume resume`）重新開始，新的輸出接在原來的回滾後面。

@@ -1,0 +1,5 @@
+#! state=idle origin=synthetic
+• The test suite passes now.
+
+›
+  98% context left · ? for shortcuts

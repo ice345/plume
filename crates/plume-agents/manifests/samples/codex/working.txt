@@ -1,0 +1,8 @@
+#! state=working origin=synthetic
+• Explored
+  └ Read session.ts
+
+• Working (12s • esc to interrupt)
+
+›
+  100% context left · ? for shortcuts

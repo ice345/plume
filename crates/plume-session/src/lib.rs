@@ -203,6 +203,10 @@ pub struct Snapshot {
 /// 會話通知 daemon 的事。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
+    /// 輸出停下來了（送出檢查點的同時）：daemon 可以看一眼畫面。
+    Quiet {
+        session: SessionId,
+    },
     /// 程式用 OSC 7501 上報的代理狀態（只有交給 daemon 的會話才看）。
     Report {
         session: SessionId,
@@ -236,6 +240,8 @@ enum Msg {
         tx: mpsc::Sender<Msg>,
     },
     Snapshot(mpsc::SyncSender<Option<Snapshot>>),
+    /// 可見畫面的文字（畫面檢測用）。
+    Text(mpsc::SyncSender<Option<(String, u64)>>),
 }
 
 /// 會話執行緒怎麼開始。
@@ -355,6 +361,13 @@ impl Session {
     pub fn snapshot(&self, timeout: Duration) -> Option<Snapshot> {
         let (reply, rx) = mpsc::sync_channel(1);
         self.tx.send(Msg::Snapshot(reply)).ok()?;
+        rx.recv_timeout(timeout).ok().flatten()
+    }
+
+    /// 可見畫面的文字與它對應的序號。會話已經結束或逾時回 None。
+    pub fn screen_text(&self, timeout: Duration) -> Option<(String, u64)> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.tx.send(Msg::Text(reply)).ok()?;
         rx.recv_timeout(timeout).ok().flatten()
     }
 
@@ -649,6 +662,10 @@ impl Run {
                 });
                 let _ = reply.try_send(snap);
             }
+            Msg::Text(reply) => {
+                let text = self.engine.plain_text().ok().map(|t| (t, self.seq.last()));
+                let _ = reply.try_send(text);
+            }
         }
     }
 
@@ -825,6 +842,10 @@ fn run(
         {
             r.push_checkpoint();
             r.last_output = None;
+            // 輸出停下來了：daemon 這時候看一眼畫面（對話框出現後通常不再輸出）。
+            if let Some(ev) = &r.events {
+                let _ = ev.try_send(SessionEvent::Quiet { session: id });
+            }
         }
 
         r.snapshots();
