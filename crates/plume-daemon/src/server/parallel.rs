@@ -222,10 +222,12 @@ impl State {
             created: now,
             updated: now,
         };
-        // 先放進並行執行，再開交接：交接一宣布，lane 就跟得上。
+        // 交接與並行執行在同一段鎖裡放進去（先交接、後並行執行，和別處的順序一樣）：
+        // 送出交接要先拿交接的鎖，所以一送出、宣布，lane 就跟得上。
         let handoffs: Vec<Handoff> = {
             let mut book = self.handoffs.lock().unwrap();
-            spec.agents
+            let handoffs = spec
+                .agents
                 .iter()
                 .zip(&names)
                 .zip(&opened)
@@ -284,9 +286,10 @@ impl State {
                         h
                     })
                 })
-                .collect()
+                .collect();
+            self.runs.lock().unwrap().map.insert(id, run.clone());
+            handoffs
         };
-        self.runs.lock().unwrap().map.insert(id, run.clone());
         log::info!("並行執行 {}：{} 個代理", run.label(), run.lanes.len());
         self.announce_run(&run);
         for h in &handoffs {
