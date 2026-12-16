@@ -144,6 +144,23 @@ impl Pty {
         self.child.process_id()
     }
 
+    /// 終端前景程序群組的領頭程序：shell 跑命令時是那個命令，回到提示字元時是 shell 自己。
+    /// Windows 沒有這個概念，回 None。
+    pub fn foreground(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            self.master
+                .as_ref()?
+                .process_group_leader()
+                .filter(|&p| p > 0)
+                .map(|p| p as u32)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
     /// 寫入鍵盤輸入（已由終端引擎編碼過的位元組）。
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
         let w = self.writer.as_mut().context("pty is closed")?;
@@ -184,6 +201,34 @@ impl Pty {
     pub fn kill(&mut self) -> Result<()> {
         self.child.kill()?;
         Ok(())
+    }
+}
+
+/// 程序的名字（macOS：核心記的執行檔名，最多 32 個位元組；Linux：`/proc/PID/comm`）。
+pub fn process_name(pid: u32) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = [0u8; 64];
+        // SAFETY：buf 可寫、長度正確；proc_name 最多寫入 buffersize 個位元組，回傳寫入的長度。
+        let n = unsafe {
+            libc::proc_name(
+                pid as libc::c_int,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+            )
+        };
+        (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()
+            .map(|s| s.trim_end().to_owned())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
     }
 }
 
@@ -271,6 +316,42 @@ mod tests {
         #[cfg(unix)]
         assert!(out.contains("cols=97"), "{out:?}");
         assert_eq!(code, 3);
+    }
+
+    /// 互動 shell 跑命令時，前景換成那個命令；命令結束回到 shell。
+    #[cfg(unix)]
+    #[test]
+    fn foreground_follows_job_control() {
+        let spec = Spawn::new("/bin/sh")
+            .arg("-i")
+            .env("PS1", "$ ")
+            .env("ENV", "");
+        let (mut pty, mut reader) = Pty::spawn(&spec, GridSize::new(80, 24)).unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+        });
+        let shell = pty.pid().unwrap();
+        let wait_for = |pty: &Pty, want: &dyn Fn(Option<u32>) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let fg = pty.foreground();
+                if want(fg) {
+                    return fg;
+                }
+                assert!(Instant::now() < deadline, "foreground stayed {fg:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait_for(&pty, &|fg| fg == Some(shell));
+        pty.write_all(b"sleep 30\n").unwrap();
+        let fg = wait_for(&pty, &|fg| fg.is_some_and(|p| p != shell)).unwrap();
+        assert_eq!(process_name(fg).as_deref(), Some("sleep"));
+        assert!(process_name(shell).is_some_and(|n| n.contains("sh")));
+        pty.write_all(b"\x03").unwrap();
+        wait_for(&pty, &|fg| fg == Some(shell));
+        pty.kill().unwrap();
+        pty.wait().unwrap();
     }
 
     #[cfg(unix)]

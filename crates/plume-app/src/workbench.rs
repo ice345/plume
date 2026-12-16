@@ -18,6 +18,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use std::collections::HashMap;
 
+use plume_agents::{AgentState, AgentStatus, BlockReason};
+
 use gpui::{
     App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, FontWeight, Global,
     MouseButton, Pixels, SharedString, StyleRefinement, Subscription, Window, actions, div,
@@ -339,6 +341,8 @@ pub struct Workbench {
     config_note: Option<SharedString>,
     /// plumed 的連線斷了（會話還在 daemon 裡，重開 Plume 會接回來）。
     daemon_lost: bool,
+    /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
+    agents: HashMap<u64, AgentStatus>,
     /// 最後送給 plumed 的佈局（變了才再送）。
     #[cfg(unix)]
     layout_sent: Option<String>,
@@ -391,6 +395,7 @@ impl Workbench {
             config_stamp: None,
             config_note: None,
             daemon_lost: false,
+            agents: HashMap::new(),
             #[cfg(unix)]
             layout_sent: None,
             focus: cx.focus_handle(),
@@ -422,6 +427,8 @@ impl Workbench {
         }
         let h = self.panes[i].read(cx).focus_handle(cx);
         window.focus(&h, cx);
+        let session = self.panes[i].read(cx).session_id().0;
+        self.mark_seen(session);
         // 面板是快取的：游標要在實心與空心之間切換，得通知兩邊重畫。
         for j in [before, i] {
             if let Some(p) = self.panes.get(j) {
@@ -532,6 +539,17 @@ impl Workbench {
     }
 
     /// 拿掉第 i 個面板（不碰裡面的程式）。最後一個面板拿掉就結束 Plume。
+    /// 使用者看到這個終端了：代理的「已完成」變成「空閒」（plumed 會廣播新的狀態）。
+    fn mark_seen(&self, session: u64) {
+        if self.agents.get(&session).map(|a| a.state) != Some(AgentState::Done) {
+            return;
+        }
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            r.seen(session);
+        }
+    }
+
     fn remove_pane(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.panes.len() <= 1 {
             cx.quit();
@@ -563,8 +581,37 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Backend::Daemon(r) = &self.spawner.backend
+            && let Ok(list) = r.list()
+        {
+            for s in list {
+                if !s.agent.is_unknown() {
+                    self.agents.insert(s.id, s.agent);
+                }
+            }
+        }
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = events.recv().await {
+                if let plume_ipc::Event::Agent { session, status } = ev {
+                    let alive = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                        let done = status.state == AgentState::Done;
+                        if status.is_unknown() {
+                            wb.agents.remove(&session);
+                        } else {
+                            wb.agents.insert(session, status);
+                        }
+                        // 正看著的終端做完了：直接算看過。
+                        let focused = wb.panes.get(wb.focused).map(|p| p.read(cx).session_id().0);
+                        if done && focused == Some(session) && window.is_window_active() {
+                            wb.mark_seen(session);
+                        }
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 // 別處（`plume spawn`、代理）開的會話：加一個面板，不搶焦點。
                 if let plume_ipc::Event::SessionAdded { session } = ev {
                     let alive = this.update(cx, |wb: &mut Workbench, cx| {
@@ -628,6 +675,7 @@ impl Workbench {
                             .panes
                             .iter()
                             .position(|p| p.read(cx).session_id().0 == session);
+                        wb.agents.remove(&session);
                         if let Some(i) = found {
                             wb.remove_pane(i, window, cx);
                         }
@@ -865,6 +913,11 @@ impl Workbench {
                 v.exit_code.is_none() && !v.pending
             })
             .count();
+        let waiting = self
+            .agents
+            .values()
+            .filter(|a| a.state == AgentState::Blocked)
+            .count();
         let mut list = div()
             .flex()
             .flex_col()
@@ -896,20 +949,19 @@ impl Workbench {
             } else {
                 v.title.clone()
             };
-            let (status, tone) = match (v.pending, v.exit_code) {
-                (true, _) => ("待續".to_string(), Tone::Pending),
-                (_, Some(0)) => ("已結束".to_string(), Tone::Quiet),
-                (_, Some(c)) => (format!("已結束 {c}"), Tone::Error),
-                (_, None) => ("執行中".to_string(), Tone::Quiet),
+            let s = pane_status(v, self.agents.get(&v.session_id().0));
+            let name = match s.agent {
+                Some(a) => format!("{a} · {name}").into(),
+                None => name,
             };
-            list = list.child(
-                Row::new(("pane-row", i), roman(i + 1), name)
-                    .status(status, tone)
-                    .current(i == self.focused)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
-                    ),
-            );
+            let mut row = Row::new(("pane-row", i), roman(i + 1), name).status(s.word, s.tone);
+            if let Some(m) = s.meta {
+                row = row.meta(m);
+            }
+            list =
+                list.child(row.current(i == self.focused).on_click(
+                    cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
+                ));
         }
         div()
             .flex()
@@ -935,7 +987,14 @@ impl Workbench {
                             .mt(px(4.0))
                             .text_size(px(13.0))
                             .text_color(color(t.color.ink_soft))
-                            .child(format!("{} 個終端 · {running} 執行中", self.panes.len())),
+                            .child(if waiting > 0 {
+                                format!(
+                                    "{} 個終端 · {running} 執行中 · {waiting} 等你",
+                                    self.panes.len()
+                                )
+                            } else {
+                                format!("{} 個終端 · {running} 執行中", self.panes.len())
+                            }),
                     ),
             )
             .child(list)
@@ -969,11 +1028,19 @@ impl Workbench {
         } else {
             ""
         };
+        let agent = self.agents.get(&v.session_id().0);
         let state = match (v.pending, v.exit_code) {
             (true, _) => Some((format!("待續{hint}"), Tone::Pending)),
             (_, Some(0)) => Some((format!("已結束{hint}"), Tone::Quiet)),
             (_, Some(c)) => Some((format!("已結束 {c}{hint}"), Tone::Error)),
-            (_, None) => None,
+            // 有代理時：狀態詞與一行說明（等你時是請求的內容）。
+            (_, None) => agent.filter(|a| a.state != AgentState::Unknown).map(|_| {
+                let s = pane_status(v, agent);
+                match s.meta {
+                    Some(m) => (format!("{} · {m}", s.word), s.tone),
+                    None => (s.word, s.tone),
+                }
+            }),
         };
         let term_bg = v.theme().background;
         plume_kit::card(t, focused)
@@ -1011,12 +1078,20 @@ impl Workbench {
                             } else {
                                 t.color.ink_muted
                             }))
+                            .min_w(px(30.0))
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(name),
                     )
+                    // 狀態太長時（活動文字）和標題一起縮，結尾以刪節號收。
                     .children(state.map(|(text, tone)| {
-                        div().ml_auto().child(plume_kit::status_text(t, text, tone))
+                        div().ml_auto().min_w_0().flex_shrink(4.0).child(
+                            plume_kit::status_text(t, text, tone)
+                                .flex_shrink(1.0)
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis(),
+                        )
                     })),
             )
             .child(
@@ -1574,6 +1649,71 @@ fn tilde(path: &Path) -> String {
         };
     }
     path.display().to_string()
+}
+
+/// 側欄與標題列上一個終端的狀態。
+struct PaneStatus {
+    word: String,
+    tone: Tone,
+    /// 一行說明：活動、等你的內容、計劃與測試進度。
+    meta: Option<String>,
+    agent: Option<String>,
+}
+
+/// 代理狀態優先；沒有代理時看程式本身（待續、執行中、已結束）。
+fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>) -> PaneStatus {
+    let plain = |word: String, tone| PaneStatus {
+        word,
+        tone,
+        meta: None,
+        agent: None,
+    };
+    match (v.pending, v.exit_code) {
+        (true, _) => return plain("待續".into(), Tone::Pending),
+        (_, Some(0)) => return plain("已結束".into(), Tone::Quiet),
+        (_, Some(c)) => return plain(format!("已結束 {c}"), Tone::Error),
+        _ => {}
+    }
+    let Some(a) = agent else {
+        return plain("執行中".into(), Tone::Quiet);
+    };
+    let (word, tone, lead) = match a.state {
+        AgentState::Blocked => (
+            "等你",
+            Tone::Now,
+            a.detail.clone().or_else(|| {
+                a.reason.map(|r| {
+                    match r {
+                        BlockReason::Permission => "要你批准",
+                        BlockReason::Question => "有問題要問你",
+                        BlockReason::Login => "要你登入",
+                    }
+                    .to_string()
+                })
+            }),
+        ),
+        AgentState::Working => ("執行中", Tone::Quiet, a.activity.clone()),
+        AgentState::Done => ("已完成", Tone::Quiet, None),
+        AgentState::Idle => ("空閒", Tone::Quiet, a.detail.clone()),
+        AgentState::Errored => ("出錯", Tone::Error, a.detail.clone()),
+        AgentState::Unknown => ("執行中", Tone::Quiet, a.activity.clone()),
+    };
+    let mut parts: Vec<String> = lead.into_iter().collect();
+    if let Some(p) = a.plan {
+        parts.push(format!("計劃 {p}"));
+    }
+    if let Some(t) = a.tests {
+        parts.push(format!("測試 {t}"));
+    }
+    if a.failures >= 2 {
+        parts.push(format!("連續 {} 次失敗", a.failures));
+    }
+    PaneStatus {
+        word: word.into(),
+        tone,
+        meta: (!parts.is_empty()).then(|| parts.join(" · ")),
+        agent: a.agent.clone(),
+    }
 }
 
 /// 面板統計兩次取樣之間的差。統計是累計的，但基準可能來自另一個面板（焦點換了）：

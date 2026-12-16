@@ -157,3 +157,147 @@ fn without_a_daemon() {
     assert_eq!(code(&o), 0);
     assert!(stdout(&o).contains("plume capture"));
 }
+
+/// 跑 `plume`，帶額外的環境變數與標準輸入。
+fn plume_with(socket: &Path, args: &[&str], env: &[(&str, &str)], stdin: &str) -> Output {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_plume"))
+        .args(args)
+        .env("PLUME_SOCKET", socket)
+        .env_remove("PLUME_TERMINAL")
+        .envs(env.iter().copied())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// M3：Claude Code 的 hook 經 `plume hook` 上報，`plume wait --until` 等到；`plume report` 給腳本用。
+#[test]
+fn agent_state_from_hooks_and_reports() {
+    let socket = temp_socket("g");
+    let daemon = Daemon::bind(&socket).unwrap().store(None);
+    let server = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(daemon.serve(std::future::pending()))
+    });
+    let run = |args: &[&str]| plume(&socket, args);
+    let o = run(&["spawn", "--", "/bin/sh", "-c", "sleep 60"]);
+    let id = stdout(&o);
+    let inside = [("PLUME_TERMINAL", id.as_str())];
+
+    let permission = r#"{"session_id":"abc-123","cwd":"/w","hook_event_name":"PermissionRequest",
+        "tool_name":"Bash","tool_input":{"command":"rm -rf build"}}"#;
+    let o = plume_with(&socket, &["hook", "claude"], &inside, permission);
+    assert_eq!(
+        (code(&o), stdout(&o).as_str()),
+        (0, ""),
+        "hook 不輸出任何東西：{o:?}"
+    );
+    let o = run(&[
+        "wait",
+        &id,
+        "--until",
+        "blocked",
+        "--timeout",
+        "5",
+        "--json",
+    ]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(v["agent"]["request"], "q-1");
+    assert_eq!(v["agent"]["detail"], "Bash · rm -rf build");
+    assert_eq!(v["agent"]["agent_session"], "abc-123");
+    let o = run(&["ls"]);
+    assert!(stdout(&o).contains("claude:blocked"), "{}", stdout(&o));
+
+    let stop = r#"{"session_id":"abc-123","hook_event_name":"Stop","stop_hook_active":false}"#;
+    assert_eq!(
+        code(&plume_with(&socket, &["hook", "claude"], &inside, stop)),
+        0
+    );
+    let o = run(&["wait", &id, "--until", "done,errored", "--timeout", "5"]);
+    assert_eq!(code(&o), 0, "{o:?}");
+
+    // 腳本直接上報；在終端裡可以省略 ID。
+    let o = plume_with(
+        &socket,
+        &[
+            "report",
+            "--state",
+            "working",
+            "--activity",
+            "整理 PR",
+            "--plan",
+            "2/5",
+        ],
+        &inside,
+        "",
+    );
+    assert_eq!(code(&o), 0, "{o:?}");
+    let o = run(&[
+        "wait",
+        &id,
+        "--until",
+        "working",
+        "--timeout",
+        "5",
+        "--json",
+    ]);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(
+        (
+            v["agent"]["activity"].as_str(),
+            v["agent"]["plan"]["total"].as_u64()
+        ),
+        (Some("整理 PR"), Some(5))
+    );
+    let o = run(&["wait", &id, "--until", "errored", "--timeout", "0.3"]);
+    assert_eq!(code(&o), 124, "{o:?}");
+
+    // 用法錯誤；不在 Plume 的終端裡、載荷看不懂：hook 安靜地成功結束。
+    assert_eq!(
+        code(&plume_with(
+            &socket,
+            &["report", "--state", "sleeping"],
+            &inside,
+            ""
+        )),
+        2
+    );
+    assert_eq!(code(&run(&["report", "--state", "working"])), 2);
+    assert_eq!(code(&run(&["wait", &id, "--until", "sleeping"])), 2);
+    assert_eq!(
+        code(&plume_with(&socket, &["hook", "nobody"], &inside, "{}")),
+        2
+    );
+    let o = plume_with(&socket, &["hook", "claude"], &[], permission);
+    assert_eq!((code(&o), stdout(&o).as_str()), (0, ""));
+    let o = plume_with(&socket, &["hook", "claude"], &inside, "not json");
+    assert_eq!((code(&o), stdout(&o).as_str()), (0, ""));
+    let gone = temp_socket("g-none");
+    let o = plume_with(&gone, &["hook", "codex"], &inside, permission);
+    assert_eq!((code(&o), stdout(&o).as_str()), (0, ""));
+    // 上面幾個都沒有改變狀態。
+    let o = run(&["ls", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(v[0]["agent"]["state"], "working");
+
+    plume_ipc::connect(&socket, "test")
+        .unwrap()
+        .call(Request::Shutdown)
+        .unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}

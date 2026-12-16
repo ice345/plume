@@ -55,6 +55,14 @@ plume kill $id                        # 結束程式並關閉會話
 plume resume $id                      # 待續或已結束的會話：用原來的程式與目錄重新開始
 ```
 
+代理狀態（M3）：在 Plume 的終端裡，程式可以自己上報，側欄與標題列顯示 等你 · 執行中 · 已完成 · 空閒 · 出錯：
+
+```sh
+printf '\033]7501;state=blocked;reason=question;detail=%s\007' "要用哪個資料庫？"   # OSC 7501
+plume report --state working --activity "跑遷移" --plan 2/5                          # 或用命令列（ID 預設是自己的終端）
+plume wait $id --until blocked,done --timeout 600                                     # 等代理停下來
+```
+
 終端、回滾與佈局存在 socket 旁的 `plume.db`（SQLite，0600）。plumed 重啟後終端依原來的順序回來：上次還在跑的標為「待續」，
 在面板按 Enter（或 `plume resume`）重新開始，新的輸出接在原來的回滾後面。
 
@@ -70,6 +78,7 @@ plume resume $id                      # 待續或已結束的會話：用原來�
 | `plume-session` | 一個終端會話：PTY + 權威引擎 + 序號器 + 每個客戶端一個佇列 | — |
 | `plume-ipc` | 和 plumed 說話的協議（控制 JSON、終端幀、輸入）與阻塞式客戶端 | — |
 | `plume-store` | 持久資料：工作區、終端、筆記（SQLite）與回滾快照（zstd） | — |
+| `plume-agents` | 代理狀態：OSC 7501 嗅探、hook 載荷、狀態仲裁 | — |
 | `plume-daemon` | `plumed`：持有所有會話、多客戶端、保存與還原、LaunchAgent | — |
 | `plume-term-view` | GPUI 終端元素：網格、游標、輸入法、鍵盤編碼、終端主題 | ✓ |
 | `plume-app` | GUI 與 `plume` 命令列 | ✓ |

@@ -12,6 +12,7 @@ name = "plumed"
 path = "src/bin/plumed.rs"
 
 [dependencies]
+plume-agents.workspace = true
 plume-ipc.workspace = true
 plume-proto.workspace = true
 plume-session.workspace = true

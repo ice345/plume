@@ -24,6 +24,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use plume_agents::osc::{OSC_PLUME, Osc, Sniffer};
 use plume_proto::{
     ClientMessage, FramePayload, GridSize, Outbox, OutboxStats, Sequencer, SessionId, codec,
 };
@@ -177,6 +178,9 @@ pub struct Status {
     pub pending: bool,
     /// 最後一個事件的序號：變了就表示畫面或尺寸變了（daemon 用來決定要不要存回滾）。
     pub seq: u64,
+    /// 終端前景的程序（shell 跑命令時是那個命令；回到提示字元時是 shell 自己，等於 `pid`）。
+    pub foreground: Option<u32>,
+    pub foreground_name: Option<String>,
 }
 
 /// 還原的會話沒有子程式時的狀態。
@@ -197,8 +201,13 @@ pub struct Snapshot {
 }
 
 /// 會話通知 daemon 的事。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
+    /// 程式用 OSC 7501 上報的代理狀態（只有交給 daemon 的會話才看）。
+    Report {
+        session: SessionId,
+        report: plume_agents::Report,
+    },
     Exited {
         session: SessionId,
         code: i32,
@@ -460,7 +469,16 @@ struct Run {
     exit_reported: bool,
     report: SessionReport,
     stats: OutboxStats,
+    /// 交給 daemon 的會話：截取 OSC 7501 上報（進程內的會話不看）。
+    events: Option<async_channel::Sender<SessionEvent>>,
+    sniffer: Sniffer,
+    oscs: Vec<Osc>,
+    /// 上次查前景程序的時刻。
+    foreground_checked: Option<Instant>,
 }
+
+/// 多久查一次終端的前景程序。
+const FOREGROUND_POLL: Duration = Duration::from_millis(500);
 
 impl Run {
     /// 把一個事件編號、放進每個客戶端的佇列。
@@ -530,6 +548,17 @@ impl Run {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Pty(bytes) => {
+                if let Some(ev) = &self.events {
+                    self.sniffer.feed(&bytes, &mut self.oscs);
+                    for o in self.oscs.drain(..) {
+                        if o.code == OSC_PLUME {
+                            let _ = ev.try_send(SessionEvent::Report {
+                                session: self.id,
+                                report: plume_agents::protocol::parse(&o.data),
+                            });
+                        }
+                    }
+                }
                 self.engine.feed(&bytes);
                 self.report.bytes_in += bytes.len() as u64;
                 self.report.events += 1;
@@ -599,6 +628,7 @@ impl Run {
                     return;
                 }
                 self.pty = Some(pty);
+                self.sniffer = Sniffer::default();
                 self.closed = false;
                 self.pending = false;
                 self.exit_reported = false;
@@ -723,6 +753,10 @@ fn run(
         exit_reported: report.exit_code.is_some(),
         report,
         stats: OutboxStats::default(),
+        events: events.cloned(),
+        sniffer: Sniffer::default(),
+        oscs: Vec::new(),
+        foreground_checked: None,
     };
     let mut had_client = false;
     let mut kill_requested = false;
@@ -817,6 +851,20 @@ fn run(
             s.pending = r.pending;
             s.seq = r.seq.last();
             s.pid = r.pty.as_ref().and_then(|p| p.pid());
+            if r.foreground_checked
+                .is_none_or(|t| t.elapsed() >= FOREGROUND_POLL)
+            {
+                r.foreground_checked = Some(Instant::now());
+                let fg = r
+                    .pty
+                    .as_ref()
+                    .filter(|_| !r.closed)
+                    .and_then(|p| p.foreground());
+                if fg != s.foreground {
+                    s.foreground = fg;
+                    s.foreground_name = fg.and_then(plume_pty::process_name);
+                }
+            }
             if let Ok(t) = r.engine.terminal().title()
                 && t != s.title.as_bytes()
             {

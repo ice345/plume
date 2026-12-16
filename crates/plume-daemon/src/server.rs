@@ -4,6 +4,11 @@
 //! 快照在背景定期存（只存有變化的），daemon 正常結束前再存一次。daemon 重啟後每個終端都還原成
 //! 沒有子程式的會話：上次還在跑的標為「待續」，`Resume` 用原來的程式與目錄重新開始。
 //! 資料庫出錯只記 log，不影響終端本身。
+//!
+//! 代理狀態（M3）：每個終端一個 [`Arbiter`]。上報來自終端輸出裡的 OSC 7501（會話執行緒截取）、
+//! `plume report` 與 `plume hook`（連線送來）；每秒重新仲裁一次（過時的判定讓位），
+//! 終端的前景回到 shell 就表示代理不在了。狀態變了就廣播 [`Event::Agent`]。
+//! 終端裡的程式拿到 `PLUME_TERMINAL`（會話 ID）與 `PLUME_SOCKET`，hook 用它們找回自己的終端。
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -15,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use plume_agents::{Arbiter, Report, Source};
 use plume_ipc::{
     Call, Decoder, Envelope, Event, PROTOCOL, Reply, Request, Response, ServerMessage, SessionInfo,
     SpawnRequest, private_dir,
@@ -84,6 +90,27 @@ struct State {
     layout: Mutex<Option<String>>,
     /// 結束中：會話被 daemon 結束時不要把它們記成「已結束」或刪掉，下次啟動時是「待續」。
     stopping: AtomicBool,
+    /// 給終端裡的程式的 `PLUME_SOCKET`。
+    socket: PathBuf,
+    /// 等你的請求編號（`q-1`、`q-2` …，整個 daemon 共用）。
+    request_ids: AtomicU64,
+}
+
+/// 代理狀態仲裁多久重新跑一次（過時、前景改變）。
+const AGENT_TICK: Duration = Duration::from_secs(1);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// 一個終端的代理狀態。
+#[derive(Default)]
+struct Agent {
+    arbiter: Arbiter,
+    /// 代理上報時終端的前景程序。之後前景回到 shell，就表示代理不在了（當掉、或沒有結束的 hook）。
+    foreground: Option<u32>,
 }
 
 /// 重新開始一個會話需要的東西。
@@ -98,7 +125,7 @@ struct Launch {
 }
 
 impl Launch {
-    fn spawn(&self) -> Spawn {
+    fn spawn(&self, session: u64, socket: &Path) -> Spawn {
         let mut spec = match &self.program {
             Some(p) => self.args.iter().fold(Spawn::new(p), |s, a| s.arg(a)),
             None => Spawn::login_shell(),
@@ -109,7 +136,9 @@ impl Launch {
         for (k, v) in &self.env {
             spec = spec.env(k, v);
         }
-        spec
+        // 終端裡的程式（代理的 hook、plume report）用這兩個找回自己的終端。
+        spec.env("PLUME_TERMINAL", session.to_string())
+            .env("PLUME_SOCKET", socket)
     }
 }
 
@@ -122,6 +151,7 @@ struct Entry {
     terminal: Option<i64>,
     /// 最後存進資料庫的快照的序號。
     saved_seq: AtomicU64,
+    agent: Mutex<Agent>,
 }
 
 impl State {
@@ -154,7 +184,7 @@ impl State {
             cwd: req.cwd.clone(),
             env: req.env.clone(),
         };
-        let spec = launch.spawn();
+        let spec = launch.spawn(id, &self.socket);
         let program = spec.program.to_string_lossy().into_owned();
         let size = GridSize::new(req.cols.max(2), req.rows.max(1));
         let mut opts = self.opts.clone();
@@ -189,6 +219,7 @@ impl State {
                 launch,
                 terminal,
                 saved_seq: AtomicU64::new(0),
+                agent: Mutex::default(),
             }),
         );
         let _ = self.events.send(Event::SessionAdded { session: id });
@@ -198,7 +229,8 @@ impl State {
     /// 待續或已結束的會話：用原來的程式與目錄重新開始。
     fn resume(&self, id: u64) -> Result<()> {
         let e = self.entry(id)?;
-        e.session.resume(&e.launch.spawn())?;
+        e.session.resume(&e.launch.spawn(id, &self.socket))?;
+        self.reset_agent(id, &e);
         if let Some(t) = e.terminal {
             self.with_store("記下重新開始", |s| {
                 s.set_state(t, TerminalState::Running)
@@ -260,7 +292,11 @@ impl State {
                 cwd: t.cwd.clone(),
                 env: Vec::new(),
             };
-            let program = launch.spawn().program.to_string_lossy().into_owned();
+            let program = launch
+                .spawn(id, &self.socket)
+                .program
+                .to_string_lossy()
+                .into_owned();
             self.sessions.lock().unwrap().insert(
                 id,
                 Arc::new(Entry {
@@ -269,6 +305,7 @@ impl State {
                     launch,
                     terminal: Some(t.id),
                     saved_seq: AtomicU64::new(0),
+                    agent: Mutex::default(),
                 }),
             );
             restored += 1;
@@ -327,6 +364,92 @@ impl State {
         }
     }
 
+    /// 套用一則代理狀態的上報。
+    fn report(&self, id: u64, source: Source, report: &Report) -> Result<()> {
+        let e = self.entry(id)?;
+        let fg = e.session.status().foreground;
+        let changed = {
+            let mut a = e.agent.lock().unwrap();
+            if !report.ended {
+                a.foreground = fg;
+            }
+            a.arbiter.apply(source, report, now_ms(), &self.request_ids)
+        };
+        if changed {
+            self.publish(id, &e);
+        }
+        Ok(())
+    }
+
+    fn seen(&self, id: u64) -> Result<()> {
+        let e = self.entry(id)?;
+        let changed = e
+            .agent
+            .lock()
+            .unwrap()
+            .arbiter
+            .seen(now_ms(), &self.request_ids);
+        if changed {
+            self.publish(id, &e);
+        }
+        Ok(())
+    }
+
+    /// 程式結束或重新開始：忘掉它的代理狀態。
+    fn reset_agent(&self, id: u64, e: &Entry) {
+        let changed = {
+            let mut a = e.agent.lock().unwrap();
+            a.foreground = None;
+            a.arbiter.reset()
+        };
+        if changed {
+            self.publish(id, e);
+        }
+    }
+
+    fn publish(&self, id: u64, e: &Entry) {
+        let status = e.agent.lock().unwrap().arbiter.status().clone();
+        let _ = self.events.send(Event::Agent {
+            session: id,
+            status,
+        });
+    }
+
+    /// 每秒：過時的判定讓位；前景回到 shell 的終端忘掉代理。
+    async fn agent_ticker(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(AGENT_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let entries: Vec<(u64, Arc<Entry>)> = self
+                .sessions
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(&id, e)| (id, e.clone()))
+                .collect();
+            for (id, e) in entries {
+                let st = e.session.status();
+                let now = now_ms();
+                let changed = {
+                    let mut a = e.agent.lock().unwrap();
+                    let mut changed = a.arbiter.tick(now, &self.request_ids);
+                    if let (Some(fg), Some(shell)) = (st.foreground, st.pid)
+                        && fg == shell
+                        && a.foreground.is_some_and(|f| f != shell)
+                    {
+                        a.foreground = None;
+                        changed |= a.arbiter.agent_left(now, &self.request_ids);
+                    }
+                    changed
+                };
+                if changed {
+                    self.publish(id, &e);
+                }
+            }
+        }
+    }
+
     fn get_layout(&self) -> Option<String> {
         self.layout.lock().unwrap().clone()
     }
@@ -354,6 +477,8 @@ impl State {
                     exit_code: st.exit_code,
                     clients: st.clients,
                     pending: st.pending,
+                    foreground: st.foreground_name,
+                    agent: e.agent.lock().unwrap().arbiter.status().clone(),
                 }
             })
             .collect();
@@ -365,7 +490,13 @@ impl State {
     async fn pump(self: Arc<Self>, rx: async_channel::Receiver<SessionEvent>) {
         while let Ok(ev) = rx.recv().await {
             match ev {
+                SessionEvent::Report { session, report } => {
+                    let _ = self.report(session.0, Source::Protocol, &report);
+                }
                 SessionEvent::Exited { session, code } => {
+                    if let Ok(e) = self.entry(session.0) {
+                        self.reset_agent(session.0, &e);
+                    }
                     let terminal = self.entry(session.0).ok().and_then(|e| e.terminal);
                     if let (Some(t), false) = (terminal, self.stopping.load(Ordering::Relaxed)) {
                         self.with_store("記下結束", |s| {
@@ -502,6 +633,8 @@ impl Daemon {
             workspace,
             layout: Mutex::new(layout),
             stopping: AtomicBool::new(false),
+            socket: self.path.clone(),
+            request_ids: AtomicU64::new(1),
         });
         let restored = {
             let state = state.clone();
@@ -509,6 +642,7 @@ impl Daemon {
         };
         tokio::spawn(state.clone().pump(ev_rx));
         tokio::spawn(state.clone().saver(self.save_every));
+        tokio::spawn(state.clone().agent_ticker());
         log::info!(
             "plumed {} 在 {}{}",
             env!("CARGO_PKG_VERSION"),
@@ -753,6 +887,21 @@ fn handle(
         }
         Request::Resume { session } => {
             state.resume(session)?;
+            Response::Done
+        }
+        Request::Report {
+            session,
+            source,
+            report,
+        } => {
+            if source == Source::Screen {
+                bail!("畫面判定只由 plumed 自己做");
+            }
+            state.report(session, source, &report)?;
+            Response::Done
+        }
+        Request::Seen { session } => {
+            state.seen(session)?;
             Response::Done
         }
         Request::GetLayout => Response::Layout {

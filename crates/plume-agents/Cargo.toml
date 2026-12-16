@@ -1,0 +1,16 @@
+[package]
+name = "plume-agents"
+description = "代理狀態：OSC 7501 嗅探、hook 載荷、畫面檢測清單與狀態仲裁"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+memchr.workspace = true
+
+[lints]
+workspace = true

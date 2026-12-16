@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+plume-agents.workspace = true
 plume-proto.workspace = true
 plume-vt.workspace = true
 plume-pty.workspace = true

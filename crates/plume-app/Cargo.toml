@@ -19,6 +19,7 @@ plume-session.workspace = true
 plume-term-view.workspace = true
 plume-config.workspace = true
 plume-kit.workspace = true
+plume-agents.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 anyhow.workspace = true

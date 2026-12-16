@@ -23,8 +23,19 @@ pub struct Client {
 
 /// 連上 daemon 並完成握手。
 pub fn connect(path: &Path, client: &str) -> Result<Client> {
+    connect_with(path, client, None)
+}
+
+/// 連上 daemon，讀寫最多等 `timeout`（hook 用：daemon 卡住時不能拖住代理）。
+pub fn connect_timeout(path: &Path, client: &str, timeout: Duration) -> Result<Client> {
+    connect_with(path, client, Some(timeout))
+}
+
+fn connect_with(path: &Path, client: &str, timeout: Option<Duration>) -> Result<Client> {
     let stream = UnixStream::connect(path)
         .with_context(|| format!("無法連上 plumed（{}）", path.display()))?;
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
     let mut c = Client {
         stream,
         decoder: Decoder::new(),

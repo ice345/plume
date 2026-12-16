@@ -3524,6 +3524,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plume-agents"
+version = "0.0.1"
+dependencies = [
+ "memchr",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "plume-app"
 version = "0.0.1"
 dependencies = [
@@ -3534,6 +3543,7 @@ dependencies = [
  "gpui_platform_apple",
  "image",
  "log",
+ "plume-agents",
  "plume-config",
  "plume-daemon",
  "plume-ipc",
@@ -3565,6 +3575,7 @@ dependencies = [
  "async-channel",
  "libc",
  "log",
+ "plume-agents",
  "plume-ipc",
  "plume-proto",
  "plume-pty",
@@ -3581,6 +3592,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "dirs",
+ "plume-agents",
  "plume-proto",
  "serde",
  "serde_json",
@@ -3618,6 +3630,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "plume-agents",
  "plume-proto",
  "plume-pty",
  "plume-vt",

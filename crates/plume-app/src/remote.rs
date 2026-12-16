@@ -159,6 +159,11 @@ impl Remote {
         self.send_only(Request::Resume { session });
     }
 
+    /// 使用者看過這個終端了（代理的「已完成」變成「空閒」）。
+    pub fn seen(&self, session: u64) {
+        self.send_only(Request::Seen { session });
+    }
+
     pub fn layout(&self) -> Option<String> {
         match self.call(Request::GetLayout) {
             Ok(Response::Layout { layout }) => layout,

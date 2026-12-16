@@ -19,16 +19,17 @@
 
 use std::path::PathBuf;
 
+pub use plume_agents::{AgentState, AgentStatus, BlockReason, Report, Source};
 use plume_proto::SessionId;
 use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
 mod client;
 #[cfg(unix)]
-pub use client::{Client, connect, ensure_daemon, private_dir};
+pub use client::{Client, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -207,6 +208,16 @@ pub enum Request {
     Resume {
         session: u64,
     },
+    /// 代理狀態的上報：`plume report`（協議）或 `plume hook`（hook）。
+    Report {
+        session: u64,
+        source: Source,
+        report: Report,
+    },
+    /// 使用者看過這個終端了：「已完成」變成「空閒」。
+    Seen {
+        session: u64,
+    },
     /// GUI 的佈局（JSON，格式由 GUI 決定；daemon 只負責存）。
     GetLayout,
     SetLayout {
@@ -294,6 +305,12 @@ pub struct SessionInfo {
     /// daemon 重啟前還在跑：畫面與回滾還原了，程式要 `Resume` 才會重新開始。
     #[serde(default)]
     pub pending: bool,
+    /// 終端前景的程序名（回到提示字元時是 shell 自己）。
+    #[serde(default)]
+    pub foreground: Option<String>,
+    /// 代理狀態（沒有代理時 state 是 unknown）。
+    #[serde(default)]
+    pub agent: AgentStatus,
 }
 
 /// daemon 主動通知（所有連線都會收到）。
@@ -313,6 +330,11 @@ pub enum Event {
     },
     SessionClosed {
         session: u64,
+    },
+    /// 代理狀態變了（仲裁後）。
+    Agent {
+        session: u64,
+        status: AgentStatus,
     },
 }
 

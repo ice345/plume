@@ -1,0 +1,230 @@
+//! M3：代理狀態經 plumed 仲裁——OSC 7501、hook 上報、看過、程式結束、代理離開前景。
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use plume_agents::{AgentState, AgentStatus, BlockReason, Report, Source};
+use plume_daemon::Daemon;
+use plume_ipc::{Envelope, Event, Request, Response, ServerMessage, SpawnRequest};
+use plume_proto::SessionId;
+
+fn temp_socket() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "pa{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir.join("plumed.sock")
+}
+
+fn start(path: &Path) -> JoinHandle<anyhow::Result<()>> {
+    let daemon = Daemon::bind(path).unwrap().store(None);
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(daemon.serve(std::future::pending()))
+    })
+}
+
+fn spawn(c: &mut plume_ipc::Client, program: &str, args: &[&str], env: &[(&str, &str)]) -> u64 {
+    let Response::Spawned { session } = c
+        .call(Request::Spawn(SpawnRequest {
+            program: Some(program.into()),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            cols: 60,
+            rows: 10,
+            ..Default::default()
+        }))
+        .unwrap()
+    else {
+        panic!("expected spawned")
+    };
+    session
+}
+
+/// 等到某個會話的代理狀態符合條件（中間的事件略過）。
+fn wait_agent(
+    c: &mut plume_ipc::Client,
+    session: u64,
+    what: &str,
+    pred: impl Fn(&AgentStatus) -> bool,
+) -> AgentStatus {
+    c.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = None;
+    while Instant::now() < deadline {
+        if let Ok(Envelope::Control(b)) = c.recv()
+            && let Ok(ServerMessage::Event {
+                event: Event::Agent { session: s, status },
+            }) = serde_json::from_slice(&b)
+            && s == session
+        {
+            if pred(&status) {
+                return status;
+            }
+            last = Some(status);
+        }
+    }
+    panic!("session {session}: never {what}; last {last:?}");
+}
+
+fn report(
+    c: &mut plume_ipc::Client,
+    session: u64,
+    source: Source,
+    r: Report,
+) -> anyhow::Result<Response> {
+    c.call(Request::Report {
+        session,
+        source,
+        report: r,
+    })
+}
+
+fn foreground(c: &mut plume_ipc::Client, session: u64) -> Option<String> {
+    let Response::Sessions { sessions } = c.call(Request::List).unwrap() else {
+        panic!()
+    };
+    sessions.into_iter().find(|s| s.id == session)?.foreground
+}
+
+#[test]
+fn osc_hooks_seen_and_exit() {
+    let path = temp_socket();
+    let server = start(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+
+    // 程式自己用 OSC 7501 上報；終端裡拿得到 PLUME_TERMINAL 與 PLUME_SOCKET。
+    let env_file = path.with_file_name("env.txt");
+    let script = format!(
+        "printf '\\033]7501;state=working;agent=demo;activity=thinking%%20hard\\007'; \
+         echo \"$PLUME_TERMINAL $PLUME_SOCKET\" > '{}'; sleep 30",
+        env_file.display()
+    );
+    let a = spawn(&mut c, "/bin/sh", &["-c", &script], &[]);
+    let st = wait_agent(&mut c, a, "working", |s| s.state == AgentState::Working);
+    assert_eq!(st.agent.as_deref(), Some("demo"));
+    assert_eq!(st.activity.as_deref(), Some("thinking hard"));
+    assert_eq!(st.source, Some(Source::Protocol));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !env_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&env_file).unwrap().trim(),
+        format!("{a} {}", path.display())
+    );
+
+    // hook 上報：等你有編號；同一個請求再報一次編號不變；完成 → 看過 → 空閒。
+    let b = spawn(&mut c, "/bin/sh", &["-c", "sleep 30"], &[]);
+    let blocked = Report {
+        state: Some(AgentState::Blocked),
+        reason: Some(BlockReason::Permission),
+        detail: Some("Bash · rm -rf build".into()),
+        agent: Some("claude".into()),
+        ..Report::default()
+    };
+    report(&mut c, b, Source::Hook, blocked.clone()).unwrap();
+    let st = wait_agent(&mut c, b, "blocked", |s| s.state == AgentState::Blocked);
+    assert_eq!(st.request.as_deref(), Some("q-1"));
+    assert_eq!(st.detail.as_deref(), Some("Bash · rm -rf build"));
+    report(&mut c, b, Source::Hook, Report::state(AgentState::Done)).unwrap();
+    wait_agent(&mut c, b, "done", |s| {
+        s.state == AgentState::Done && s.request.is_none()
+    });
+    c.call(Request::Seen { session: b }).unwrap();
+    wait_agent(&mut c, b, "idle", |s| s.state == AgentState::Idle);
+    // 畫面判定只由 plumed 做；沒有的會話是錯誤。
+    assert!(report(&mut c, b, Source::Screen, Report::state(AgentState::Idle)).is_err());
+    assert!(report(&mut c, 999, Source::Hook, Report::state(AgentState::Idle)).is_err());
+
+    // 程式結束：代理狀態清掉。
+    let d = spawn(
+        &mut c,
+        "/bin/sh",
+        &["-c", "printf '\\033]7501;state=working\\007'; sleep 0.5"],
+        &[],
+    );
+    wait_agent(&mut c, d, "working", |s| s.state == AgentState::Working);
+    wait_agent(&mut c, d, "reset", |s| s.state == AgentState::Unknown);
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// 代理當掉、沒有送出結束的 hook：終端的前景回到 shell，代理狀態就清掉。
+#[test]
+fn an_agent_leaving_the_foreground_is_forgotten() {
+    let path = temp_socket();
+    let server = start(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let s = spawn(&mut c, "/bin/sh", &["-i"], &[("PS1", "$ "), ("ENV", "")]);
+    let input = |c: &mut plume_ipc::Client, bytes: &[u8]| {
+        c.send(&Envelope::Input {
+            session: SessionId(s),
+            bytes: bytes.to_vec(),
+        })
+        .unwrap();
+    };
+    let wait_fg = |c: &mut plume_ipc::Client, want: &dyn Fn(Option<&str>) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let fg = foreground(c, s);
+            if want(fg.as_deref()) {
+                return fg;
+            }
+            assert!(Instant::now() < deadline, "foreground stayed {fg:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_fg(&mut c, &|fg| fg.is_some_and(|n| n.contains("sh")));
+    input(&mut c, b"sleep 30\n");
+    wait_fg(&mut c, &|fg| fg == Some("sleep"));
+    let working = Report {
+        state: Some(AgentState::Working),
+        agent: Some("claude".into()),
+        ..Report::default()
+    };
+    report(&mut c, s, Source::Hook, working).unwrap();
+    wait_agent(&mut c, s, "working", |st| {
+        st.agent.as_deref() == Some("claude")
+    });
+    input(&mut c, b"\x03");
+    let st = wait_agent(&mut c, s, "forgotten", |st| st.agent.is_none());
+    assert_eq!(st.state, AgentState::Unknown);
+
+    // 在 shell 裡（前景就是 shell）上報的不會被清掉：例如腳本直接用 plume report。
+    report(
+        &mut c,
+        s,
+        Source::Protocol,
+        Report::state(AgentState::Working),
+    )
+    .unwrap();
+    wait_agent(&mut c, s, "working again", |st| {
+        st.state == AgentState::Working
+    });
+    std::thread::sleep(Duration::from_millis(2500));
+    let Response::Sessions { sessions } = c.call(Request::List).unwrap() else {
+        panic!()
+    };
+    let info = sessions.into_iter().find(|x| x.id == s).unwrap();
+    assert_eq!(info.agent.state, AgentState::Working);
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

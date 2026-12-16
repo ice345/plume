@@ -1,0 +1,226 @@
+//! 代理狀態（M3）。
+//!
+//! 狀態有三個來源，按優先級仲裁（[`Arbiter`]）：
+//!
+//! 1. **協議**：程式自己用 OSC 7501（[`protocol`]）或 `plume report` 上報。
+//! 2. **hook**：`plume integrate claude|codex` 裝好的 hook 每次觸發時執行 `plume hook <代理>`，
+//!    把代理的 hook 載荷轉成上報（[`hooks`]）。
+//! 3. **畫面**：按檢測清單比對畫面上的文字（M3-07）。
+//!
+//! 這個 crate 只有邏輯，不碰 IO：會話執行緒用 [`osc::Sniffer`] 看輸出，daemon 用 [`Arbiter`]
+//! 決定每個終端此刻的 [`AgentStatus`]，客戶端只負責顯示。
+
+use serde::{Deserialize, Serialize};
+
+pub mod arbiter;
+pub mod hooks;
+pub mod osc;
+pub mod protocol;
+
+pub use arbiter::Arbiter;
+
+/// 代理此刻在做什麼。介面上的字：空閒 · 執行中 · 等你 · 已完成 · 出錯（「待續」是會話層的事）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// 沒有來源說得出來（沒有代理，或認不得畫面）。
+    #[default]
+    Unknown,
+    Idle,
+    Working,
+    /// 等人：權限、提問或登入（[`BlockReason`]）。
+    Blocked,
+    /// 這一輪做完了，還沒被看過；看過就變成空閒。
+    Done,
+    Errored,
+}
+
+impl AgentState {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "idle" => Self::Idle,
+            "working" | "busy" | "running" => Self::Working,
+            "blocked" | "waiting" => Self::Blocked,
+            "done" | "completed" => Self::Done,
+            "errored" | "error" => Self::Errored,
+            "unknown" => Self::Unknown,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Idle => "idle",
+            Self::Working => "working",
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+            Self::Errored => "errored",
+        }
+    }
+}
+
+/// 為什麼在等人。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockReason {
+    Permission,
+    Question,
+    Login,
+}
+
+impl BlockReason {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "permission" | "approval" => Self::Permission,
+            "question" | "input" => Self::Question,
+            "login" | "auth" => Self::Login,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Permission => "permission",
+            Self::Question => "question",
+            Self::Login => "login",
+        }
+    }
+}
+
+/// 狀態從哪裡來。順序就是優先級（大的優先）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Screen,
+    Hook,
+    Protocol,
+}
+
+impl Source {
+    const ALL: [Source; 3] = [Source::Protocol, Source::Hook, Source::Screen];
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// 「3/7」：完成數與總數。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    pub done: u32,
+    pub total: u32,
+}
+
+impl Progress {
+    pub fn parse(s: &str) -> Option<Self> {
+        let (a, b) = s.split_once('/')?;
+        let done = a.trim().parse().ok()?;
+        let total = b.trim().parse().ok()?;
+        (done <= total).then_some(Self { done, total })
+    }
+}
+
+impl std::fmt::Display for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.done, self.total)
+    }
+}
+
+/// 一則上報。每個欄位都可以缺：只更新給了的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<AgentState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<BlockReason>,
+    /// 在等什麼（「Edit src/auth.ts」）、出了什麼錯、或空閒時的說明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// 代理的名字（claude、codex，或程式自己取的）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 代理自己的會話 ID（之後用 `claude --resume` / `codex resume` 接回）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<String>,
+    /// 正在做的事（「正在執行 cargo test」）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Progress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Progress>,
+    /// 完成了一次工具呼叫（活動軌跡多一個刻度）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Step>,
+    /// 代理結束了：忘掉它上報過的一切，回到畫面判定。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
+}
+
+/// 一次工具呼叫的結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    Ok,
+    Failed,
+}
+
+impl Report {
+    pub fn state(state: AgentState) -> Self {
+        Self {
+            state: Some(state),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// 一個終端此刻的代理狀態（daemon 仲裁後送給客戶端）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub state: AgentState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<BlockReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// 等你時的請求編號（`plume approve <id>` 要指名它）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// 決定這個狀態的來源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+    /// 進入這個狀態的時刻（Unix 毫秒）。
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// 最後一次活動或工具呼叫的時刻（Unix 毫秒）。
+    #[serde(default)]
+    pub activity_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Progress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Progress>,
+    /// 工具呼叫的次數（活動軌跡）。
+    #[serde(default)]
+    pub steps: u32,
+    /// 連續失敗的工具呼叫數（成功一次就歸零）。
+    #[serde(default)]
+    pub failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<String>,
+}
+
+impl AgentStatus {
+    /// 沒有任何資訊（沒有代理）。
+    pub fn is_unknown(&self) -> bool {
+        self.state == AgentState::Unknown && self.agent.is_none()
+    }
+}

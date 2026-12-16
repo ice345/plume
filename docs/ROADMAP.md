@@ -126,9 +126,9 @@ M1-08：非焦點面板的輸出照樣立刻解析，畫面合併成最多每 50
 | M2-04 | `plume-store`：SQLite（工作區、終端、會話 ID、筆記）+ 回滾快照（zstd） | [x] |
 | M2-05 | `plume` CLI：`ls` / `spawn` / `send` / `capture` / `wait`，`--json`，退出碼規範 | [x] |
 | M2-06 | daemon 重啟後恢復佈局與回滾；終端標為「待續」 | [x] |
-| M2-07 | Windows：named pipe ACL、ConPTY 路徑進 CI | [ ] |
+| M2-07 | Windows：named pipe ACL、ConPTY 路徑進 CI（移到 Windows 發佈前，見「Alpha 之後」） | [→] |
 
-**驗收**：關閉 GUI 後代理繼續跑，重開後畫面一致；daemon 重啟後佈局與回滾恢復；daemon 常駐記憶體 < 80MB（8 面板 × 1 萬行回滾）。
+**驗收**：關閉 GUI 後代理繼續跑，重開後畫面一致；daemon 重啟後佈局與回滾恢復；daemon 常駐記憶體 < 80MB（8 面板 × 1 萬行回滾，80 欄）。
 
 
 M2-01 進度：`plume-ipc`（信封：控制 JSON、終端幀、輸入；socket 路徑；阻塞式客戶端）與 `plume-daemon`（`plumed`）。單實例鎖（`<socket>.lock`，程序結束自動釋放）、目錄 0700 與 socket 0600、再比對連線者的 uid；第一個呼叫必須是 hello，協議版本不同就拒絕；過期的 socket 會被取代；SIGTERM、SIGINT、`shutdown` 都會刪掉 socket 再結束。客戶端找不到 daemon 時自動啟動它（獨立程序群組、log 寫到 `plumed.log`），GUI 關掉也不會跟著結束。LaunchAgent：`plumed launchagent install` 寫入 `~/Library/LaunchAgents/app.plume.plumed.plist` 並交給 launchd（登入時啟動；`KeepAlive.SuccessfulExit=false`，只有當掉才重啟，shutdown、SIGTERM、「已經有一個在跑」都以 0 結束），`uninstall` 卸下並刪掉，`print` 只印出 plist，`status` 查看。不裝也能用（客戶端會自己啟動 daemon）；打包成 .app（M5）後改用 `SMAppService.agent`。
@@ -139,16 +139,16 @@ M2-05：`plume ls / spawn / send / capture / wait / kill`（`plume help`），�
 
 M2-04、M2-06：`plume-store`（rusqlite bundled + zstd）放在 socket 旁的 `plume.db`（目錄 0700、檔案 0600：裡面有終端內容）。plumed 記下每個終端（程式、參數、目錄、尺寸、狀態）與佈局，每 5 秒把有變化的會話的回滾快照壓縮存進去（8 個 1 萬行的終端一次約 20 ms，1.4 KB 的畫面壓到 0.7 KB），正常結束前再存一次；環境變數只留在記憶體（可能有密碼）。daemon 重啟後每個終端依原來的順序還原成沒有子程式的會話：上次還在跑的標為「待續」（粉），已結束的保留結束碼，關閉的不會回來。待續或已結束的面板按 Enter（或 `plume resume ID`）用原來的程式與目錄重新開始，新的輸出接在原來的回滾後面，中間一條淡淡的「重新開始」分隔線。GUI 的佈局（單欄／並排／網格、分隔條位置）存在 plumed，重開 Plume 或 daemon 重啟後恢復。代理專屬的接回（`claude --resume` 等）要等 M3 認得代理。
 
-M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重啟後佈局與回滾恢復 ✓；常駐記憶體：8 個終端 × 1 萬行回滾，80 欄 64 MB ✓、120 欄 93 MB ✗。記憶體幾乎全是 libghostty 的格子（每格約 9 位元組，和欄數成正比；空的 plumed 5.5 MB），驗收的欄寬待定。
+M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重啟後佈局與回滾恢復 ✓；常駐記憶體：8 個終端 × 1 萬行回滾，80 欄 64 MB ✓（120 欄是 93 MB）。記憶體幾乎全是 libghostty 的格子（每格約 9 位元組，和欄數成正比；空的 plumed 5.5 MB），驗收以 80 欄為準：8 個面板並排時每個大多不超過 80 欄。M2 完成；M2-07 移到 Windows 發佈前做。
 ---
 
 ## M3 代理狀態（第 11–13 週）
 
 | ID | 任務 | 狀態 |
 |---|---|---|
-| M3-01 | OSC 嗅探器（OSC 7501 等），餵給 VT 之前截取 | [ ] |
+| M3-01 | OSC 嗅探器（OSC 7501 等），餵給 VT 之前截取 | [x] |
 | M3-02 | `plume integrate claude|codex [--uninstall]`：hooks 與技能文件 | [ ] |
-| M3-03 | 狀態仲裁：協議 > hook > 畫面清單；新鮮度回落；狀態機（含「拒絕即停」） | [ ] |
+| M3-03 | 狀態仲裁：協議 > hook > 畫面清單；新鮮度回落；狀態機（含「拒絕即停」） | [x] |
 | M3-04 | 計劃（TodoWrite / Codex 計劃）、測試結果、活動文字、活動軌跡 | [ ] |
 | M3-05 | 提示列：權限請求帶代理、工作區、分支、內容；⌘↵ 只定位；`plume approve/deny <id>` | [ ] |
 | M3-06 | 通知：權限立即、其他 2.4s 合併；macOS 通知中心、Dock 徽章 | [ ] |
@@ -156,6 +156,8 @@ M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重�
 | M3-08 | resume：`claude --resume`、`codex resume` | [ ] |
 
 **驗收**：錄製樣本上 blocked 判定精確率 ≥ 98%、召回率 ≥ 95%；權限請求從發生到通知 < 1s。
+
+M3-01、M3-03：新 crate `plume-agents`（只有邏輯）。會話執行緒在餵給 libghostty 之前用嗅探器看一遍輸出（不改動串流，客戶端收到的位元組不變），截到的 OSC 7501（`state=blocked;reason=permission;detail=…`，格式見 `protocol.rs`）交給 plumed。plumed 每個終端一個仲裁器：協議（OSC 7501、`plume report`）> hook（`plume hook`）> 畫面（M3-07）；高優先級的判定 90 秒沒更新、而較低來源在那之後看到不一樣的東西就讓位；「等你」2 秒後畫面改判「執行中」就結束（使用者在終端裡回答了）；「已完成」只在看過（焦點移到那個面板）或新的一輪時變成空閒。每個等你的請求有編號（`q-1`），同一個請求重報不換號。終端前景回到 shell 就忘掉代理（當掉、沒有結束的 hook 也一樣）。終端裡的程式拿到 `PLUME_TERMINAL` 與 `PLUME_SOCKET`。`plume report`、`plume hook claude|codex`（讀標準輸入的載荷，永遠安靜地成功結束、不輸出任何東西）、`plume wait --until blocked,done`、`plume ls` 的 AGENT 欄。側欄與標題列顯示 等你（藍、粗）· 執行中 · 已完成 · 空閒 · 出錯，第二行是活動或請求內容、計劃與測試進度。協議版本 3。
 
 ---
 
@@ -193,7 +195,7 @@ M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重�
 
 ## Alpha 之後
 
-- Windows 發佈（MSIX、Authenticode 簽名、WinRT 通知、工作列徽章）
+- Windows 發佈（M2-07 named pipe 與 daemon、MSIX、Authenticode 簽名、WinRT 通知、工作列徽章）
 - 圖標（「雙羽」方向）
 - 名稱的 crates.io、域名、商標檢索
 - 其他代理（OpenCode、Antigravity 等）、SSH / 遠程、手機端、排程、Linux GUI
@@ -223,3 +225,5 @@ M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重�
 - CI 基準的整條管線偶爾掉到門檻下（57.8、35.6 MB/s，本機 180）：CI 的 2 核機器上客戶端跟不上、佇列溢位，wire 滿了以後會話執行緒要等下一個訊息或檢查點（最多 250 ms）才補送，一陣輸出的尾巴因此卡住。改為佇列有積壓時每 1 ms 回來看（送不出去就逐步放慢到 50 ms），加上慢讀者的測試（修正前 10 秒都追不上，修正後 1.5 秒內）。GUI 的一陣輸出尾巴也不再晚到。
 - M2-04、M2-06 完成：daemon 重啟後終端、回滾、佈局都回來，待續的按 Enter 重新開始。M2 只剩 M2-07（Windows named pipe）。
 - 修正 GUI 整個中止的缺陷（M1 起就有）：每秒的統計用「這一秒的焦點面板」減「上一次取樣的面板」，焦點換到累計較少的面板時 `Duration` 相減小於零而 panic；在 macOS 的回呼裡 panic 無法 unwind，程序直接中止。改為焦點換了就重新起算、一律 saturating，workspace 開啟 clippy `unchecked_time_subtraction`；GUI 的 panic 一律印出 backtrace。
+- 決定：M2 記憶體驗收以 80 欄為準（通過）；M2-07 移到 Windows 發佈前，macOS 先發，先做 M3。
+- M3 開始：M3-01、M3-03 完成。查了 Claude Code（2.1.341）與 Codex（0.164）最新的 hook 文件：兩者都有 `PermissionRequest`（對話框出現前觸發）、`Stop`、`Interrupt`（Esc 或拒絕結束這一輪），事件名幾乎相同，共用一套對應。

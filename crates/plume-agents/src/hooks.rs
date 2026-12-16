@@ -1,0 +1,570 @@
+//! 代理的 hook 載荷 → 上報。
+//!
+//! `plume integrate` 把同一個命令（`plume hook claude` / `plume hook codex`）掛到每個事件上；
+//! 事件名在載荷的 `hook_event_name` 裡。Claude Code 與 Codex 的事件名與欄位幾乎相同
+//! （`PreToolUse`、`PermissionRequest`、`Stop`、`Interrupt` …），差異在這裡處理。
+//!
+//! | 事件 | 狀態 |
+//! |---|---|
+//! | `SessionStart`（startup、resume、clear） | 空閒 |
+//! | `UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`SubagentStart` … | 執行中 |
+//! | `PermissionRequest`、`Notification`（permission_prompt） | 等你 · 權限 |
+//! | `PreToolUse`（AskUserQuestion）、`Notification`（elicitation、agent_needs_input） | 等你 · 提問 |
+//! | `Stop` | 已完成 |
+//! | `StopFailure` | 出錯 |
+//! | `Interrupt`（Esc、拒絕） | 空閒（拒絕即停：不繼續被拒絕的操作） |
+//! | `SessionEnd` | 代理結束 |
+//!
+//! hook 只觀察，永遠不替使用者做決定：`plume hook` 不輸出任何東西。
+
+use serde_json::Value;
+
+use crate::{AgentState, BlockReason, Progress, Report, Step};
+
+/// 支援的代理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    Claude,
+    Codex,
+}
+
+impl Agent {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "claude" | "claude-code" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+/// 把一個 hook 載荷轉成上報。認不得的事件仍然回報代理的名字與會話（代理還在）。
+pub fn report(agent: Agent, input: &Value) -> Report {
+    let mut r = Report {
+        agent: Some(agent.name().into()),
+        agent_session: s(input, "session_id").map(str::to_owned),
+        ..Report::default()
+    };
+    let event = s(input, "hook_event_name").unwrap_or_default();
+    let tool = s(input, "tool_name").unwrap_or_default();
+    let tool_input = input.get("tool_input").unwrap_or(&Value::Null);
+    let cwd = s(input, "cwd");
+    match event {
+        "SessionStart" => {
+            if s(input, "source") != Some("compact") {
+                r.state = Some(AgentState::Idle);
+            }
+        }
+        "UserPromptSubmit" => {
+            r.state = Some(AgentState::Working);
+            r.activity = Some("收到新指示".into());
+        }
+        "PreToolUse" => {
+            if is_question_tool(tool) {
+                r.state = Some(AgentState::Blocked);
+                r.reason = Some(BlockReason::Question);
+                r.detail = Some(question(tool_input).unwrap_or_else(|| "有問題要問你".into()));
+            } else {
+                r.state = Some(AgentState::Working);
+                r.activity = Some(activity(tool, tool_input, cwd));
+            }
+            r.plan = plan(tool_input);
+        }
+        "PermissionRequest" => {
+            r.state = Some(AgentState::Blocked);
+            r.reason = Some(BlockReason::Permission);
+            r.detail = Some(request(tool, tool_input, cwd));
+        }
+        "PostToolUse" => {
+            r.state = Some(AgentState::Working);
+            r.step = Some(Step::Ok);
+            r.tests = input.get("tool_response").and_then(tests_in);
+        }
+        "PostToolUseFailure" => {
+            if input.get("is_interrupt").and_then(Value::as_bool) != Some(true) {
+                r.state = Some(AgentState::Working);
+                r.step = Some(Step::Failed);
+            }
+        }
+        "PostToolBatch" | "PreModelRequest" | "PostModelRequest" => {
+            r.state = Some(AgentState::Working);
+        }
+        "SubagentStart" => {
+            r.state = Some(AgentState::Working);
+            r.activity = Some(match s(input, "agent_type") {
+                Some(t) if !t.is_empty() => format!("派出子代理（{t}）"),
+                _ => "派出子代理".into(),
+            });
+        }
+        "SubagentStop" => r.state = Some(AgentState::Working),
+        "PreCompact" => {
+            r.state = Some(AgentState::Working);
+            r.activity = Some("整理上下文".into());
+        }
+        "Notification" => match s(input, "notification_type").unwrap_or_default() {
+            "permission_prompt" => {
+                r.state = Some(AgentState::Blocked);
+                r.reason = Some(BlockReason::Permission);
+            }
+            "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input" => {
+                r.state = Some(AgentState::Blocked);
+                r.reason = Some(BlockReason::Question);
+                r.detail = s(input, "message").map(clip);
+            }
+            "idle_prompt" => r.state = Some(AgentState::Idle),
+            _ => {}
+        },
+        "Stop" => r.state = Some(AgentState::Done),
+        "StopFailure" => {
+            r.state = Some(AgentState::Errored);
+            r.detail = s(input, "error").map(clip);
+        }
+        "Interrupt" => {
+            r.state = Some(AgentState::Idle);
+            r.detail = Some(match s(input, "reason") {
+                Some("permission_denied") => "拒絕了，等你的新指示".into(),
+                _ => "中斷了，等你的新指示".into(),
+            });
+        }
+        "SessionEnd" => r.ended = true,
+        _ => {}
+    }
+    r
+}
+
+fn is_question_tool(tool: &str) -> bool {
+    matches!(tool, "AskUserQuestion" | "request_user_input")
+}
+
+/// 截成一行、最多 80 個字。
+fn clip(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let mut out: String = line.chars().take(80).collect();
+    if line.chars().count() > 80 || text.trim().lines().count() > 1 {
+        out.push('…');
+    }
+    out
+}
+
+/// 路徑相對於工作目錄（在它底下時）。
+fn short_path(path: &str, cwd: Option<&str>) -> String {
+    if let Some(c) = cwd
+        && let Some(rest) = path.strip_prefix(c)
+        && let Some(rest) = rest.strip_prefix('/')
+    {
+        return rest.to_owned();
+    }
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
+fn file_of(input: &Value) -> Option<&str> {
+    s(input, "file_path")
+        .or_else(|| s(input, "path"))
+        .or_else(|| s(input, "notebook_path"))
+}
+
+fn command_of(input: &Value) -> Option<String> {
+    match input.get("command") {
+        Some(Value::String(c)) => Some(c.clone()),
+        // Codex 的 shell 工具：["bash", "-lc", "cargo test"]。
+        Some(Value::Array(parts)) => {
+            let parts: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+            Some(match parts.as_slice() {
+                [_, "-lc" | "-c", cmd] => (*cmd).to_owned(),
+                _ => parts.join(" "),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// 活動文字：「正在執行 cargo test」「正在編輯 src/auth.rs」。
+fn activity(tool: &str, input: &Value, cwd: Option<&str>) -> String {
+    let file = || {
+        file_of(input)
+            .map(|p| short_path(p, cwd))
+            .unwrap_or_default()
+    };
+    match tool {
+        "Bash" | "shell" | "local_shell" | "exec_command" => match command_of(input) {
+            Some(c) => format!("正在執行 {}", clip(&c)),
+            None => "正在執行命令".into(),
+        },
+        "Edit" | "MultiEdit" | "NotebookEdit" => format!("正在編輯 {}", file()),
+        "Write" => format!("正在寫 {}", file()),
+        "apply_patch" => "正在修改檔案".into(),
+        "Read" => format!("正在讀 {}", file()),
+        "Grep" => format!(
+            "正在搜尋 {}",
+            s(input, "pattern").map(clip).unwrap_or_default()
+        ),
+        "Glob" => format!(
+            "正在找檔案 {}",
+            s(input, "pattern").map(clip).unwrap_or_default()
+        ),
+        "WebFetch" => "正在讀網頁".into(),
+        "WebSearch" => format!(
+            "正在搜尋網路 {}",
+            s(input, "query").map(clip).unwrap_or_default()
+        ),
+        "Task" | "Agent" => match s(input, "description") {
+            Some(d) => format!("派出子代理：{}", clip(d)),
+            None => "派出子代理".into(),
+        },
+        "TodoWrite" | "update_plan" => "更新計劃".into(),
+        t if t.starts_with("mcp__") => {
+            let mut parts = t.splitn(3, "__").skip(1);
+            match (parts.next(), parts.next()) {
+                (Some(server), Some(name)) => format!("正在使用 {server} · {name}"),
+                _ => format!("正在使用 {t}"),
+            }
+        }
+        "" => "執行中".into(),
+        t => format!("正在使用 {t}"),
+    }
+    .trim_end()
+    .to_owned()
+}
+
+/// 權限請求的內容：「Bash · cargo test」「Edit · src/auth.rs」。
+fn request(tool: &str, input: &Value, cwd: Option<&str>) -> String {
+    let what = if let Some(c) = command_of(input) {
+        clip(&c)
+    } else if let Some(f) = file_of(input) {
+        short_path(f, cwd)
+    } else if tool == "ExitPlanMode" {
+        return "批准計劃".into();
+    } else if let Some(u) = s(input, "url") {
+        clip(u)
+    } else {
+        String::new()
+    };
+    let tool = if tool.is_empty() { "工具" } else { tool };
+    if what.is_empty() {
+        tool.to_owned()
+    } else {
+        format!("{tool} · {what}")
+    }
+}
+
+fn question(input: &Value) -> Option<String> {
+    let q = input
+        .get("questions")
+        .and_then(|q| q.get(0))
+        .and_then(|q| s(q, "question"))
+        .or_else(|| s(input, "question"))?;
+    Some(clip(q))
+}
+
+/// TodoWrite（`todos`）或 Codex 的 update_plan（`plan`）：完成幾項 / 共幾項。
+fn plan(input: &Value) -> Option<Progress> {
+    let items = input
+        .get("todos")
+        .or_else(|| input.get("plan"))?
+        .as_array()?;
+    if items.is_empty() {
+        return None;
+    }
+    let done = items
+        .iter()
+        .filter(|i| s(i, "status") == Some("completed"))
+        .count();
+    Some(Progress {
+        done: done as u32,
+        total: items.len() as u32,
+    })
+}
+
+fn tests_in(response: &Value) -> Option<Progress> {
+    let text = match response {
+        Value::String(t) => t.clone(),
+        Value::Object(_) => ["stdout", "stderr", "output"]
+            .iter()
+            .filter_map(|k| s(response, k))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    test_summary(&text)
+}
+
+/// 從常見測試工具的摘要行數出「通過 / 總數」：cargo test、pytest、jest、vitest、go test。
+/// 同一次輸出有多個摘要（cargo 每個測試目標一行）時加總。
+pub fn test_summary(text: &str) -> Option<Progress> {
+    let mut passed = 0u32;
+    let mut failed = 0u32;
+    let mut found = false;
+    let num_before = |line: &str, word: &str| -> Option<u32> {
+        let i = line.find(word)?;
+        let head = line[..i].trim_end();
+        let digits: String = head
+            .chars()
+            .rev()
+            .take_while(char::is_ascii_digit)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        digits.parse().ok()
+    };
+    let mut go_pass = 0u32;
+    let mut go_fail = 0u32;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(rest) = line.strip_prefix("test result: ") {
+            // cargo：test result: ok. 12 passed; 1 failed; 0 ignored; …
+            passed += num_before(rest, " passed").unwrap_or(0);
+            failed += num_before(rest, " failed").unwrap_or(0);
+            found = true;
+        } else if line.starts_with("Tests:") || line.starts_with("Tests ") {
+            // jest：Tests:  1 failed, 12 passed, 13 total；vitest：Tests  1 failed | 12 passed (13)
+            let p = num_before(line, " passed");
+            let f = num_before(line, " failed");
+            if p.is_some() || f.is_some() {
+                passed += p.unwrap_or(0);
+                failed += f.unwrap_or(0);
+                found = true;
+            }
+        } else if line.starts_with('=')
+            && (line.contains(" passed") || line.contains(" failed"))
+            && line.contains(" in ")
+        {
+            // pytest：===== 1 failed, 12 passed in 0.50s =====
+            passed += num_before(line, " passed").unwrap_or(0);
+            failed +=
+                num_before(line, " failed").unwrap_or(0) + num_before(line, " error").unwrap_or(0);
+            found = true;
+        } else if line.starts_with("--- PASS") {
+            go_pass += 1;
+        } else if line.starts_with("--- FAIL") {
+            go_fail += 1;
+        }
+    }
+    if !found && go_pass + go_fail > 0 {
+        passed = go_pass;
+        failed = go_fail;
+        found = true;
+    }
+    found.then_some(Progress {
+        done: passed,
+        total: passed + failed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn claude(v: Value) -> Report {
+        report(Agent::Claude, &v)
+    }
+
+    #[test]
+    fn a_turn_in_claude_code() {
+        let base = json!({"session_id": "s1", "cwd": "/w/app"});
+        let ev = |name: &str, extra: Value| {
+            let mut v = base.clone();
+            v["hook_event_name"] = name.into();
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            claude(v)
+        };
+        let r = ev("SessionStart", json!({"source": "startup"}));
+        assert_eq!(
+            (r.state, r.agent.as_deref(), r.agent_session.as_deref()),
+            (Some(AgentState::Idle), Some("claude"), Some("s1"))
+        );
+        assert_eq!(ev("SessionStart", json!({"source": "compact"})).state, None);
+        assert_eq!(
+            ev("UserPromptSubmit", json!({"prompt": "fix it"})).state,
+            Some(AgentState::Working)
+        );
+
+        let r = ev(
+            "PreToolUse",
+            json!({"tool_name": "Bash", "tool_input": {"command": "cargo test -p auth\n# more"}}),
+        );
+        assert_eq!(r.activity.as_deref(), Some("正在執行 cargo test -p auth…"));
+        let r = ev(
+            "PreToolUse",
+            json!({"tool_name": "Edit", "tool_input": {"file_path": "/w/app/src/auth/session.ts"}}),
+        );
+        assert_eq!(r.activity.as_deref(), Some("正在編輯 src/auth/session.ts"));
+        let r = ev(
+            "PreToolUse",
+            json!({"tool_name": "mcp__github__create_issue", "tool_input": {}}),
+        );
+        assert_eq!(
+            r.activity.as_deref(),
+            Some("正在使用 github · create_issue")
+        );
+        let r = ev(
+            "PreToolUse",
+            json!({"tool_name": "TodoWrite", "tool_input": {"todos": [
+            {"content": "a", "status": "completed", "activeForm": "A"},
+            {"content": "b", "status": "in_progress", "activeForm": "B"},
+            {"content": "c", "status": "pending", "activeForm": "C"}]}}),
+        );
+        assert_eq!(r.plan, Some(Progress { done: 1, total: 3 }));
+
+        let r = ev(
+            "PermissionRequest",
+            json!({"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}}),
+        );
+        assert_eq!(
+            (r.state, r.reason, r.detail.as_deref()),
+            (
+                Some(AgentState::Blocked),
+                Some(BlockReason::Permission),
+                Some("Bash · rm -rf build")
+            )
+        );
+        let r = ev(
+            "PermissionRequest",
+            json!({"tool_name": "Write", "tool_input": {"file_path": "/elsewhere/x.md"}}),
+        );
+        assert_eq!(r.detail.as_deref(), Some("Write · x.md"));
+        let r = ev(
+            "PermissionRequest",
+            json!({"tool_name": "ExitPlanMode", "tool_input": {"plan": "…"}}),
+        );
+        assert_eq!(r.detail.as_deref(), Some("批准計劃"));
+
+        let r = ev(
+            "PreToolUse",
+            json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "要用哪個資料庫？", "options": []}]}}),
+        );
+        assert_eq!(
+            (r.state, r.reason, r.detail.as_deref()),
+            (
+                Some(AgentState::Blocked),
+                Some(BlockReason::Question),
+                Some("要用哪個資料庫？")
+            )
+        );
+
+        let r = ev(
+            "PostToolUse",
+            json!({"tool_name": "Bash", "tool_response": {"stdout": "test result: ok. 12 passed; 0 failed; 0 ignored\ntest result: FAILED. 3 passed; 2 failed; 0 ignored", "stderr": ""}}),
+        );
+        assert_eq!(
+            (r.step, r.tests),
+            (
+                Some(Step::Ok),
+                Some(Progress {
+                    done: 15,
+                    total: 17
+                })
+            )
+        );
+        assert_eq!(
+            ev("PostToolUseFailure", json!({"error": "x"})).step,
+            Some(Step::Failed)
+        );
+        assert_eq!(
+            ev(
+                "PostToolUseFailure",
+                json!({"error": "x", "is_interrupt": true})
+            )
+            .step,
+            None
+        );
+
+        assert_eq!(ev("Notification", json!({"notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"})).state, Some(AgentState::Blocked));
+        assert_eq!(
+            ev("Notification", json!({"notification_type": "idle_prompt"})).state,
+            Some(AgentState::Idle)
+        );
+        assert_eq!(
+            ev("Notification", json!({"notification_type": "auth_success"})).state,
+            None
+        );
+        assert_eq!(
+            ev("Stop", json!({"stop_hook_active": false})).state,
+            Some(AgentState::Done)
+        );
+        let r = ev(
+            "StopFailure",
+            json!({"error": "overloaded_error\nretry later"}),
+        );
+        assert_eq!(
+            (r.state, r.detail.as_deref()),
+            (Some(AgentState::Errored), Some("overloaded_error…"))
+        );
+        let r = ev(
+            "Interrupt",
+            json!({"source": "user", "reason": "permission_denied", "via": "terminal"}),
+        );
+        assert_eq!(
+            (r.state, r.detail.as_deref()),
+            (Some(AgentState::Idle), Some("拒絕了，等你的新指示"))
+        );
+        assert!(ev("SessionEnd", json!({"reason": "prompt_input_exit"})).ended);
+        let r = ev("SomethingNew", json!({}));
+        assert_eq!((r.state, r.agent.as_deref()), (None, Some("claude")));
+    }
+
+    #[test]
+    fn codex_shell_commands_and_plans() {
+        let r = report(
+            Agent::Codex,
+            &json!({
+                "hook_event_name": "PreToolUse", "session_id": "019a-…", "cwd": "/w",
+                "tool_name": "shell", "tool_input": {"command": ["bash", "-lc", "pnpm test auth"]}
+            }),
+        );
+        assert_eq!(r.activity.as_deref(), Some("正在執行 pnpm test auth"));
+        let r = report(
+            Agent::Codex,
+            &json!({
+                "hook_event_name": "PreToolUse", "tool_name": "update_plan",
+                "tool_input": {"plan": [{"step": "a", "status": "completed"}, {"step": "b", "status": "pending"}]}
+            }),
+        );
+        assert_eq!(r.plan, Some(Progress { done: 1, total: 2 }));
+        assert_eq!(
+            report(Agent::Codex, &json!({"hook_event_name": "Stop"})).state,
+            Some(AgentState::Done)
+        );
+    }
+
+    #[test]
+    fn test_summaries() {
+        let p = |t: &str| test_summary(t).map(|p| p.to_string());
+        assert_eq!(
+            p("Tests:       1 failed, 12 passed, 13 total").as_deref(),
+            Some("12/13")
+        );
+        assert_eq!(
+            p(" Tests  1 failed | 12 passed (13)").as_deref(),
+            Some("12/13")
+        );
+        assert_eq!(
+            p("========= 2 failed, 40 passed, 1 error in 3.21s =========").as_deref(),
+            Some("40/43")
+        );
+        assert_eq!(p("==== 7 passed in 0.12s ====").as_deref(), Some("7/7"));
+        assert_eq!(
+            p("--- PASS: TestA (0.00s)\n--- FAIL: TestB (0.01s)\nFAIL").as_deref(),
+            Some("1/2")
+        );
+        assert_eq!(p("Compiling foo\nFinished"), None);
+    }
+}

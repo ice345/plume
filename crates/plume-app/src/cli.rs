@@ -5,8 +5,11 @@
 //! plume spawn [--cwd DIR] [--size 120x40] [--json] [--] [PROGRAM ARGS...]
 //! plume send ID [--enter] [--] TEXT...        # TEXT 為 - 時讀標準輸入
 //! plume capture ID [--all] [--json]           # --all 含 scrollback
-//! plume wait ID [--text TEXT] [--timeout SECS] [--json]
+//! plume wait ID [--text TEXT | --until STATE,...] [--timeout SECS] [--json]
 //! plume kill ID
+//! plume resume ID
+//! plume report [ID] --state STATE [--reason R] [--detail TEXT] ...   # ID 預設是 $PLUME_TERMINAL
+//! plume hook claude|codex                     # 代理的 hook 呼叫；從標準輸入讀載荷
 //! ```
 
 // 解析與結束碼只有 Unix 的命令用到；Windows 版的 daemon 在 M2-07。
@@ -26,7 +29,7 @@ pub mod code {
 }
 
 const COMMANDS: &[&str] = &[
-    "ls", "spawn", "send", "capture", "wait", "kill", "resume", "help",
+    "ls", "spawn", "send", "capture", "wait", "kill", "resume", "report", "hook", "help",
 ];
 
 const HELP: &str = "\
@@ -38,10 +41,16 @@ plume — 終端工作台
                                               開一個會話（不給程式就是登入 shell），印出 ID
   plume send ID [--enter] [--] TEXT...        送輸入（TEXT 為 - 時讀標準輸入；--enter 最後按 Enter）
   plume capture ID [--all] [--json]           印出畫面文字（--all 含 scrollback）
-  plume wait ID [--text TEXT] [--timeout SECS] [--json]
-                                              等程式結束（傳回它的結束碼），或等畫面出現 TEXT
+  plume wait ID [--text TEXT | --until STATE,...] [--timeout SECS] [--json]
+                                              等程式結束（傳回它的結束碼）、等畫面出現 TEXT，
+                                              或等代理進入某個狀態（idle working blocked done errored）
   plume kill ID                               結束程式並關閉會話（已結束的會話也用它關閉）
   plume resume ID                             在待續或已結束的會話裡，用原來的程式與目錄重新開始
+
+  plume report [ID] [--state STATE] [--reason permission|question|login] [--detail TEXT]
+               [--activity TEXT] [--plan 3/7] [--tests 12/18] [--agent NAME] [--step ok|failed] [--end]
+                                              上報代理狀態（在 Plume 的終端裡 ID 可省略）
+  plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
 
 結束碼：0 成功 · 1 錯誤 · 2 用法錯誤 · 3 plumed 沒有在跑 · 4 沒有這個會話 · 124 逾時
         · wait 傳回程式的結束碼，wait 自己出錯時是 125
@@ -169,7 +178,10 @@ mod unix {
     use std::time::{Duration, Instant};
 
     use anyhow::{Result, anyhow};
-    use plume_ipc::{Envelope, Event, Request, Response, ServerMessage, SessionInfo, SpawnRequest};
+    use plume_ipc::{
+        AgentState, AgentStatus, BlockReason, Call, Envelope, Event, Report, Request, Response,
+        ServerMessage, SessionInfo, Source, SpawnRequest,
+    };
     use plume_proto::{FramePayload, SessionId, Verdict};
     use plume_vt::{GhosttyEngine, VtEngine};
     use serde_json::json;
@@ -185,6 +197,8 @@ mod unix {
             "wait" => wait(args),
             "kill" => kill(args),
             "resume" => resume(args),
+            "report" => report(args),
+            "hook" => hook(args),
             _ => unreachable!(),
         }
     }
@@ -226,8 +240,8 @@ mod unix {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(
             out,
-            "{:<4} {:<10} {:<8} {:<7} {:<24} TITLE",
-            "ID", "STATE", "SIZE", "CLIENTS", "PROGRAM"
+            "{:<4} {:<10} {:<8} {:<7} {:<24} {:<18} TITLE",
+            "ID", "STATE", "SIZE", "CLIENTS", "PROGRAM", "AGENT"
         );
         for s in &sessions {
             let state = match (s.pending, s.exit_code) {
@@ -235,14 +249,23 @@ mod unix {
                 (_, None) => "running".to_string(),
                 (_, Some(c)) => format!("exited {c}"),
             };
+            let agent = match (&s.agent.agent, s.agent.state) {
+                (None, AgentState::Unknown) => "-".to_string(),
+                (name, state) => format!(
+                    "{}{}",
+                    name.as_deref().map(|n| format!("{n}:")).unwrap_or_default(),
+                    state.as_str()
+                ),
+            };
             let _ = writeln!(
                 out,
-                "{:<4} {:<10} {:<8} {:<7} {:<24} {}",
+                "{:<4} {:<10} {:<8} {:<7} {:<24} {:<18} {}",
                 s.id,
                 state,
                 format!("{}x{}", s.cols, s.rows),
                 s.clients,
                 s.program,
+                agent,
                 s.title
             );
         }
@@ -481,7 +504,7 @@ mod unix {
     }
 
     fn wait(args: &[String]) -> Result<i32, Failure> {
-        let p = Parsed::new(args, &["--text", "--timeout"], &["--json"])?;
+        let p = Parsed::new(args, &["--text", "--until", "--timeout"], &["--json"])?;
         let id = p.session()?;
         let timeout = match p.value("--timeout") {
             Some(v) => Some(Duration::from_secs_f64(
@@ -550,6 +573,61 @@ mod unix {
             }
         }
 
+        if let Some(until) = p.value("--until") {
+            let wanted = until
+                .split(',')
+                .map(|w| {
+                    AgentState::parse(w.trim())
+                        .filter(|s| *s != AgentState::Unknown)
+                        .ok_or_else(|| {
+                            usage(format!(
+                                "--until 要是 idle、working、blocked、done、errored：{w}"
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let done = |status: &AgentStatus| {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&json!({ "session": id, "agent": status }))
+                            .unwrap_or_default()
+                    );
+                }
+                Ok(code::OK)
+            };
+            if wanted.contains(&info.agent.state) {
+                return done(&info.agent);
+            }
+            loop {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return Err(Failure(
+                        code::TIMEOUT,
+                        anyhow!("逾時，代理還是 {}", info.agent.state.as_str()),
+                    ));
+                }
+                match c.recv() {
+                    Ok(Envelope::Control(b)) => match serde_json::from_slice(&b) {
+                        Ok(ServerMessage::Event {
+                            event: Event::Agent { session, status },
+                        }) if session == id && wanted.contains(&status.state) => {
+                            return done(&status);
+                        }
+                        Ok(ServerMessage::Event {
+                            event:
+                                Event::SessionExited { session, .. } | Event::SessionClosed { session },
+                        }) if session == id => {
+                            return Err(fail(anyhow!("程式結束了，代理沒有進入 {until}").into()));
+                        }
+                        _ => {}
+                    },
+                    Ok(_) => {}
+                    Err(e) if is_timeout(&e) => {}
+                    Err(e) => return Err(fail(e.into())),
+                }
+            }
+        }
+
         // 等程式結束，傳回它的結束碼。
         let report = |code: i32| {
             if json {
@@ -583,22 +661,127 @@ mod unix {
                 },
                 Ok(_) => {}
                 // 讀取逾時：回頭檢查期限；連線斷了：wait 失敗。
-                Err(e) => {
-                    let timed_out = e
-                        .downcast_ref::<std::io::Error>()
-                        .or_else(|| e.root_cause().downcast_ref::<std::io::Error>())
-                        .is_some_and(|io| {
-                            matches!(
-                                io.kind(),
-                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                            )
-                        });
-                    if !timed_out {
-                        return Err(fail(e.into()));
-                    }
-                }
+                Err(e) if is_timeout(&e) => {}
+                Err(e) => return Err(fail(e.into())),
             }
         }
+    }
+
+    fn is_timeout(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<std::io::Error>()
+            .or_else(|| e.root_cause().downcast_ref::<std::io::Error>())
+            .is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                )
+            })
+    }
+
+    /// 這個程序所在的 Plume 終端（plumed 給終端裡的程式設定的 `PLUME_TERMINAL`）。
+    fn own_terminal() -> Option<u64> {
+        std::env::var("PLUME_TERMINAL").ok()?.trim().parse().ok()
+    }
+
+    fn report(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(
+            args,
+            &[
+                "--state",
+                "--reason",
+                "--detail",
+                "--activity",
+                "--plan",
+                "--tests",
+                "--agent",
+                "--agent-session",
+                "--step",
+            ],
+            &["--end"],
+        )?;
+        let id = match p.positional.first() {
+            Some(_) => p.session()?,
+            None => own_terminal().ok_or_else(|| usage("需要會話 ID（不在 Plume 的終端裡）"))?,
+        };
+        let parse_with = |flag: &str, f: &dyn Fn(&str) -> bool| -> Result<(), Failure> {
+            match p.value(flag) {
+                Some(v) if !f(v) => Err(usage(format!("{flag} 的值不對：{v}"))),
+                _ => Ok(()),
+            }
+        };
+        parse_with("--state", &|v| AgentState::parse(v).is_some())?;
+        parse_with("--reason", &|v| BlockReason::parse(v).is_some())?;
+        parse_with("--plan", &|v| plume_agents::Progress::parse(v).is_some())?;
+        parse_with("--tests", &|v| plume_agents::Progress::parse(v).is_some())?;
+        parse_with("--step", &|v| v == "ok" || v == "failed")?;
+        let text = |flag: &str| p.value(flag).map(str::to_owned);
+        let report = Report {
+            state: p.value("--state").and_then(AgentState::parse),
+            reason: p.value("--reason").and_then(BlockReason::parse),
+            detail: text("--detail"),
+            agent: text("--agent"),
+            agent_session: text("--agent-session"),
+            activity: text("--activity"),
+            plan: p.value("--plan").and_then(plume_agents::Progress::parse),
+            tests: p.value("--tests").and_then(plume_agents::Progress::parse),
+            step: p.value("--step").map(|v| {
+                if v == "failed" {
+                    plume_agents::Step::Failed
+                } else {
+                    plume_agents::Step::Ok
+                }
+            }),
+            ended: p.has("--end"),
+        };
+        let mut c = connect()?;
+        find(&mut c, id)?;
+        c.call(Request::Report {
+            session: id,
+            source: Source::Protocol,
+            report,
+        })?;
+        Ok(code::OK)
+    }
+
+    /// 代理的 hook：不在 Plume 的終端裡、plumed 不在、載荷看不懂，都安靜地成功結束，
+    /// 什麼都不輸出（輸出會被代理當成 hook 的決定）。
+    fn hook(args: &[String]) -> Result<i32, Failure> {
+        let Some(agent) = args
+            .first()
+            .and_then(|a| plume_agents::hooks::Agent::parse(a))
+        else {
+            return Err(usage("plume hook claude|codex"));
+        };
+        let Some(id) = own_terminal() else {
+            return Ok(code::OK);
+        };
+        let mut input = Vec::new();
+        if std::io::stdin()
+            .take(8 * 1024 * 1024)
+            .read_to_end(&mut input)
+            .is_err()
+        {
+            return Ok(code::OK);
+        }
+        let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&input) else {
+            return Ok(code::OK);
+        };
+        let report = plume_agents::hooks::report(agent, &payload);
+        let Ok(mut c) =
+            plume_ipc::connect_timeout(&plume_ipc::socket_path(), "hook", Duration::from_secs(2))
+        else {
+            return Ok(code::OK);
+        };
+        // 不等回覆：daemon 會照順序處理同一條連線上的訊息，關閉連線前送出的也一樣。
+        let _ = c.send(&Envelope::control(&Call {
+            id: 1_000_000,
+            request: Request::Report {
+                session: id,
+                source: Source::Hook,
+                report,
+            },
+        }));
+        Ok(code::OK)
     }
 }
 
