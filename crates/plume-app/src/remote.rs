@@ -200,6 +200,41 @@ impl Remote {
         }
     }
 
+    /// 交接單（plumed 啟動以來與資料庫裡的）。
+    pub fn handoffs(&self) -> Result<Vec<plume_handoff::Handoff>> {
+        match self.call(Request::Handoffs)? {
+            Response::Handoffs { handoffs } => Ok(handoffs),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
+    /// 開一張交接單；回傳它，與是不是已經有同樣的（要跑 git：不要在 UI 執行緒呼叫）。
+    pub fn handoff(&self, spec: plume_handoff::Spec) -> Result<(plume_handoff::Handoff, bool)> {
+        match self.call_within(Request::Handoff(spec), Duration::from_secs(60))? {
+            Response::Handoff { handoff, duplicate } => Ok((*handoff, duplicate)),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
+    /// 接手者會收到的全文（要跑 git：不要在 UI 執行緒呼叫）。
+    pub fn handoff_preview(&self, spec: plume_handoff::Spec) -> Result<String> {
+        match self.call_within(Request::HandoffPreview(spec), Duration::from_secs(60))? {
+            Response::Preview { text } => Ok(text),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
+    pub fn handoff_act(
+        &self,
+        handoff: u64,
+        action: plume_ipc::HandoffAction,
+    ) -> Result<(plume_handoff::Handoff, bool)> {
+        match self.call(Request::HandoffAct { handoff, action })? {
+            Response::Handoff { handoff, duplicate } => Ok((*handoff, duplicate)),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
     /// 使用者看過這個終端了（代理的「已完成」變成「空閒」）。
     pub fn seen(&self, session: u64) {
         self.send_only(Request::Seen { session });

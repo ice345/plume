@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// 目前的資料表版本（`PRAGMA user_version`）。
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 
 /// 解壓縮的上限：壞掉的資料不能讓 daemon 配置任意大的記憶體。
 const MAX_SNAPSHOT: usize = 256 * 1024 * 1024;
@@ -88,6 +88,17 @@ const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL
     );
     CREATE INDEX handoffs_workspace ON handoffs(workspace, id);
+    ",
+    // 4：並行執行（內容是 JSON，格式由 plume-handoff 決定）。
+    "
+    CREATE TABLE runs (
+        id         INTEGER PRIMARY KEY,
+        workspace  INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        body       TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX runs_workspace ON runs(workspace, id);
     ",
 ];
 
@@ -608,6 +619,35 @@ impl Store {
             })?)
     }
 
+    // ── 並行執行 ──────────────────────────────────────────
+
+    /// 存一次並行執行（ID 由呼叫者決定；已經有就覆寫）。
+    pub fn save_run(&self, workspace: i64, id: i64, body: &str) -> Result<()> {
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO runs (id, workspace, body, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(id) DO UPDATE SET body = ?3, updated_at = ?4",
+            params![id, workspace, body, t],
+        )?;
+        Ok(())
+    }
+
+    /// 這個工作區的並行執行（ID, JSON），依 ID 排序。
+    pub fn runs(&self, workspace: i64) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, body FROM runs WHERE workspace = ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![workspace], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn last_run_id(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM runs", [], |r| r.get(0))?)
+    }
+
     /// 執行一個 UPDATE；目標不存在不算錯（例如終端剛被刪掉）。
     fn touch(&self, sql: &str, p: impl rusqlite::Params) -> Result<()> {
         self.conn.execute(sql, p)?;
@@ -983,5 +1023,21 @@ mod tests {
         assert_eq!(s.last_handoff_id().unwrap(), 2);
         s.remove_workspace(v).unwrap();
         assert!(s.handoffs(v).unwrap().is_empty());
+    }
+
+    #[test]
+    fn runs_are_kept_per_workspace() {
+        let s = Store::open_in_memory().unwrap();
+        let w = s.ensure_workspace("w", None).unwrap();
+        assert_eq!(s.last_run_id().unwrap(), 0);
+        s.save_run(w, 3, r#"{"id":3}"#).unwrap();
+        s.save_run(w, 3, r#"{"id":3,"adopted":1}"#).unwrap();
+        assert_eq!(
+            s.runs(w).unwrap(),
+            [(3, r#"{"id":3,"adopted":1}"#.to_string())]
+        );
+        assert_eq!(s.last_run_id().unwrap(), 3);
+        s.remove_workspace(w).unwrap();
+        assert!(s.runs(w).unwrap().is_empty());
     }
 }

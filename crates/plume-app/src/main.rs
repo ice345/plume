@@ -15,6 +15,7 @@
 
 mod changes;
 mod cli;
+mod handoffs;
 // 代理狀態只經 plumed 而來（Windows 的 daemon 在 M2-07）。
 #[cfg(unix)]
 mod notify;
@@ -162,6 +163,9 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-alt-down", "plume::FocusDown"),
     ("cmd-k", "plume::OpenPalette"),
     ("cmd-enter", "plume::GoToRequest"),
+    ("cmd-shift-h", "plume::OpenHandoff"),
+    ("cmd-enter", "handoff::Send"),
+    ("escape", "handoff::Dismiss"),
     ("cmd-t", "plume::NewPane"),
     ("cmd-w", "plume::ClosePane"),
     ("cmd-c", "terminal::Copy"),
@@ -195,6 +199,8 @@ fn scope(action: &str) -> &'static str {
         plume_term_view::KEY_CONTEXT
     } else if action.starts_with("field::") {
         plume_kit::field::KEY_CONTEXT
+    } else if action.starts_with("handoff::") {
+        crate::handoffs::KEY_CONTEXT
     } else {
         ""
     }

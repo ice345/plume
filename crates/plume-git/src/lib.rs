@@ -325,6 +325,20 @@ impl Repo {
     pub fn changes(&self) -> Result<Changes> {
         let head = self.head()?;
         let base = self.base(&head)?;
+        let files = self.files_against(&base)?;
+        Ok(Changes { head, files })
+    }
+
+    /// 工作目錄相對某個提交的變更（含未追蹤的）：並行執行比較各個 worktree 時用
+    /// （代理可能自己提交了，相對 HEAD 會漏掉）。
+    pub fn changes_since(&self, commit: &str) -> Result<Changes> {
+        check_rev(commit)?;
+        let head = self.head()?;
+        let files = self.files_against(commit)?;
+        Ok(Changes { head, files })
+    }
+
+    fn files_against(&self, base: &str) -> Result<Vec<FileChange>> {
         let diff = |what: &str| -> Result<Vec<String>> {
             let mut c = git(&self.root);
             c.args([
@@ -334,7 +348,7 @@ impl Repo {
                 "-M",
                 "-z",
                 what,
-                &base,
+                base,
                 "--",
             ]);
             Ok(fields(&run(c)?))
@@ -360,7 +374,97 @@ impl Repo {
             });
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Changes { head, files })
+        Ok(files)
+    }
+
+    /// 這個工作目錄相對 `commit` 的完整 patch（二進位檔案也在內），含未追蹤的檔案。
+    /// 會把所有變更加進 index：只用在 Plume 自己開的 worktree 上（並行執行的 lane）。
+    pub fn snapshot(&self, commit: &str) -> Result<Vec<u8>> {
+        check_rev(commit)?;
+        let mut c = git(&self.root);
+        c.args(["add", "-A"]);
+        run(c)?;
+        let mut c = git(&self.root);
+        c.args([
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--binary",
+            "-M",
+            commit,
+            "--",
+        ]);
+        run(c)
+    }
+
+    /// 把 patch 套到這個工作目錄（只改檔案，不動 index）。`check`：只看套不套得上，不改。
+    /// 套不上時整個不套（git apply 是全有或全無）。
+    pub fn apply(&self, patch: &[u8], check: bool) -> Result<()> {
+        use std::io::Write as _;
+        let mut c = git(&self.root);
+        c.args(["apply", "--whitespace=nowarn"]);
+        if check {
+            c.arg("--check");
+        }
+        c.arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().map_err(|e| anyhow!("無法執行 git：{e}"))?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let body = patch.to_vec();
+        // 另一條執行緒寫：patch 很大時 git 可能先輸出錯誤，兩邊互等。
+        let writer = std::thread::spawn(move || stdin.write_all(&body));
+        let out = child.wait_with_output()?;
+        let wrote = writer.join().map_err(|_| anyhow!("寫入 git apply 失敗"))?;
+        if !out.status.success() {
+            bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        wrote?;
+        Ok(())
+    }
+
+    /// 在這個倉庫本機的 `info/exclude` 加上一行（不提交、不影響別人；已經有就不加）。
+    pub fn exclude(&self, pattern: &str) -> Result<()> {
+        use std::io::Write as _;
+        let path = self.common.join("info").join("exclude");
+        let cur = std::fs::read_to_string(&path).unwrap_or_default();
+        if cur.lines().any(|l| l.trim() == pattern) {
+            return Ok(());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .with_context(|| format!("無法寫入 {}", path.display()))?;
+        let sep = if cur.is_empty() || cur.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        writeln!(f, "{sep}{pattern}")?;
+        Ok(())
+    }
+
+    pub fn branch_exists(&self, branch: &str) -> Result<bool> {
+        check_branch(&self.root, branch)?;
+        let mut c = git(&self.root);
+        c.args(["rev-parse", "--verify", "--quiet"])
+            .arg(format!("refs/heads/{branch}"));
+        Ok(output(c, &[1])?.status.success())
+    }
+
+    /// 刪掉一個分支（沒合併也刪）。
+    pub fn delete_branch(&self, branch: &str) -> Result<()> {
+        check_branch(&self.root, branch)?;
+        let mut c = git(&self.root);
+        c.args(["branch", "-D", "--", branch]);
+        run(c)?;
+        Ok(())
     }
 
     /// 已追蹤的檔案相對 HEAD 的完整 diff（統一格式的文字，交接時帶給接手的代理）。
@@ -465,6 +569,14 @@ impl Repo {
         run(c)?;
         Ok(())
     }
+}
+
+/// 給 git 的提交（並行執行記下的基準）：不能被當成選項。
+fn check_rev(rev: &str) -> Result<()> {
+    if rev.is_empty() || rev.starts_with('-') || rev.contains(char::is_whitespace) {
+        bail!("不是提交：{rev:?}");
+    }
+    Ok(())
 }
 
 /// `git check-ref-format --branch`：分支名不合法就拒絕（它也會進到命令列）。
@@ -941,6 +1053,54 @@ mod tests {
         repo.remove_worktree(&wt_path, true).unwrap();
         assert!(!wt_path.exists());
         assert_eq!(repo.worktrees().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_worktree_snapshot_applies_to_the_main_checkout() {
+        let (dir, repo) = repo_with_commit();
+        let base = repo.head().unwrap().sha.unwrap();
+        let wt_path = dir.join(".plume/worktrees/p-1-claude");
+        repo.exclude("/.plume/").unwrap();
+        repo.exclude("/.plume/").unwrap();
+        let exclude = std::fs::read_to_string(repo.common_dir().join("info/exclude")).unwrap();
+        assert_eq!(exclude.matches("/.plume/").count(), 1, "{exclude}");
+        assert!(!repo.branch_exists("plume/p-1-claude").unwrap());
+        let wt = repo
+            .add_worktree(&wt_path, "plume/p-1-claude", Some(&base))
+            .unwrap();
+        assert!(repo.branch_exists("plume/p-1-claude").unwrap());
+        assert!(
+            repo.changes().unwrap().files.is_empty(),
+            "the worktree inside the repo is ignored"
+        );
+        // 代理提交了一部分，又留了沒提交的修改與新檔案。
+        write(&wt_path, "src/a.rs", "fn a() {\n    2\n}\n");
+        sh_git(&wt_path, &["commit", "-q", "-am", "lane"]);
+        write(&wt_path, "old.txt", "keep\nthis\nfile\nalmost\nthe same!\n");
+        write(&wt_path, "src/new.rs", "pub fn new() {}\n");
+        assert_eq!(wt.changes().unwrap().files.len(), 2, "relative to HEAD");
+        let since = wt.changes_since(&base).unwrap();
+        let names: Vec<&str> = since.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, ["old.txt", "src/a.rs", "src/new.rs"]);
+        assert!(wt.changes_since("--output=x").is_err());
+
+        let patch = wt.snapshot(&base).unwrap();
+        repo.apply(&patch, true).unwrap();
+        repo.apply(&patch, false).unwrap();
+        let main = repo.changes().unwrap();
+        let names: Vec<&str> = main.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, ["old.txt", "src/a.rs", "src/new.rs"]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/a.rs")).unwrap(),
+            "fn a() {\n    2\n}\n"
+        );
+        // 已經套過：再套一次套不上，什麼都不改。
+        let err = repo.apply(&patch, true).unwrap_err().to_string();
+        assert!(!err.is_empty());
+
+        repo.remove_worktree(&wt_path, true).unwrap();
+        repo.delete_branch("plume/p-1-claude").unwrap();
+        assert!(!repo.branch_exists("plume/p-1-claude").unwrap());
     }
 
     #[test]

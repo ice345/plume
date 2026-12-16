@@ -17,6 +17,9 @@ use std::path::PathBuf;
 use plume_git::{DiffStat, FileChange};
 use serde::{Deserialize, Serialize};
 
+pub mod run;
+pub use run::{Lane, Run, RunRef, RunSpec, Tests};
+
 pub type Id = u64;
 
 /// 結果與摘要最多留這麼多字元（代理的回覆可能很長）。
@@ -206,6 +209,9 @@ pub struct Handoff {
     /// 這一次送出的時刻：接手者在這之後的狀態才算數。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<u64>,
+    /// 並行執行的一個 lane（M4-06）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunRef>,
 }
 
 fn one() -> u32 {
@@ -296,6 +302,7 @@ impl Handoff {
             created: now,
             updated: now,
             sent_at: None,
+            run: None,
         }
     }
 
@@ -308,11 +315,16 @@ impl Handoff {
     }
 
     /// 和這張重複的、還在進行的交接（同一個交出者、同一個基準提交）。
+    /// 並行執行的 lane 本來就是同一件事交給幾個代理，不算。
     pub fn duplicate<'a>(&self, others: impl IntoIterator<Item = &'a Handoff>) -> Option<Id> {
+        if self.run.is_some() {
+            return None;
+        }
         others
             .into_iter()
             .find(|o| {
                 o.id != self.id
+                    && o.run.is_none()
                     && o.state.active()
                     && o.from.session == self.from.session
                     && o.head() == self.head()
@@ -419,11 +431,33 @@ impl Handoff {
             Some(a) => format!("終端 {} 的 {a}", self.from.session),
             None => format!("終端 {}", self.from.session),
         };
-        let _ = writeln!(
-            out,
-            "[Plume 交接 {}] {who} 把一段工作交給你。",
-            self.label()
-        );
+        match &self.run {
+            Some(r) if r.others.is_empty() => {
+                let _ = writeln!(
+                    out,
+                    "[Plume 並行執行 {} · {}] {who} 把一段工作交給你，在你自己的 worktree 裡做。",
+                    run::run_label(r.id),
+                    self.label()
+                );
+            }
+            Some(r) => {
+                let _ = writeln!(
+                    out,
+                    "[Plume 並行執行 {} · {}] {who} 把同一個任務也交給了 {}，各自在自己的 worktree 裡做；\
+                     做完後使用者會比較結果，採用其中一個。",
+                    run::run_label(r.id),
+                    self.label(),
+                    r.others.join("、")
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "[Plume 交接 {}] {who} 把一段工作交給你。",
+                    self.label()
+                );
+            }
+        }
         let _ = write!(out, "\n## 任務\n{}\n", self.task);
         if !self.acceptance.is_empty() {
             let _ = write!(out, "\n## 驗收條件\n{}\n", self.acceptance);
@@ -431,6 +465,13 @@ impl Handoff {
         if let Some(w) = &self.worktree {
             let _ = write!(out, "\n## 工作目錄\n{}\n", w.root.display());
             let base = match (&w.branch, &w.head) {
+                (Some(b), Some(h)) if self.run.is_some() => {
+                    let h = &h[..h.len().min(7)];
+                    format!(
+                        "分支 {b}，從提交 {h} 開出，只給你用。不要切換分支、不要 push；\
+                         可以提交也可以不提交（比較時看的是相對 {h} 的所有變更）。"
+                    )
+                }
                 (Some(b), Some(h)) => {
                     let h = &h[..h.len().min(7)];
                     format!("分支 {b}，基準提交 {h}（`git diff {h}` 是完整的變更）")
@@ -671,6 +712,46 @@ mod tests {
         assert_eq!(b.duplicate([&done]), None, "結束了的不算");
         b.from.session = 2;
         assert_eq!(b.duplicate([&a]), None, "交出者不同");
+
+        // 並行執行的 lane：同一件事交給幾個代理，彼此不算重複，也不擋一般的交接。
+        let lane = |id, others: &[&str]| {
+            let mut h = handoff(id, false);
+            h.run = Some(RunRef {
+                id: 4,
+                others: others.iter().map(|s| s.to_string()).collect(),
+            });
+            h
+        };
+        let (x, y) = (lane(6, &["codex"]), lane(7, &["claude"]));
+        assert_eq!(y.duplicate([&x]), None);
+        assert_eq!(handoff(8, false).duplicate([&x, &y]), None);
+    }
+
+    #[test]
+    fn a_lane_knows_it_is_one_of_several() {
+        let mut h = handoff(6, false);
+        h.permission = Permission::Write;
+        h.context.diff = DiffMode::None;
+        h.run = Some(RunRef {
+            id: 4,
+            others: vec!["codex".into(), "claude-2".into()],
+        });
+        let mut w = worktree("1a2b3c4d5e6f");
+        w.branch = Some("plume/p-4-claude".into());
+        h.worktree = Some(w);
+        let text = h.prompt(None);
+        assert!(
+            text.starts_with(
+                "[Plume 並行執行 p-4 · h-6] 終端 1 的 claude 把同一個任務也交給了 codex、claude-2，"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("分支 plume/p-4-claude，從提交 1a2b3c4 開出，只給你用。"),
+            "{text}"
+        );
+        assert!(!text.contains("src/auth.rs"), "不列變更：{text}");
+        assert!(text.contains("可以修改這個工作目錄裡的檔案"));
     }
 
     #[test]

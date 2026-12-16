@@ -47,6 +47,8 @@ const COMMANDS: &[&str] = &[
     "handoff",
     "cue",
     "handoffs",
+    "parallel",
+    "divisi",
     "help",
 ];
 
@@ -81,6 +83,14 @@ plume — 終端工作台
                                               的回覆（ID 在 Plume 的終端裡可以省略，TEXT 為 - 時讀標準輸入）
   plume handoff send|cancel|retry h-N         送出草稿、取消、重試
   plume handoffs [--json]                     列出交接
+  plume parallel [ID] TASK... [--agents claude,codex] [--accept TEXT] [--wait] [--timeout SECS] [--json]
+                                              並行執行（別名 divisi）：同一個任務交給幾個代理，各自在倉庫裡的
+                                              worktree（.plume/worktrees/p-N-代理，分支 plume/p-N-代理）從目前的
+                                              提交開始做；--wait 等全部做完，印出比較（狀態、測試、變更、用時）
+  plume parallel ls | show p-N [--json]       列出並行執行、看一次的比較
+  plume parallel adopt p-N LANE               採用一個（1、2… 或代理名稱）：把它相對基準提交的變更套到原本的
+                                              工作目錄（套不上就什麼都不改）
+  plume parallel clean p-N [--force]          拿掉這次的 worktree 與分支（還沒採用任何一個時要 --force）
   plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
   plume integrate claude|codex [--uninstall | --status] [--dry-run]
                                               裝上（或拿掉）代理的 hook 與技能文件，讓 Plume 知道代理的狀態
@@ -236,6 +246,7 @@ mod unix {
             "changes" => changes(args),
             "handoff" | "cue" => handoff(args),
             "handoffs" => handoffs(args),
+            "parallel" | "divisi" => parallel(args),
             "diff" => diff(args),
             "approve" => answer(args, true),
             "deny" => answer(args, false),
@@ -1158,6 +1169,287 @@ mod unix {
             );
         } else {
             println!("{} {}", handoff.label(), handoff.state.name());
+        }
+        Ok(code::OK)
+    }
+
+    fn parallel(args: &[String]) -> Result<i32, Failure> {
+        match args.first().map(String::as_str) {
+            Some("ls") => return runs(&args[1..]),
+            Some("show") => return run_show(&args[1..]),
+            Some("adopt") => return run_act(&args[1..], true),
+            Some("clean") => return run_act(&args[1..], false),
+            _ => {}
+        }
+        let p = Parsed::new(
+            args,
+            &["--agents", "--task", "--accept", "--timeout"],
+            &["--wait", "--json"],
+        )?;
+        let (from, rest) = match p.positional.first().map(|a| a.parse::<u64>()) {
+            Some(Ok(id)) => (id, &p.positional[1..]),
+            _ => (
+                own_terminal()
+                    .ok_or_else(|| usage("需要來源終端的會話 ID（不在 Plume 的終端裡）"))?,
+                p.positional.as_slice(),
+            ),
+        };
+        let task = match p.value("--task") {
+            Some(t) if !rest.is_empty() => {
+                return Err(usage(format!(
+                    "任務給了兩次：--task {t:?} 與 {:?}",
+                    rest.join(" ")
+                )));
+            }
+            Some(t) => t.to_owned(),
+            None => rest.join(" "),
+        };
+        if task.trim().is_empty() {
+            return Err(usage(
+                "要寫任務：plume parallel \"實作分頁 API\" --agents claude,codex",
+            ));
+        }
+        let agents: Vec<String> = p
+            .value("--agents")
+            .unwrap_or("claude,codex")
+            .split(',')
+            .map(|a| a.trim().to_owned())
+            .filter(|a| !a.is_empty())
+            .collect();
+        let timeout = match p.value("--timeout") {
+            Some(v) => Some(Duration::from_secs_f64(
+                v.parse::<f64>()
+                    .ok()
+                    .filter(|s| *s >= 0.0)
+                    .ok_or_else(|| usage(format!("--timeout 要是秒數：{v}")))?,
+            )),
+            None => None,
+        };
+        let spec = plume_handoff::RunSpec {
+            from,
+            agents,
+            task,
+            acceptance: p.value("--accept").unwrap_or_default().to_owned(),
+        };
+        let json = p.has("--json");
+        let mut c = connect()?;
+        let Response::Run { run } = c.call(Request::Parallel(spec))? else {
+            return Err(anyhow!("意外的回覆").into());
+        };
+        if !p.has("--wait") {
+            if json {
+                println!("{}", json!({ "run": run }));
+            } else {
+                started(&run);
+            }
+            return Ok(code::OK);
+        }
+        if !json {
+            started(&run);
+            eprintln!("等每個代理做完…");
+        }
+        wait_run(&mut c, *run, timeout, json)
+    }
+
+    fn started(run: &plume_handoff::Run) {
+        println!("{} 開始：{}", run.label(), run.task);
+        if let Some(n) = &run.note {
+            println!("注意：{n}");
+        }
+        for (i, l) in run.lanes.iter().enumerate() {
+            println!(
+                "  {} {:<9} {}  {}",
+                i + 1,
+                l.name,
+                plume_handoff::label(l.handoff),
+                l.worktree.display()
+            );
+        }
+    }
+
+    /// 每個 lane 都結束、量好了。
+    fn settled(r: &plume_handoff::Run) -> bool {
+        r.finished() && (r.cleaned || r.lanes.iter().all(|l| l.measured))
+    }
+
+    fn wait_run(
+        c: &mut plume_ipc::Client,
+        mut run: plume_handoff::Run,
+        timeout: Option<Duration>,
+        json: bool,
+    ) -> Result<i32, Failure> {
+        let deadline = timeout.map(|t| Instant::now() + t);
+        c.set_read_timeout(Some(Duration::from_millis(100)))?;
+        while !settled(&run) {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(Failure(
+                    code::TIMEOUT,
+                    anyhow!("逾時，{} 還沒全部做完\n{}", run.label(), run.compare()),
+                ));
+            }
+            match c.recv() {
+                Ok(Envelope::Control(b)) => {
+                    if let Ok(ServerMessage::Event {
+                        event: Event::Run { run: r },
+                    }) = serde_json::from_slice(&b)
+                        && r.id == run.id
+                    {
+                        run = *r;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if is_timeout(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string(&run).map_err(anyhow::Error::from)?
+            );
+        } else {
+            print!("{}", run.compare());
+            println!(
+                "採用其中一個：plume parallel adopt {} <編號或代理>",
+                run.label()
+            );
+        }
+        if run
+            .lanes
+            .iter()
+            .any(|l| l.state == plume_handoff::State::Done)
+        {
+            Ok(code::OK)
+        } else {
+            Err(anyhow!("{} 沒有一個代理做完", run.label()).into())
+        }
+    }
+
+    fn list_runs() -> Result<Vec<plume_handoff::Run>, Failure> {
+        // 沒有 daemon 就是沒有並行執行：不為了列出而啟動它。
+        match plume_ipc::connect(&plume_ipc::socket_path(), "cli") {
+            Ok(mut c) => match c.call(Request::Runs)? {
+                Response::Runs { runs } => Ok(runs),
+                other => Err(anyhow!("意外的回覆：{other:?}").into()),
+            },
+            Err(_) => Ok(Vec::new()),
+        }
+    }
+
+    fn runs(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--json"])?;
+        let list = list_runs()?;
+        if p.has("--json") {
+            println!(
+                "{}",
+                serde_json::to_string(&list).map_err(anyhow::Error::from)?
+            );
+            return Ok(code::OK);
+        }
+        let snake = |s: plume_handoff::State| {
+            serde_json::to_value(s)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default()
+        };
+        println!("{:<6} {:<9} {:<28} TASK", "ID", "STATE", "LANES");
+        for r in &list {
+            let state = if r.cleaned {
+                "cleaned"
+            } else if r.adopted.is_some() {
+                "adopted"
+            } else if r.finished() {
+                "finished"
+            } else {
+                "running"
+            };
+            let lanes: Vec<String> = r
+                .lanes
+                .iter()
+                .map(|l| format!("{}:{}", l.name, snake(l.state)))
+                .collect();
+            println!(
+                "{:<6} {:<9} {:<28} {}",
+                r.label(),
+                state,
+                lanes.join(","),
+                r.task.lines().next().unwrap_or("")
+            );
+        }
+        Ok(code::OK)
+    }
+
+    fn pick_run(label: &str) -> Result<u64, Failure> {
+        plume_handoff::run::parse_run_label(label)
+            .ok_or_else(|| usage(format!("{label} 不是並行執行的編號：長得像 p-3")))
+    }
+
+    fn run_show(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--json"])?;
+        let [label] = p.positional.as_slice() else {
+            return Err(usage("plume parallel show p-N"));
+        };
+        let id = pick_run(label)?;
+        let run = list_runs()?
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| anyhow!("沒有並行執行 p-{id}"))?;
+        if p.has("--json") {
+            println!(
+                "{}",
+                serde_json::to_string(&run).map_err(anyhow::Error::from)?
+            );
+        } else {
+            print!("{}", run.compare());
+            for (i, l) in run.lanes.iter().enumerate() {
+                if let Some(r) = &l.result {
+                    println!("\n── {} {} ──\n{r}", i + 1, l.name);
+                }
+            }
+        }
+        Ok(code::OK)
+    }
+
+    fn run_act(args: &[String], adopt: bool) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &["--force", "--json"])?;
+        let action = match (adopt, p.positional.as_slice()) {
+            (true, [label, lane]) => (
+                pick_run(label)?,
+                plume_ipc::RunAction::Adopt { lane: lane.clone() },
+            ),
+            (false, [label]) => (
+                pick_run(label)?,
+                plume_ipc::RunAction::Clean {
+                    force: p.has("--force"),
+                },
+            ),
+            (true, _) => return Err(usage("plume parallel adopt p-N LANE")),
+            (false, _) => return Err(usage("plume parallel clean p-N [--force]")),
+        };
+        let mut c = connect()?;
+        let Response::Run { run } = c.call(Request::RunAct {
+            run: action.0,
+            action: action.1,
+        })?
+        else {
+            return Err(anyhow!("意外的回覆").into());
+        };
+        if p.has("--json") {
+            println!("{}", json!({ "run": run }));
+        } else if adopt {
+            let l = &run.lanes[run.adopted.unwrap_or(0)];
+            println!(
+                "{}：採用 {}，它的變更已經套到 {}（還沒提交）",
+                run.label(),
+                l.name,
+                run.root.display()
+            );
+            println!(
+                "不要了的 worktree 與分支：plume parallel clean {}",
+                run.label()
+            );
+        } else {
+            println!("{}：worktree 與分支已經清掉", run.label());
         }
         Ok(code::OK)
     }

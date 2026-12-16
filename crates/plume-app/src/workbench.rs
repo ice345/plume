@@ -54,7 +54,9 @@ actions!(
         LightAfternoon,
         LightNight,
         OpenPalette,
-        GoToRequest
+        GoToRequest,
+        OpenHandoff,
+        ReviewHandoff
     ]
 );
 
@@ -129,6 +131,18 @@ fn commands(cx: &App) -> Vec<Command> {
         c("plume::ClosePane", "終端", "關閉終端", "close kill"),
         c("plume::NextPane", "終端", "下一個終端", "next focus"),
         c("plume::PrevPane", "終端", "上一個終端", "previous focus"),
+        c(
+            "plume::OpenHandoff",
+            "代理",
+            "交接…",
+            "handoff cue 交給 另一個代理",
+        ),
+        c(
+            "plume::ReviewHandoff",
+            "代理",
+            "交給另一個代理審閱",
+            "review handoff cue codex claude 審閱 唯讀",
+        ),
         c(
             "plume::GoToRequest",
             "代理",
@@ -342,6 +356,14 @@ pub struct Workbench {
     col_weights: Vec<f32>,
     row_weights: Vec<f32>,
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// 打開的交接單（M4-04）。
+    sheet: Option<(Entity<crate::handoffs::Sheet>, Subscription)>,
+    /// 交接單（plumed 送來的；依 ID）。
+    handoffs: std::collections::BTreeMap<u64, plume_handoff::Handoff>,
+    /// `PLUME_SHOW=handoffs|sheet|review|preview`：打開時切到「交接」分頁、打開交接單、
+    /// 打開審閱的交接單並預覽全文（截圖用，不必送按鍵）。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    show: Option<String>,
     /// 目前套用的設定、設定檔的修改時間、寫錯的項目（顯示在狀態列）。
     config: plume_config::Config,
     config_stamp: Option<SystemTime>,
@@ -415,6 +437,9 @@ impl Workbench {
             col_weights: Vec::new(),
             row_weights: Vec::new(),
             palette: None,
+            sheet: None,
+            handoffs: Default::default(),
+            show: std::env::var("PLUME_SHOW").ok(),
             config: plume_config::Config::default(),
             config_stamp: None,
             config_note: None,
@@ -631,8 +656,35 @@ impl Workbench {
             }
             crate::notify::badge(self.notify_mode, self.notices.waiting());
         }
+        if let Backend::Daemon(r) = &self.spawner.backend
+            && let Ok(list) = r.handoffs()
+        {
+            self.handoffs = list.into_iter().map(|h| (h.id, h)).collect();
+        }
+        match self.show.take().as_deref() {
+            Some("handoffs") => self.inspector_tab = 1,
+            Some("sheet") => self.open_sheet(crate::handoffs::Prefill::blank(), window, cx),
+            Some("review") => self.open_sheet(crate::handoffs::Prefill::review(), window, cx),
+            Some("preview") => {
+                self.open_sheet(crate::handoffs::Prefill::review(), window, cx);
+                if let Some((s, _)) = &self.sheet {
+                    s.update(cx, |s, cx| s.preview(cx));
+                }
+            }
+            _ => {}
+        }
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = events.recv().await {
+                if let plume_ipc::Event::Handoff { handoff } = ev {
+                    let alive = this.update(cx, |wb: &mut Workbench, cx| {
+                        wb.handoffs.insert(handoff.id, *handoff);
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 if let plume_ipc::Event::Git { session, git } = ev {
                     let alive = this.update(cx, |wb: &mut Workbench, cx| {
                         match git {
@@ -961,6 +1013,201 @@ impl Workbench {
     fn go_to_request(&mut self, _: &GoToRequest, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((i, _, _)) = self.oldest_request(cx) {
             self.focus_pane(i, window, cx);
+        }
+    }
+
+    // ---------- 交接（M4-04） ----------
+
+    fn pane_of(&self, session: u64, cx: &App) -> Option<usize> {
+        self.panes
+            .iter()
+            .position(|p| p.read(cx).session_id().0 == session)
+    }
+
+    /// 打開交接單：從焦點的終端交出。接手者的選項是其他開著代理的終端，與新的 Claude Code、Codex；
+    /// 預設選和交出者不同的代理（開著的優先）。
+    fn open_sheet(
+        &mut self,
+        prefill: crate::handoffs::Prefill,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::handoffs::{Choice, Sheet, SheetEvent};
+        use plume_handoff::Target;
+        if !matches!(self.spawner.backend, Backend::Local(_))
+            && let Some(from) = self.focused_session(cx)
+        {
+            let agent_of = |s: u64| self.agents.get(&s).and_then(|a| a.agent.clone());
+            let from_agent = agent_of(from);
+            let mut from_label = format!("{} 終端", roman(self.focused + 1));
+            if let Some(a) = &from_agent {
+                from_label.push_str(&format!(" · {a}"));
+            }
+            if let Some(st) = self.git_stats.get(&from) {
+                from_label.push_str(&format!(" · {st}"));
+            }
+            let mut choices: Vec<Choice> = Vec::new();
+            for (i, p) in self.panes.iter().enumerate() {
+                let s = p.read(cx).session_id().0;
+                if s == from {
+                    continue;
+                }
+                if let Some(a) = agent_of(s) {
+                    choices.push(Choice {
+                        label: format!("{} {a}", roman(i + 1)).into(),
+                        target: Target::Terminal { session: s },
+                    });
+                }
+            }
+            for (agent, label) in [("claude", "新的 Claude Code"), ("codex", "新的 Codex")] {
+                choices.push(Choice {
+                    label: label.into(),
+                    target: Target::New {
+                        agent: agent.into(),
+                    },
+                });
+            }
+            let other = |c: &Choice| match &c.target {
+                Target::Terminal { session } => agent_of(*session) != from_agent,
+                Target::New { agent } => from_agent.as_deref() != Some(agent.as_str()),
+            };
+            let choice = choices.iter().position(other).unwrap_or(0);
+            let sheet =
+                cx.new(|cx| Sheet::new(from, from_label, choices, choice, prefill, window, cx));
+            let sub = cx.subscribe_in(
+                &sheet,
+                window,
+                |this, sheet, ev: &SheetEvent, window, cx| match ev {
+                    SheetEvent::Dismiss => this.close_sheet(window, cx),
+                    SheetEvent::Preview(spec) => {
+                        this.preview_handoff(sheet.clone(), spec.clone(), cx)
+                    }
+                    SheetEvent::Send(spec) => this.send_handoff(sheet.clone(), spec.clone(), cx),
+                },
+            );
+            window.focus(&sheet.focus_handle(cx), cx);
+            self.sheet = Some((sheet, sub));
+            cx.notify();
+        }
+    }
+
+    fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.take().is_some() {
+            let h = self.panes[self.focused].read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+            cx.notify();
+        }
+    }
+
+    fn preview_handoff(
+        &mut self,
+        sheet: Entity<crate::handoffs::Sheet>,
+        spec: plume_handoff::Spec,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            let task = cx.background_spawn(async move { r.handoff_preview(spec) });
+            cx.spawn(async move |_, cx| {
+                let result = task.await.map_err(|e| format!("{e:#}"));
+                sheet.update(cx, |s, cx| s.set_preview(result, cx));
+            })
+            .detach();
+        }
+        #[cfg(not(unix))]
+        let _ = (sheet, spec, cx);
+    }
+
+    /// 送出交接單：成功就關上它、切到「交接」分頁；plumed 拒絕時留著它、寫出原因。
+    fn send_handoff(
+        &mut self,
+        sheet: Entity<crate::handoffs::Sheet>,
+        spec: plume_handoff::Spec,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            let task = cx.background_spawn(async move { r.handoff(spec) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |wb: &mut Workbench, cx| match result {
+                    Ok((h, duplicate)) => {
+                        if duplicate {
+                            wb.prompt_note = Some((
+                                format!(
+                                    "已經有同樣的交接 {}（{}），沒有開新的",
+                                    h.label(),
+                                    h.state.name()
+                                )
+                                .into(),
+                                Instant::now(),
+                            ));
+                        }
+                        wb.handoffs.insert(h.id, h);
+                        wb.inspector_tab = 1;
+                        wb.sheet = None;
+                        cx.notify();
+                    }
+                    Err(e) => sheet.update(cx, |s, cx| s.failed(format!("{e:#}"), cx)),
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(unix))]
+        let _ = (sheet, spec, cx);
+    }
+
+    /// 交接卡片上的按鈕。
+    fn handoff_action(
+        &mut self,
+        id: u64,
+        action: crate::handoffs::CardAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::handoffs::CardAction;
+        if action == CardAction::Go {
+            if let Some(i) = self
+                .handoffs
+                .get(&id)
+                .and_then(|h| h.to_session)
+                .and_then(|s| self.pane_of(s, cx))
+            {
+                self.focus_pane(i, window, cx);
+            }
+            return;
+        }
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            let act = match action {
+                CardAction::Send => plume_ipc::HandoffAction::Send,
+                CardAction::Cancel => plume_ipc::HandoffAction::Cancel,
+                _ => plume_ipc::HandoffAction::Retry,
+            };
+            let task = cx.background_spawn(async move { r.handoff_act(id, act) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                    match result {
+                        Ok((h, false)) => {
+                            wb.handoffs.insert(h.id, h);
+                        }
+                        Ok((h, true)) => {
+                            wb.prompt_note = Some((
+                                format!("已經有同樣的交接 {}（{}）", h.label(), h.state.name())
+                                    .into(),
+                                Instant::now(),
+                            ))
+                        }
+                        Err(e) => wb.prompt_note = Some((format!("{e:#}").into(), Instant::now())),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 
@@ -1836,7 +2083,27 @@ impl Workbench {
             .and_then(|s| self.git_stats.get(&s))
             .map(|st| st.files as usize)
             .filter(|n| *n > 0);
-        let body = if self.inspector_tab == 0 && daemon {
+        let body = if self.inspector_tab == 1 && daemon {
+            let mut list: Vec<&plume_handoff::Handoff> = self.handoffs.values().collect();
+            list.reverse();
+            let (wb_new, wb_act) = (wb.clone(), wb.clone());
+            crate::handoffs::render_list(
+                &list,
+                t,
+                std::rc::Rc::new(move |window, cx| {
+                    wb_new
+                        .update(cx, |this, cx| {
+                            this.open_sheet(crate::handoffs::Prefill::blank(), window, cx)
+                        })
+                        .ok();
+                }),
+                std::rc::Rc::new(move |id, action, window, cx| {
+                    wb_act
+                        .update(cx, |this, cx| this.handoff_action(id, action, window, cx))
+                        .ok();
+                }),
+            )
+        } else if self.inspector_tab == 0 && daemon {
             let term = &self.spawner.theme;
             if let Some(o) = &self.changes.open {
                 let wb = wb.clone();
@@ -1887,7 +2154,11 @@ impl Workbench {
             .child(
                 Tabs::new("inspector", self.inspector_tab)
                     .tab("變更", count)
-                    .tab("交接", None)
+                    .tab(
+                        "交接",
+                        Some(self.handoffs.values().filter(|h| h.state.active()).count())
+                            .filter(|n| *n > 0),
+                    )
                     .tab("筆記", None)
                     .on_select(move |i, _, cx| {
                         wb.update(cx, |this, cx| {
@@ -2101,6 +2372,12 @@ impl Render for Workbench {
             )
             .on_action(cx.listener(|this, _: &LightNight, _, cx| this.set_light(Light::Night, cx)))
             .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(|this, _: &OpenHandoff, w, cx| {
+                this.open_sheet(crate::handoffs::Prefill::blank(), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ReviewHandoff, w, cx| {
+                this.open_sheet(crate::handoffs::Prefill::review(), w, cx)
+            }))
             .on_action(cx.listener(Self::go_to_request))
             .child(plume_kit::paper(t, window.viewport_size()))
             .child(self.render_app_bar(cx))
@@ -2115,6 +2392,16 @@ impl Render for Workbench {
             )
             .children(self.render_prompt(cx))
             .child(self.render_status(cx))
+            .children(self.sheet.as_ref().map(|(s, _)| {
+                div()
+                    .absolute()
+                    .top(px(60.0))
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(s.clone())
+            }))
             .children(self.palette.as_ref().map(|(p, _)| {
                 div()
                     .absolute()

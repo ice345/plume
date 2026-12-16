@@ -39,6 +39,19 @@ impl Book {
     pub(super) fn has_queued(&self) -> bool {
         self.map.values().any(|h| h.state == Step::Queued)
     }
+
+    pub(super) fn get(&self, id: u64) -> Option<&Handoff> {
+        self.map.get(&id)
+    }
+
+    /// 用下一個 ID 開一張、放進簿子（並行執行的 lane）。
+    pub(super) fn insert_new(&mut self, f: impl FnOnce(u64) -> Handoff) -> Handoff {
+        let id = self.next_id();
+        self.next = id + 1;
+        let h = f(id);
+        self.map.insert(id, h.clone());
+        h
+    }
 }
 
 fn state_name(s: Step) -> &'static str {
@@ -111,8 +124,8 @@ impl State {
         }
     }
 
-    /// 存下來、告訴客戶端。
-    fn announce(&self, h: &Handoff) {
+    /// 存下來、告訴客戶端；它是並行執行的 lane 時，並行執行跟著改。
+    pub(super) fn announce(&self, h: &Handoff) {
         if self.stopping.load(Ordering::Relaxed) {
             return;
         }
@@ -129,6 +142,7 @@ impl State {
         let _ = self.events.send(Event::Handoff {
             handoff: Box::new(h.clone()),
         });
+        self.run_follow(h);
     }
 
     /// 改一張交接單；`f` 回傳 true（有改）才存檔、通知。

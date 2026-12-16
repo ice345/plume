@@ -16,6 +16,7 @@
 //! （黃金測試的 recorded 樣本；內容是使用者的畫面，留在本機，由使用者決定要不要分享）。
 
 mod handoff;
+mod parallel;
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -115,6 +116,8 @@ struct State {
     handoffs: Mutex<handoff::Book>,
     /// 正在送出排隊中的交接（同時只有一個）。
     dispatching: AtomicBool,
+    /// 並行執行（M4-06）。
+    runs: Mutex<parallel::Runs>,
 }
 
 // 接回代理時，原來的程式是這些 shell 就經它執行（`-l -c '…; exec <shell> -l'`）。
@@ -835,6 +838,8 @@ impl State {
             } => self.git_diff(session, &path, old_path.as_deref()),
             Request::Handoff(spec) => self.handoff_create(spec),
             Request::HandoffPreview(spec) => self.handoff_preview(spec),
+            Request::Parallel(spec) => self.parallel_create(spec),
+            Request::RunAct { run, action } => self.run_act(run, action),
             other => bail!("不是要另外執行的呼叫：{other:?}"),
         }
     }
@@ -942,6 +947,11 @@ impl State {
             // 排隊中的交接：接手者空下來了就送。
             if self.handoffs.lock().unwrap().has_queued() {
                 self.kick();
+            }
+            // 並行執行：結束了的 lane 量它的變更。
+            if self.runs.lock().unwrap().needs_measure() {
+                let state = self.clone();
+                tokio::task::spawn_blocking(move || state.measure_runs());
             }
         }
     }
@@ -1168,12 +1178,14 @@ impl Daemon {
             repos: Default::default(),
             handoffs: Mutex::default(),
             dispatching: AtomicBool::new(false),
+            runs: Mutex::default(),
         });
         let restored = {
             let state = state.clone();
             tokio::task::spawn_blocking(move || {
                 let n = state.restore();
                 state.load_handoffs();
+                state.load_runs();
                 n
             })
             .await?
@@ -1348,7 +1360,9 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     | Request::Changes { .. }
                     | Request::Diff { .. }
                     | Request::Handoff(_)
-                    | Request::HandoffPreview(_)),
+                    | Request::HandoffPreview(_)
+                    | Request::Parallel(_)
+                    | Request::RunAct { .. }),
                 ) => {
                     let state = state.clone();
                     let ctl_tx = ctl_tx.clone();
@@ -1477,8 +1491,11 @@ fn handle(
         | Request::Changes { .. }
         | Request::Diff { .. }
         | Request::Handoff(_)
-        | Request::HandoffPreview(_) => unreachable!("handled by the caller"),
+        | Request::HandoffPreview(_)
+        | Request::Parallel(_)
+        | Request::RunAct { .. } => unreachable!("handled by the caller"),
         Request::Handoffs => state.handoff_list(),
+        Request::Runs => state.run_list(),
         Request::HandoffAct { handoff, action } => state.handoff_act(handoff, action)?,
         Request::GetLayout => Response::Layout {
             layout: state.get_layout(),

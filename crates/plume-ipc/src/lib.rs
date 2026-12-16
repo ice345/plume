@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 pub use plume_agents::{AgentState, AgentStatus, BlockReason, Report, Source};
 pub use plume_git::{Changes, DiffStat, FileDiff};
-pub use plume_handoff::{Handoff, Spec as HandoffSpec};
+pub use plume_handoff::{Handoff, Run, RunSpec, Spec as HandoffSpec};
 use plume_proto::SessionId;
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,7 @@ mod client;
 pub use client::{Client, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -248,6 +248,15 @@ pub enum Request {
         handoff: u64,
         action: HandoffAction,
     },
+    /// 並行執行：每個代理一個 worktree、一張交接（M4-06）。
+    Parallel(RunSpec),
+    /// 這個工作區的並行執行（依 ID）。
+    Runs,
+    /// 採用一個 lane、清掉 worktree。
+    RunAct {
+        run: u64,
+        action: RunAction,
+    },
     /// GUI 的佈局（JSON，格式由 GUI 決定；daemon 只負責存）。
     GetLayout,
     SetLayout {
@@ -340,6 +349,12 @@ pub enum Response {
     Preview {
         text: String,
     },
+    Run {
+        run: Box<Run>,
+    },
+    Runs {
+        runs: Vec<Run>,
+    },
     Done,
 }
 
@@ -369,6 +384,19 @@ pub struct SessionInfo {
     /// 終端所在的 git 工作目錄與相對 HEAD 的變更（上次算的；不在倉庫裡是 None）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitSummary>,
+}
+
+/// 對一次並行執行做的事。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum RunAction {
+    /// 把這個 lane（`1` 或名稱）相對基準提交的變更套到原本的工作目錄。
+    Adopt { lane: String },
+    /// 拿掉 worktree 與分支。還沒採用任何一個時要 `force`（各個 lane 的變更會不見）。
+    Clean {
+        #[serde(default)]
+        force: bool,
+    },
 }
 
 /// 對一張交接單做的事。
@@ -418,6 +446,10 @@ pub enum Event {
     /// 交接單變了（新開、狀態、結果）。
     Handoff {
         handoff: Box<Handoff>,
+    },
+    /// 並行執行變了（lane 的狀態、量好的變更、採用、清掉）。
+    Run {
+        run: Box<Run>,
     },
     /// 終端所在的工作目錄或它的變更變了（行數沒變、內容變了也發；離開倉庫時 git 是 None）。
     Git {
@@ -539,6 +571,21 @@ mod tests {
             Request::HandoffAct {
                 handoff: 4,
                 action: HandoffAction::Retry,
+            },
+            Request::Parallel(RunSpec {
+                from: 1,
+                agents: vec!["claude".into(), "codex".into()],
+                task: "分頁".into(),
+                acceptance: String::new(),
+            }),
+            Request::Runs,
+            Request::RunAct {
+                run: 2,
+                action: RunAction::Adopt { lane: "1".into() },
+            },
+            Request::RunAct {
+                run: 2,
+                action: RunAction::Clean { force: true },
             },
             Request::Changes { session: 2 },
             Request::Diff {

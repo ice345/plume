@@ -87,6 +87,17 @@ plume cue --to 3 --task "接著寫測試" --write                      # 在 Plu
 plume handoffs                                                   # h-1 done 1 codex:4 審閱 auth 的修改
 plume handoff retry h-2                                          # 失敗或取消的重試；草稿用 send，排隊中的用 cancel
 ```
+
+在 Plume 裡：⌘⇧H 打開交接單（或命令面板的「交給另一個代理審閱」），詳情欄的「交接」分頁看進度與回覆。
+
+並行執行：同一個任務交給幾個代理，各自在倉庫裡的 worktree（`.plume/worktrees/p-N-代理`）從目前的提交開始做，
+做完後比較，採用一個。
+
+```sh
+plume divisi $id 加上分頁 API --agents claude,codex --wait   # 等全部做完，印出比較：狀態、測試、變更、用時
+plume parallel adopt p-1 codex                               # 把 codex 的變更套到原本的工作目錄（套不上就不改）
+plume parallel clean p-1                                     # 拿掉 worktree 與分支
+```
 `PLUME_NOTIFY=dock` 只用 Dock、`off` 都不要。
 daemon 重啟前還在跑的代理：終端待續時寫著「Enter 接回 claude」，重新開始時在代理的工作目錄執行 `claude --resume <會話>`
 （Codex 是 `codex resume <會話>`），代理結束後回到原來的 shell。代理正常結束的終端照原樣重新開始。打包成 .app 之前，橫幅經 `osascript` 送出（通知中心記在「工序指令編寫程式」名下）。
