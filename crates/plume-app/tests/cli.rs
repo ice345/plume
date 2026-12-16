@@ -301,3 +301,121 @@ fn agent_state_from_hooks_and_reports() {
     server.join().unwrap().unwrap();
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
 }
+
+/// M3-02：`plume integrate` 寫進暫存的 HOME（不碰真的設定），再照代理的方式（`bash -c`）
+/// 執行設定檔裡的命令：在 Plume 的終端裡會上報，在外面什麼都不做。
+#[test]
+fn integrate_then_run_the_installed_hook() {
+    let socket = temp_socket("i");
+    let home = socket.with_file_name("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let daemon = Daemon::bind(&socket).unwrap().store(None);
+    let server = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(daemon.serve(std::future::pending()))
+    });
+    let home_env = [("HOME", home.to_str().unwrap())];
+    let run_home = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_plume"));
+        c.args(args)
+            .env("PLUME_SOCKET", &socket)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .envs(home_env.iter().copied());
+        c.output().unwrap()
+    };
+    let settings = home.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "{\n  \"model\": \"opus\"\n}\n").unwrap();
+
+    let o = run_home(&["integrate", "claude", "--dry-run"]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    assert_eq!(
+        std::fs::read_to_string(&settings).unwrap(),
+        "{\n  \"model\": \"opus\"\n}\n",
+        "試跑不寫檔"
+    );
+    let o = run_home(&["integrate", "claude"]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    assert!(stdout(&o).contains("加入 13 個 hook"), "{}", stdout(&o));
+    assert!(home.join(".claude/settings.json.before-plume").exists());
+    assert!(home.join(".claude/skills/plume/SKILL.md").exists());
+    let o = run_home(&["integrate", "claude", "--status"]);
+    assert!(stdout(&o).contains("裝了 13 個"), "{}", stdout(&o));
+
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(v["model"], "opus");
+    let cmd = v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let o = plume(&socket, &["spawn", "--", "/bin/sh", "-c", "sleep 60"]);
+    let id = stdout(&o);
+    let payload = r#"{"session_id":"s","hook_event_name":"PermissionRequest","tool_name":"Edit","tool_input":{"file_path":"/w/a.rs"},"cwd":"/w"}"#;
+    let hook = |terminal: Option<&str>| {
+        use std::io::Write;
+        let mut c = Command::new("/bin/bash");
+        c.arg("-c")
+            .arg(&cmd)
+            .env("PLUME_SOCKET", &socket)
+            .env_remove("PLUME_TERMINAL")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        if let Some(t) = terminal {
+            c.env("PLUME_TERMINAL", t);
+        }
+        let mut child = c.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    // 在 Plume 以外：什麼都不做。
+    let o = hook(None);
+    assert_eq!((code(&o), stdout(&o).as_str()), (0, ""));
+    let o = plume(&socket, &["ls", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(v[0]["agent"]["state"], "unknown");
+    // 在 Plume 的終端裡：上報。
+    let o = hook(Some(&id));
+    assert_eq!((code(&o), stdout(&o).as_str()), (0, ""));
+    let o = plume(
+        &socket,
+        &[
+            "wait",
+            &id,
+            "--until",
+            "blocked",
+            "--timeout",
+            "5",
+            "--json",
+        ],
+    );
+    assert_eq!(code(&o), 0, "{o:?}");
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(v["agent"]["detail"], "Edit · a.rs");
+
+    let o = run_home(&["integrate", "claude", "--uninstall"]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    assert_eq!(
+        std::fs::read_to_string(&settings).unwrap(),
+        "{\n  \"model\": \"opus\"\n}\n"
+    );
+    assert!(!home.join(".claude/skills/plume").exists());
+    assert_eq!(code(&run_home(&["integrate", "nobody"])), 2);
+
+    plume_ipc::connect(&socket, "test")
+        .unwrap()
+        .call(Request::Shutdown)
+        .unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}

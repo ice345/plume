@@ -10,6 +10,7 @@
 //! plume resume ID
 //! plume report [ID] --state STATE [--reason R] [--detail TEXT] ...   # ID 預設是 $PLUME_TERMINAL
 //! plume hook claude|codex                     # 代理的 hook 呼叫；從標準輸入讀載荷
+//! plume integrate claude|codex [--uninstall | --status] [--dry-run]
 //! ```
 
 // 解析與結束碼只有 Unix 的命令用到；Windows 版的 daemon 在 M2-07。
@@ -29,7 +30,17 @@ pub mod code {
 }
 
 const COMMANDS: &[&str] = &[
-    "ls", "spawn", "send", "capture", "wait", "kill", "resume", "report", "hook", "help",
+    "ls",
+    "spawn",
+    "send",
+    "capture",
+    "wait",
+    "kill",
+    "resume",
+    "report",
+    "hook",
+    "integrate",
+    "help",
 ];
 
 const HELP: &str = "\
@@ -51,6 +62,8 @@ plume — 終端工作台
                [--activity TEXT] [--plan 3/7] [--tests 12/18] [--agent NAME] [--step ok|failed] [--end]
                                               上報代理狀態（在 Plume 的終端裡 ID 可省略）
   plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
+  plume integrate claude|codex [--uninstall | --status] [--dry-run]
+                                              裝上（或拿掉）代理的 hook 與技能文件，讓 Plume 知道代理的狀態
 
 結束碼：0 成功 · 1 錯誤 · 2 用法錯誤 · 3 plumed 沒有在跑 · 4 沒有這個會話 · 124 逾時
         · wait 傳回程式的結束碼，wait 自己出錯時是 125
@@ -199,6 +212,7 @@ mod unix {
             "resume" => resume(args),
             "report" => report(args),
             "hook" => hook(args),
+            "integrate" => integrate(args),
             _ => unreachable!(),
         }
     }
@@ -740,6 +754,95 @@ mod unix {
             source: Source::Protocol,
             report,
         })?;
+        Ok(code::OK)
+    }
+
+    fn integrate(args: &[String]) -> Result<i32, Failure> {
+        use plume_agents::hooks::Agent;
+        use plume_agents::integrate as ig;
+        let p = Parsed::new(args, &[], &["--uninstall", "--status", "--dry-run"])?;
+        let agent = p
+            .positional
+            .first()
+            .and_then(|a| Agent::parse(a))
+            .ok_or_else(|| usage("plume integrate claude|codex"))?;
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| anyhow!("沒有 HOME"))?;
+        let paths = ig::Paths::of(agent, &home, |k| std::env::var(k).ok());
+        let fail = |e: ig::anyhow_lite::Error| Failure(code::ERROR, anyhow!("{e}"));
+        let name = match agent {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+        };
+        let dry = p.has("--dry-run");
+        if p.has("--status") {
+            let (n, skill) = ig::status_files(&paths).map_err(fail)?;
+            println!(
+                "{name}：{}（{}）；技能文件{}",
+                if n > 0 {
+                    format!("裝了 {n} 個 Plume 的 hook")
+                } else {
+                    "沒有裝 Plume 的 hook".into()
+                },
+                paths.hooks.display(),
+                if skill { "在" } else { "不在" }
+            );
+            return Ok(code::OK);
+        }
+        if p.has("--uninstall") {
+            let o = ig::uninstall_files(&paths, dry).map_err(fail)?;
+            println!(
+                "{}從 {} 拿掉 {} 個 Plume 的 hook{}",
+                if dry { "（試跑）會" } else { "" },
+                o.hooks_file.display(),
+                o.hooks,
+                o.backup
+                    .map(|b| format!("（原檔備份在 {}）", b.display()))
+                    .unwrap_or_default()
+            );
+            if let Some(s) = o.skill {
+                println!(
+                    "{}刪掉技能文件 {}",
+                    if dry { "（試跑）會" } else { "" },
+                    s.display()
+                );
+            }
+            return Ok(code::OK);
+        }
+        let plume = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(anyhow::Error::from)?;
+        let (o, text) = ig::install_files(agent, &paths, &plume, dry).map_err(fail)?;
+        if dry {
+            println!(
+                "（試跑：沒有寫入任何檔案）{} 會變成：\n{text}",
+                o.hooks_file.display()
+            );
+            return Ok(code::OK);
+        }
+        println!(
+            "已在 {} 加入 {} 個 hook{}",
+            o.hooks_file.display(),
+            o.hooks,
+            o.backup
+                .map(|b| format!("（原檔備份在 {}）", b.display()))
+                .unwrap_or_default()
+        );
+        if let Some(s) = o.skill {
+            println!("技能文件：{}", s.display());
+        }
+        match agent {
+            Agent::Claude => {
+                println!("重新開始 claude 後生效。在 Plume 以外的終端裡，這些 hook 什麼都不做。")
+            }
+            Agent::Codex => println!(
+                "Codex 只執行信任過的 hook：在 Codex 裡輸入 /hooks，檢視並信任這 {} 個 hook。\n\
+                 在 Plume 以外的終端裡，這些 hook 什麼都不做。",
+                o.hooks
+            ),
+        }
+        println!("拿掉：plume integrate {} --uninstall", agent.name());
         Ok(code::OK)
     }
 

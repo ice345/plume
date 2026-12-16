@@ -63,6 +63,10 @@ plume report --state working --activity "跑遷移" --plan 2/5                  
 plume wait $id --until blocked,done --timeout 600                                     # 等代理停下來
 ```
 
+Claude Code 與 Codex 不用改：`plume integrate claude`（或 `codex`）裝上 hook，代理的狀態、活動、計劃就會出現在 Plume。
+hook 加在使用者自己的 hook 後面，原檔備份成 `.before-plume`；`--dry-run` 先看會改成什麼，`--uninstall` 拿掉。
+Codex 只執行信任過的 hook：裝好後在 Codex 裡輸入 `/hooks` 信任它們。
+
 終端、回滾與佈局存在 socket 旁的 `plume.db`（SQLite，0600）。plumed 重啟後終端依原來的順序回來：上次還在跑的標為「待續」，
 在面板按 Enter（或 `plume resume`）重新開始，新的輸出接在原來的回滾後面。
 

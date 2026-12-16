@@ -9,7 +9,8 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# preserve_order：改寫代理的設定檔時保留原來的鍵順序。
+serde_json = { workspace = true, features = ["preserve_order"] }
 memchr.workspace = true
 
 [lints]
