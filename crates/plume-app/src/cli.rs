@@ -40,6 +40,8 @@ const COMMANDS: &[&str] = &[
     "report",
     "hook",
     "integrate",
+    "approve",
+    "deny",
     "help",
 ];
 
@@ -59,8 +61,11 @@ plume — 終端工作台
   plume resume ID                             在待續或已結束的會話裡，用原來的程式與目錄重新開始
 
   plume report [ID] [--state STATE] [--reason permission|question|login] [--detail TEXT]
-               [--activity TEXT] [--plan 3/7] [--tests 12/18] [--agent NAME] [--step ok|failed] [--end]
+               [--activity TEXT] [--plan 3/7] [--tests 12/18] [--agent NAME] [--branch NAME]
+               [--step ok|failed] [--end]
                                               上報代理狀態（在 Plume 的終端裡 ID 可省略）
+  plume approve REQUEST | plume deny REQUEST   回答一個權限請求（REQUEST 是 ls 的 q-N；必須指名，
+                                              plumed 先確認畫面上是對話框才送按鍵）
   plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
   plume integrate claude|codex [--uninstall | --status] [--dry-run]
                                               裝上（或拿掉）代理的 hook 與技能文件，讓 Plume 知道代理的狀態
@@ -213,6 +218,8 @@ mod unix {
             "report" => report(args),
             "hook" => hook(args),
             "integrate" => integrate(args),
+            "approve" => answer(args, true),
+            "deny" => answer(args, false),
             _ => unreachable!(),
         }
     }
@@ -266,9 +273,14 @@ mod unix {
             let agent = match (&s.agent.agent, s.agent.state) {
                 (None, AgentState::Unknown) => "-".to_string(),
                 (name, state) => format!(
-                    "{}{}",
+                    "{}{}{}",
                     name.as_deref().map(|n| format!("{n}:")).unwrap_or_default(),
-                    state.as_str()
+                    state.as_str(),
+                    s.agent
+                        .request
+                        .as_deref()
+                        .map(|q| format!(" {q}"))
+                        .unwrap_or_default()
                 ),
             };
             let _ = writeln!(
@@ -709,6 +721,7 @@ mod unix {
                 "--tests",
                 "--agent",
                 "--agent-session",
+                "--branch",
                 "--step",
             ],
             &["--end"],
@@ -736,6 +749,7 @@ mod unix {
             agent: text("--agent"),
             agent_session: text("--agent-session"),
             activity: text("--activity"),
+            branch: text("--branch"),
             plan: p.value("--plan").and_then(plume_agents::Progress::parse),
             tests: p.value("--tests").and_then(plume_agents::Progress::parse),
             step: p.value("--step").map(|v| {
@@ -755,6 +769,29 @@ mod unix {
             report,
         })?;
         Ok(code::OK)
+    }
+
+    /// `plume approve q-3` / `plume deny q-3`。
+    fn answer(args: &[String], allow: bool) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &[])?;
+        let [request] = p.positional.as_slice() else {
+            return Err(usage("要指名一個請求，例如 q-3（plume ls 的 AGENT 欄）"));
+        };
+        if !request.starts_with("q-") {
+            return Err(usage(format!("{request} 不是請求編號：請求編號長得像 q-3")));
+        }
+        let mut c = connect()?;
+        match c.call(Request::Answer {
+            request: request.clone(),
+            allow,
+        })? {
+            Response::Answered { closed: true, .. } => Ok(code::OK),
+            Response::Answered {
+                session,
+                closed: false,
+            } => Err(anyhow!("送出了按鍵，但對話框還在：到終端 {session} 看看").into()),
+            other => Err(anyhow!("意外的回覆：{other:?}").into()),
+        }
     }
 
     fn integrate(args: &[String]) -> Result<i32, Failure> {

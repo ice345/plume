@@ -91,6 +91,9 @@ impl Arbiter {
         if let Some(s) = &r.agent_session {
             st.agent_session = Some(s.clone());
         }
+        if let Some(b) = &r.branch {
+            st.branch = Some(b.clone());
+        }
         if let Some(a) = &r.activity {
             st.activity = Some(a.clone());
             st.activity_at = now;
@@ -207,6 +210,7 @@ impl Arbiter {
         let st = &mut self.status;
         st.agent = None;
         st.agent_session = None;
+        st.branch = None;
         st.activity = None;
         st.activity_at = 0;
         st.plan = None;

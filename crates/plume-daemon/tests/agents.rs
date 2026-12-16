@@ -72,7 +72,7 @@ fn wait_agent(
             && s == session
         {
             if pred(&status) {
-                return status;
+                return *status;
             }
             last = Some(status);
         }
@@ -297,6 +297,66 @@ fn screen_detection_and_recording() {
         "{text}"
     );
     assert!(text.contains("? for shortcuts"), "{text}");
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// 批准：必須指名請求；畫面上是對話框才送按鍵；寫審計日誌。
+#[test]
+fn approve_checks_the_screen_before_sending_keys() {
+    let path = temp_socket();
+    let server = start(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    // 一個假的 claude：先說自己在等權限（協議），但畫面上還沒有對話框；收到 go 之後才畫出來，
+    // 再讀一個位元組（不等 Enter），印出收到什麼。
+    let dialog = "Bash command\\n\\n  rm -rf build\\n\\n Do you want to proceed?\\n ❯ 1. Yes\\n   2. Yes, and do not ask again\\n   3. No, and tell Claude what to do differently (esc)\\n";
+    let got = path.with_file_name("got");
+    let script = format!(
+        "printf '\\033]7501;agent=claude;state=blocked;reason=permission;detail=rm\\007'; \
+         read -r go; printf '{dialog}'; stty -icanon -echo min 1; \
+         k=$(dd bs=1 count=1 2>/dev/null); printf %s \"$k\" > '{}'; \
+         printf '\\033[2J\\033[Hgot it\\n'; sleep 30",
+        got.display()
+    );
+    let s = spawn(&mut c, "/bin/sh", &["-c", &script], &[]);
+    let st = wait_agent(&mut c, s, "blocked", |st| st.state == AgentState::Blocked);
+    let q = st.request.clone().unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+
+    let answer = |c: &mut plume_ipc::Client, request: &str| {
+        c.call(Request::Answer {
+            request: request.into(),
+            allow: true,
+        })
+    };
+    // 畫面上沒有對話框：不送按鍵。
+    let err = answer(&mut c, &q).unwrap_err().to_string();
+    assert!(err.contains("沒有看到"), "{err}");
+    assert!(answer(&mut c, "q-999").is_err());
+
+    c.send(&Envelope::Input {
+        session: SessionId(s),
+        bytes: b"go\n".to_vec(),
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let r = answer(&mut c, &q).unwrap();
+    assert_eq!(
+        r,
+        Response::Answered {
+            session: s,
+            closed: true
+        }
+    );
+    assert_eq!(std::fs::read_to_string(&got).unwrap(), "1");
+    let audit = std::fs::read_to_string(path.with_file_name("audit.log")).unwrap();
+    assert!(
+        audit.contains("\"action\":\"approve\"") && audit.contains(&format!("\"request\":\"{q}\"")),
+        "{audit}"
+    );
+    assert_eq!(audit.lines().count(), 1, "refused answers are not logged");
 
     c.call(Request::Shutdown).unwrap();
     server.join().unwrap().unwrap();

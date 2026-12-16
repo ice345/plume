@@ -19,7 +19,9 @@ tail = 30
 all = [
   '(?m)^\W*Do you want to (proceed|make this edit to|create|allow|run|fetch|use)\b',
   '(?m)^\W*(❯|>)?\s*1\.\s+Yes\b',
-  '(?m)^\W*\d\.\s+No\b.*\(esc\)',
+  '(?m)^\W*\d\.\s+No\b',
+  # 窄的面板裡選項會折行：「(esc)」不一定和「No」在同一行。
+  '\(esc\)',
 ]
 # 按 1 選「Yes」；Esc 是拒絕（Claude Code 文件：Esc 在權限對話框上即拒絕並結束這一輪）。
 approve = "1"
@@ -37,13 +39,14 @@ reason = "permission"
 tail = 30
 all = ['(?m)^\W*Would you like to proceed\?', '(?m)^\W*(❯|>)?\s*1\.\s+Yes\b']
 
+# 狀態列：「(42s · ↑ 1.2k tokens · esc to interrupt)」。只認括號裡的，代理的回答提到這幾個字不算。
 [[rules]]
 state = "working"
 tail = 12
-all = ['(?i)esc to interrupt']
+all = ['(?i)\([^()\n]*esc to interrupt[^()\n]*\)']
 
 [[rules]]
 state = "idle"
 tail = 8
 all = ['(?i)\? for shortcuts']
-none = ['(?i)esc to interrupt']
+none = ['(?i)\([^()\n]*esc to interrupt[^()\n]*\)']

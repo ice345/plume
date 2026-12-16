@@ -43,6 +43,7 @@ pub fn parse(data: &[u8]) -> Report {
             b"agent" => r.agent = text(),
             b"session" => r.agent_session = text(),
             b"activity" => r.activity = text(),
+            b"branch" => r.branch = text(),
             b"plan" => r.plan = Progress::parse(&value),
             b"tests" => r.tests = Progress::parse(&value),
             b"step" => {
@@ -74,6 +75,7 @@ pub fn encode(r: &Report) -> String {
         ("agent", &r.agent),
         ("session", &r.agent_session),
         ("activity", &r.activity),
+        ("branch", &r.branch),
     ] {
         if let Some(v) = v {
             put(k, v);
@@ -180,6 +182,7 @@ mod tests {
             reason: Some(BlockReason::Question),
             detail: Some("x=1; 100% 確定？".into()),
             agent: Some("my-agent".into()),
+            branch: Some("feat/auth".into()),
             plan: Some(Progress { done: 2, total: 5 }),
             step: Some(Step::Ok),
             ended: true,

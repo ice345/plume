@@ -61,7 +61,12 @@ plume resume $id                      # 待續或已結束的會話：用原來�
 printf '\033]7501;state=blocked;reason=question;detail=%s\007' "要用哪個資料庫？"   # OSC 7501
 plume report --state working --activity "跑遷移" --plan 2/5                          # 或用命令列（ID 預設是自己的終端）
 plume wait $id --until blocked,done --timeout 600                                     # 等代理停下來
+plume ls                                                                              # AGENT 欄：claude:blocked q-3
+plume approve q-3                                                                     # 或 deny：必須指名請求
 ```
+
+`approve` / `deny` 送按鍵之前，plumed 先確認畫面上真的是那個代理的權限對話框，不是就不送；每一筆寫進 socket 旁的 `audit.log`。
+GUI 在有代理等你時，終端區下方出現提示列（代理、工作區、分支、請求內容）；⌘↵ 把焦點移到最早的請求，不代為回答。
 
 Claude Code 與 Codex 不用改：`plume integrate claude`（或 `codex`）裝上 hook，代理的狀態、活動、計劃就會出現在 Plume。
 hook 加在使用者自己的 hook 後面，原檔備份成 `.before-plume`；`--dry-run` 先看會改成什麼，`--uninstall` 拿掉。

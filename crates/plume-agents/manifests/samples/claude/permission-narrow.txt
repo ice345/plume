@@ -1,0 +1,14 @@
+#! state=blocked reason=permission origin=synthetic
+⏺ Bash(pnpm install left-pad)
+
+ Bash command
+
+   pnpm install left-pad
+   Install the dependency
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and do not ask again for pnp
+m commands
+   3. No, and tell Claude what to do di
+fferently (esc)

@@ -53,7 +53,8 @@ actions!(
         LightMorning,
         LightAfternoon,
         LightNight,
-        OpenPalette
+        OpenPalette,
+        GoToRequest
     ]
 );
 
@@ -128,6 +129,12 @@ fn commands(cx: &App) -> Vec<Command> {
         c("plume::ClosePane", "終端", "關閉終端", "close kill"),
         c("plume::NextPane", "終端", "下一個終端", "next focus"),
         c("plume::PrevPane", "終端", "上一個終端", "previous focus"),
+        c(
+            "plume::GoToRequest",
+            "代理",
+            "前往等你的終端",
+            "blocked waiting permission request approve agent",
+        ),
         c("plume::LayoutSolo", "佈局", "單欄", "solo single layout"),
         c(
             "plume::LayoutDuet",
@@ -343,6 +350,9 @@ pub struct Workbench {
     daemon_lost: bool,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
+    /// 提示列：正在回答的請求，與回答的結果（出錯時；幾秒後消失）。
+    answering: Option<String>,
+    prompt_note: Option<(SharedString, Instant)>,
     /// 設定監看計時器走了幾秒。
     seconds: u64,
     /// 最後送給 plumed 的佈局（變了才再送）。
@@ -398,6 +408,8 @@ impl Workbench {
             config_note: None,
             daemon_lost: false,
             agents: HashMap::new(),
+            answering: None,
+            prompt_note: None,
             seconds: 0,
             #[cfg(unix)]
             layout_sent: None,
@@ -601,7 +613,7 @@ impl Workbench {
                         if status.is_unknown() {
                             wb.agents.remove(&session);
                         } else {
-                            wb.agents.insert(session, status);
+                            wb.agents.insert(session, *status);
                         }
                         // 正看著的終端做完了：直接算看過。
                         let focused = wb.panes.get(wb.focused).map(|p| p.read(cx).session_id().0);
@@ -727,6 +739,14 @@ impl Workbench {
                     wb.sync_layout();
                     // 活動軌跡跟著時間往左移、「N 分鐘前」要更新：有代理在跑時每 5 秒重畫側欄。
                     wb.seconds += 1;
+                    if wb
+                        .prompt_note
+                        .as_ref()
+                        .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(8))
+                    {
+                        wb.prompt_note = None;
+                        cx.notify();
+                    }
                     if wb.seconds.is_multiple_of(5)
                         && wb
                             .agents
@@ -839,6 +859,187 @@ impl Workbench {
             }
             Err(e) => log::warn!("命令面板：無法執行 {name}：{e}"),
         }
+    }
+
+    // ---------- 等你的請求（提示列） ----------
+
+    /// 最早的等你請求：(面板, 會話, 狀態)。
+    fn oldest_request(&self, cx: &App) -> Option<(usize, u64, &AgentStatus)> {
+        self.panes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let s = p.read(cx).session_id().0;
+                let a = self.agents.get(&s)?;
+                (a.state == AgentState::Blocked).then_some((i, s, a))
+            })
+            .min_by_key(|(_, _, a)| a.since)
+    }
+
+    /// ⌘↵：把焦點移到最早的請求，不代為回答。
+    fn go_to_request(&mut self, _: &GoToRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((i, _, _)) = self.oldest_request(cx) {
+            self.focus_pane(i, window, cx);
+        }
+    }
+
+    /// 提示列上的「允許」「拒絕」：指名這個請求交給 plumed（它先確認畫面上是對話框）。
+    fn answer_request(&mut self, request: String, allow: bool, cx: &mut Context<Self>) {
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            self.answering = Some(request.clone());
+            self.prompt_note = None;
+            cx.notify();
+            let task = cx.background_spawn(async move { r.answer(&request, allow) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                    wb.answering = None;
+                    wb.prompt_note = match result {
+                        Ok(true) => None,
+                        Ok(false) => Some("送了按鍵，但對話框還在：到終端裡看看".into()),
+                        Err(e) => Some(format!("{e:#}").into()),
+                    }
+                    .map(|n| (n, Instant::now()));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(unix))]
+        let _ = (request, allow, cx);
+    }
+
+    /// 有代理在等你時，終端區下方的一列：代理、工作區、分支、請求內容；前往（⌘↵）、拒絕、允許。
+    /// 「允許」不是主按鈕；問題與登入只能前往。
+    fn render_prompt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (_, session, a) = self.oldest_request(cx)?;
+        let t = plume_kit::tokens(cx);
+        let c = t.color;
+        let waiting = self
+            .panes
+            .iter()
+            .filter(|p| {
+                self.agents
+                    .get(&p.read(cx).session_id().0)
+                    .is_some_and(|a| a.state == AgentState::Blocked)
+            })
+            .count();
+        let who = [
+            a.agent.clone(),
+            Some(self.workspace.to_string()),
+            a.branch.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let what = a.detail.clone().unwrap_or_else(|| {
+            match a.reason {
+                Some(BlockReason::Question) => "有問題要問你",
+                Some(BlockReason::Login) => "要你登入",
+                _ => "要你允許一個操作",
+            }
+            .into()
+        });
+        let permission = a.reason == Some(BlockReason::Permission) && a.request.is_some();
+        let request = a.request.clone().unwrap_or_default();
+        let busy = self.answering.as_deref() == Some(request.as_str());
+        let note = self.prompt_note.as_ref().map(|(n, _)| n.clone());
+        let go_keys = hint(cx, "plume::GoToRequest");
+        let mut go = QuietButton::new("prompt-go", "前往").on_click(cx.listener(
+            move |this, _, window, cx| {
+                if let Some(i) = this
+                    .panes
+                    .iter()
+                    .position(|p| p.read(cx).session_id().0 == session)
+                {
+                    this.focus_pane(i, window, cx);
+                }
+            },
+        ));
+        if let Some(k) = go_keys {
+            go = go.keys(k);
+        }
+        Some(
+            div()
+                .id("prompt")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(14.0))
+                .h(px(44.0))
+                .px(px(14.0))
+                .border_t_1()
+                .border_color(hair(t))
+                .bg(color(c.voice_a_wash).opacity(0.55))
+                .text_size(px(13.0))
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(color(c.voice_a))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("等你"),
+                )
+                .child(div().flex_none().text_color(color(c.ink_muted)).child(who))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(color(c.ink_body))
+                        .child(what),
+                )
+                .children(note.map(|n| {
+                    div()
+                        .flex_shrink(2.0)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(color(c.state_error))
+                        .child(n)
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(fonts::MONO)
+                        .text_size(px(12.0))
+                        .text_color(color(c.ink_soft))
+                        .child(if waiting > 1 {
+                            format!("{request} · 還有 {} 個", waiting - 1)
+                        } else {
+                            request.clone()
+                        }),
+                )
+                .child(go)
+                .children(permission.then(|| {
+                    let deny_req = request.clone();
+                    let allow_req = request.clone();
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(px(6.0))
+                        .child(
+                            QuietButton::new("prompt-deny", "拒絕")
+                                .ghost()
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_request(deny_req.clone(), false, cx)
+                                })),
+                        )
+                        .child(
+                            QuietButton::new("prompt-allow", "允許")
+                                .ghost()
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_request(allow_req.clone(), true, cx)
+                                })),
+                        )
+                })),
+        )
     }
 
     // ---------- 佈局與光線 ----------
@@ -1627,6 +1828,7 @@ impl Render for Workbench {
             )
             .on_action(cx.listener(|this, _: &LightNight, _, cx| this.set_light(Light::Night, cx)))
             .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(Self::go_to_request))
             .child(plume_kit::paper(t, window.viewport_size()))
             .child(self.render_app_bar(cx))
             .child(
@@ -1638,6 +1840,7 @@ impl Render for Workbench {
                     .child(self.render_stage(cx))
                     .child(self.render_inspector(cx)),
             )
+            .children(self.render_prompt(cx))
             .child(self.render_status(cx))
             .children(self.palette.as_ref().map(|(p, _)| {
                 div()

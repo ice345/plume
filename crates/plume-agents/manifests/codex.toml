@@ -17,13 +17,14 @@ all = [
 approve = "y"
 deny = "\u001b"
 
+# 狀態列：「(42s · ↑ 1.2k tokens · esc to interrupt)」。只認括號裡的，代理的回答提到這幾個字不算。
 [[rules]]
 state = "working"
 tail = 12
-all = ['(?i)esc to interrupt']
+all = ['(?i)\([^()\n]*esc to interrupt[^()\n]*\)']
 
 [[rules]]
 state = "idle"
 tail = 8
 all = ['(?i)(\? for shortcuts|context left)']
-none = ['(?i)esc to interrupt']
+none = ['(?i)\([^()\n]*esc to interrupt[^()\n]*\)']

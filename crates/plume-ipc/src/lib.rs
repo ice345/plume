@@ -29,7 +29,7 @@ mod client;
 pub use client::{Client, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -218,6 +218,11 @@ pub enum Request {
     Seen {
         session: u64,
     },
+    /// 回答一個權限請求（必須指名請求編號；daemon 先確認畫面上是對話框才送按鍵）。
+    Answer {
+        request: String,
+        allow: bool,
+    },
     /// GUI 的佈局（JSON，格式由 GUI 決定；daemon 只負責存）。
     GetLayout,
     SetLayout {
@@ -285,6 +290,11 @@ pub enum Response {
     Layout {
         layout: Option<String>,
     },
+    /// 送出了回答。`closed`：對話框在 1.5 秒內消失了。
+    Answered {
+        session: u64,
+        closed: bool,
+    },
     Done,
 }
 
@@ -334,7 +344,7 @@ pub enum Event {
     /// 代理狀態變了（仲裁後）。
     Agent {
         session: u64,
-        status: AgentStatus,
+        status: Box<AgentStatus>,
     },
 }
 

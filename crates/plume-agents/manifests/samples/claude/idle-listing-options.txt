@@ -1,0 +1,12 @@
+#! state=idle origin=synthetic
+⏺ Two ways to fix it:
+
+  1. Yes — keep the cache and add a lock
+  2. No — drop the cache entirely
+
+  I'd go with 1. Press esc to interrupt me next time if this is wrong.
+
+────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts

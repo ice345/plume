@@ -157,6 +157,7 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-alt-up", "plume::FocusUp"),
     ("cmd-alt-down", "plume::FocusDown"),
     ("cmd-k", "plume::OpenPalette"),
+    ("cmd-enter", "plume::GoToRequest"),
     ("cmd-t", "plume::NewPane"),
     ("cmd-w", "plume::ClosePane"),
     ("cmd-c", "terminal::Copy"),

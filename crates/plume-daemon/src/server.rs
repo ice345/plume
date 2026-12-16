@@ -487,6 +487,109 @@ impl State {
         });
     }
 
+    /// 回答一個權限請求（`plume approve/deny`、提示列）。阻塞：在 spawn_blocking 裡呼叫。
+    ///
+    /// 必須指名請求；送按鍵之前確認畫面上真的是那個代理的權限對話框（檢測清單），
+    /// 不是就不送（例如使用者已經在終端裡回答了、或對話框長得不一樣）。送出後寫入審計日誌，
+    /// 等一下再看畫面：對話框還在就告訴呼叫者。
+    fn answer(self: &Arc<Self>, request: &str, allow: bool) -> Result<Response> {
+        let (id, e, status) = {
+            let sessions = self.sessions.lock().unwrap();
+            sessions
+                .iter()
+                .find_map(|(&id, e)| {
+                    let st = e.agent.lock().unwrap().arbiter.status().clone();
+                    (st.state == AgentState::Blocked && st.request.as_deref() == Some(request))
+                        .then(|| (id, e.clone(), st))
+                })
+                .ok_or_else(|| anyhow!("沒有等你的請求 {request}（可能已經回答了）"))?
+        };
+        if status.reason != Some(plume_agents::BlockReason::Permission) {
+            bail!(
+                "{request} 不是權限請求（是{}）：到終端 {id} 裡回答",
+                match status.reason {
+                    Some(plume_agents::BlockReason::Question) => "問題",
+                    Some(plume_agents::BlockReason::Login) => "登入",
+                    _ => "別的",
+                }
+            );
+        }
+        let st = e.session.status();
+        let process = st.foreground_name.clone();
+        let look = || {
+            let (text, _) = e
+                .session
+                .screen_text(Duration::from_millis(500))
+                .ok_or_else(|| anyhow!("終端 {id} 沒有回應"))?;
+            Ok::<_, anyhow::Error>(self.detector.detect(
+                status.agent.as_deref(),
+                process.as_deref(),
+                &text,
+            ))
+        };
+        let dialog = look()?.filter(|d| {
+            d.state == AgentState::Blocked
+                && d.reason == Some(plume_agents::BlockReason::Permission)
+        });
+        let Some(dialog) = dialog else {
+            bail!(
+                "終端 {id} 的畫面上沒有看到 {} 的權限對話框，沒有送出按鍵：到終端裡回答",
+                status.agent.as_deref().unwrap_or("代理")
+            );
+        };
+        let keys = if allow { &dialog.approve } else { &dialog.deny };
+        let Some(keys) = keys else {
+            bail!(
+                "{} 的檢測清單沒有寫怎麼{}：到終端裡回答",
+                dialog.agent,
+                if allow { "允許" } else { "拒絕" }
+            );
+        };
+        e.session.input(keys.as_bytes().to_vec());
+        self.audit(&serde_json::json!({
+            "at": now_ms(),
+            "action": if allow { "approve" } else { "deny" },
+            "request": request,
+            "session": id,
+            "agent": status.agent,
+            "detail": status.detail,
+        }));
+        // 對話框通常在 0.1 秒內消失；等到 1.5 秒。
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        let closed = loop {
+            std::thread::sleep(Duration::from_millis(100));
+            let still = look()
+                .ok()
+                .flatten()
+                .is_some_and(|d| d.state == AgentState::Blocked && d.reason == dialog.reason);
+            if !still {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+        };
+        // 不等 hook：畫面已經不是對話框了，馬上重新判斷。
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || state.detect(id, true));
+        Ok(Response::Answered {
+            session: id,
+            closed,
+        })
+    }
+
+    /// 審計日誌：socket 旁的 `audit.log`，一行一筆 JSON（0600）。
+    fn audit(&self, entry: &serde_json::Value) {
+        use std::io::Write;
+        let path = plume_ipc::sibling(&self.socket, "audit.log");
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        if let Err(err) = opts.open(&path).and_then(|mut f| writeln!(f, "{entry}")) {
+            log::warn!("寫不進審計日誌 {}：{err}", path.display());
+        }
+    }
+
     fn seen(&self, id: u64) -> Result<()> {
         let e = self.entry(id)?;
         let changed = e
@@ -517,7 +620,7 @@ impl State {
         let status = e.agent.lock().unwrap().arbiter.status().clone();
         let _ = self.events.send(Event::Agent {
             session: id,
-            status,
+            status: Box::new(status),
         });
     }
 
@@ -923,6 +1026,25 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     let _ = ctl_tx.send(reply(id, Reply::Ok(Response::Done)));
                     break 'read;
                 }
+                // 回答權限請求要看畫面、等對話框消失（最多約 2 秒）：不擋住這條連線上的其他呼叫。
+                (Some(_), Request::Answer { request, allow }) => {
+                    let state = state.clone();
+                    let ctl_tx = ctl_tx.clone();
+                    tokio::spawn(async move {
+                        let result =
+                            tokio::task::spawn_blocking(move || state.answer(&request, allow))
+                                .await
+                                .map_err(|e| anyhow!("{e}"))
+                                .and_then(|r| r);
+                        let result = match result {
+                            Ok(r) => Reply::Ok(r),
+                            Err(e) => Reply::Error(format!("{e:#}")),
+                        };
+                        let _ = ctl_tx
+                            .send(Envelope::control(&ServerMessage::Reply { id, result }).to_vec());
+                    });
+                    continue;
+                }
                 (Some(_), request) => handle(&state, &mut attached, &frames_tx, request),
             };
             let result = match result {
@@ -1030,6 +1152,7 @@ fn handle(
             state.seen(session)?;
             Response::Done
         }
+        Request::Answer { .. } => unreachable!("handled by the caller"),
         Request::GetLayout => Response::Layout {
             layout: state.get_layout(),
         },

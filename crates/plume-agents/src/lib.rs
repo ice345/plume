@@ -148,6 +148,9 @@ pub struct Report {
     /// 正在做的事（「正在執行 cargo test」）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// 代理所在的 git 分支。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,6 +221,8 @@ pub struct AgentStatus {
     pub failures: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// 最近的工具呼叫（活動軌跡：一次一個刻度，最多 [`TRAIL_LEN`] 個，舊的在前）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trail: Vec<TrailStep>,
@@ -235,9 +240,61 @@ pub struct TrailStep {
     pub failed: bool,
 }
 
+/// `dir` 所在的 git 分支（往上找 `.git`；分離的 HEAD 是提交的前 7 碼）。只讀檔案，不跑 git。
+pub fn git_branch(dir: &std::path::Path) -> Option<String> {
+    let mut d = Some(dir);
+    while let Some(cur) = d {
+        let git = cur.join(".git");
+        // 工作樹（worktree）與子模組的 .git 是檔案：`gitdir: <路徑>`。
+        let gitdir = if git.is_file() {
+            let t = std::fs::read_to_string(&git).ok()?;
+            let p = std::path::PathBuf::from(t.trim().strip_prefix("gitdir:")?.trim());
+            if p.is_absolute() { p } else { cur.join(p) }
+        } else if git.is_dir() {
+            git
+        } else {
+            d = cur.parent();
+            continue;
+        };
+        let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
+        let head = head.trim();
+        return Some(match head.strip_prefix("ref: refs/heads/") {
+            Some(b) => b.to_owned(),
+            None => head.chars().take(7).collect(),
+        });
+    }
+    None
+}
+
 impl AgentStatus {
     /// 沒有任何資訊（沒有代理）。
     pub fn is_unknown(&self) -> bool {
         self.state == AgentState::Unknown && self.agent.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_branch_reads_head_files() {
+        let root = std::env::temp_dir().join(format!("plume-branch-{}", std::process::id()));
+        let repo = root.join("repo");
+        let sub = repo.join("src/deep");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/auth\n").unwrap();
+        assert_eq!(git_branch(&sub).as_deref(), Some("feat/auth"));
+        // 工作樹：.git 是指向別處的檔案；分離的 HEAD 取前 7 碼。
+        let wt = root.join("wt");
+        let gd = repo.join(".git/worktrees/wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&gd).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", gd.display())).unwrap();
+        std::fs::write(gd.join("HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git_branch(&wt).as_deref(), Some("0123456"));
+        assert_eq!(git_branch(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

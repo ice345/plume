@@ -160,6 +160,17 @@ impl Remote {
     }
 
     /// 使用者看過這個終端了（代理的「已完成」變成「空閒」）。
+    /// 回答權限請求；Ok(true)：對話框關掉了。plumed 要看畫面、等對話框消失，可能要 2 秒：不要在 UI 執行緒呼叫。
+    pub fn answer(&self, request: &str, allow: bool) -> Result<bool> {
+        match self.call(Request::Answer {
+            request: request.into(),
+            allow,
+        })? {
+            Response::Answered { closed, .. } => Ok(closed),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
     pub fn seen(&self, session: u64) {
         self.send_only(Request::Seen { session });
     }
