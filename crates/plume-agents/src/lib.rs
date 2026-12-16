@@ -152,6 +152,9 @@ pub struct Report {
     /// 代理所在的 git 分支。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// 代理的工作目錄（接回代理的會話時在這裡執行）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +227,8 @@ pub struct AgentStatus {
     pub agent_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// 最近的工具呼叫（活動軌跡：一次一個刻度，最多 [`TRAIL_LEN`] 個，舊的在前）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trail: Vec<TrailStep>,

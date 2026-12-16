@@ -60,6 +60,7 @@ pub fn report(agent: Agent, input: &Value) -> Report {
     let tool = s(input, "tool_name").unwrap_or_default();
     let tool_input = input.get("tool_input").unwrap_or(&Value::Null);
     let cwd = s(input, "cwd");
+    r.cwd = cwd.map(str::to_owned);
     if event == "SessionStart" || event == "UserPromptSubmit" {
         r.branch = cwd.and_then(|c| crate::git_branch(std::path::Path::new(c)));
     }

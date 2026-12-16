@@ -62,7 +62,7 @@ plume — 終端工作台
 
   plume report [ID] [--state STATE] [--reason permission|question|login] [--detail TEXT]
                [--activity TEXT] [--plan 3/7] [--tests 12/18] [--agent NAME] [--branch NAME]
-               [--step ok|failed] [--end]
+               [--agent-session ID] [--cwd DIR] [--step ok|failed] [--end]
                                               上報代理狀態（在 Plume 的終端裡 ID 可省略）
   plume approve REQUEST | plume deny REQUEST   回答一個權限請求（REQUEST 是 ls 的 q-N；必須指名，
                                               plumed 先確認畫面上是對話框才送按鍵）
@@ -722,6 +722,7 @@ mod unix {
                 "--agent",
                 "--agent-session",
                 "--branch",
+                "--cwd",
                 "--step",
             ],
             &["--end"],
@@ -750,6 +751,7 @@ mod unix {
             agent_session: text("--agent-session"),
             activity: text("--activity"),
             branch: text("--branch"),
+            cwd: text("--cwd"),
             plan: p.value("--plan").and_then(plume_agents::Progress::parse),
             tests: p.value("--tests").and_then(plume_agents::Progress::parse),
             step: p.value("--step").map(|v| {

@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use plume_agents::screen::Detector;
-use plume_agents::{AgentState, Arbiter, Report, Source};
+use plume_agents::{AgentState, AgentStatus, Arbiter, Report, Source};
 use plume_ipc::{
     Call, Decoder, Envelope, Event, PROTOCOL, Reply, Request, Response, ServerMessage, SessionInfo,
     SpawnRequest, private_dir,
@@ -34,7 +34,7 @@ use plume_ipc::{
 use plume_proto::{ClientMessage, GridSize, SessionId};
 use plume_pty::Spawn;
 use plume_session::{Control, Dormant, Options, Session, SessionEvent};
-use plume_store::{NewTerminal, Store, TerminalState};
+use plume_store::{AgentRecord, NewTerminal, Store, TerminalState};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, broadcast, mpsc};
@@ -81,6 +81,7 @@ pub struct Daemon {
     store: Option<PathBuf>,
     save_every: Duration,
     record: Option<PathBuf>,
+    agent_commands: HashMap<String, String>,
 }
 
 struct State {
@@ -104,6 +105,62 @@ struct State {
     detector: Detector,
     /// `PLUME_RECORD`：錄下標註過的畫面樣本。
     record: Option<PathBuf>,
+    /// 接回代理時用的執行檔（測試用；預設是清單裡的名字，經登入 shell 的 PATH 找）。
+    agent_commands: HashMap<String, String>,
+}
+
+/// 接回代理時，原來的程式是這些 shell 就經它執行（`-l -c '…; exec <shell> -l'`）。
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh"];
+
+/// 接回代理的程式與參數（見 [`State::agent_resume`]）。`login`：原來是登入 shell 時用哪個 shell。
+fn resume_launch(
+    launch: &Launch,
+    rec: &AgentRecord,
+    argv: &[String],
+    is_agent: impl Fn(&str) -> bool,
+    login: &str,
+) -> Option<Launch> {
+    let mut launch = launch.clone();
+    if let Some(dir) = rec.cwd.clone().filter(|d| d.is_dir()) {
+        launch.cwd = Some(dir);
+    }
+    let base = |p: &str| {
+        Path::new(p)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let shell = match &launch.program {
+        None => Some(login.to_owned()),
+        Some(p) if SHELLS.contains(&base(p).as_str()) => Some(p.clone()),
+        Some(_) => None,
+    };
+    match (shell, &launch.program) {
+        (Some(sh), _) => {
+            let cmd = argv
+                .iter()
+                .map(|a| sh_quote(a))
+                .collect::<Vec<_>>()
+                .join(" ");
+            launch.args = vec![
+                "-l".into(),
+                "-c".into(),
+                format!("{cmd}; exec {} -l", sh_quote(&sh)),
+            ];
+            launch.program = Some(sh);
+        }
+        // 終端直接跑代理（`plume spawn -- claude`）：用同一個執行檔接回。
+        (None, Some(p)) if is_agent(&base(p)) => {
+            launch.args = argv[1..].to_vec();
+        }
+        _ => return None,
+    }
+    Some(launch)
+}
+
+/// 單引號包起來給 shell（裡面的單引號寫成 `'\''`）。
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// 代理狀態仲裁多久重新跑一次（過時、前景改變）。
@@ -162,6 +219,8 @@ struct Entry {
     /// 最後存進資料庫的快照的序號。
     saved_seq: AtomicU64,
     agent: Mutex<Agent>,
+    /// 資料庫裡記著的代理（daemon 重啟後接回用）。
+    agent_record: Mutex<Option<AgentRecord>>,
     /// 上次看畫面時的序號（沒變就不必再看）。
     screen_seq: AtomicU64,
     /// 正在看畫面（同一個終端不同時看兩次）。
@@ -177,6 +236,7 @@ impl Entry {
             terminal,
             saved_seq: AtomicU64::new(0),
             agent: Mutex::default(),
+            agent_record: Mutex::default(),
             screen_seq: AtomicU64::new(u64::MAX),
             detecting: AtomicBool::new(false),
         }
@@ -251,8 +311,12 @@ impl State {
     /// 待續或已結束的會話：用原來的程式與目錄重新開始。
     fn resume(&self, id: u64) -> Result<()> {
         let e = self.entry(id)?;
-        e.session.resume(&e.launch.spawn(id, &self.socket))?;
+        let spec = self
+            .agent_resume(id, &e)
+            .unwrap_or_else(|| e.launch.spawn(id, &self.socket));
+        // 先清掉舊的代理狀態，再開始：接回的代理很快就會上報新的。
         self.reset_agent(id, &e);
+        e.session.resume(&spec)?;
         if let Some(t) = e.terminal {
             self.with_store("記下重新開始", |s| {
                 s.set_state(t, TerminalState::Running)
@@ -260,6 +324,48 @@ impl State {
         }
         let _ = self.events.send(Event::SessionResumed { session: id });
         Ok(())
+    }
+
+    /// 接回代理的會話：終端裡記著一個沒有結束的代理（daemon 重啟前還在跑）時，
+    /// 用清單的 `resume` 命令在代理的工作目錄重新開始。原來的程式是 shell 時，代理結束後回到那個 shell。
+    /// 認不得（沒有記錄、清單沒寫、會話 ID 不對、程式既不是 shell 也不是代理）就是 None：照原樣重新開始。
+    fn agent_resume(&self, id: u64, e: &Entry) -> Option<Spawn> {
+        let rec = e.agent_record.lock().unwrap().clone()?;
+        let m = self.detector.manifest(&rec.name)?;
+        let mut argv = m.resume(&rec.session)?;
+        if let Some(bin) = self.agent_commands.get(&rec.name) {
+            argv[0] = bin.clone();
+        }
+        let login = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let launch = resume_launch(&e.launch, &rec, &argv, |p| m.is_process(p), &login)?;
+        log::info!("終端 {id}：接回 {} 的會話 {}", rec.name, rec.session);
+        Some(launch.spawn(id, &self.socket))
+    }
+
+    /// 終端裡的代理變了：記進資料庫（daemon 重啟後接回用）。daemon 結束中不記：
+    /// 那時代理被一起結束，下次啟動要接回它。
+    fn persist_agent(&self, e: &Entry, status: &AgentStatus) {
+        if self.stopping.load(Ordering::Relaxed) {
+            return;
+        }
+        let rec = match (&status.agent, &status.agent_session) {
+            (Some(name), Some(session)) => Some(AgentRecord {
+                name: name.clone(),
+                session: session.clone(),
+                cwd: status.cwd.as_ref().map(PathBuf::from),
+            }),
+            _ => None,
+        };
+        {
+            let mut cur = e.agent_record.lock().unwrap();
+            if *cur == rec {
+                return;
+            }
+            *cur = rec.clone();
+        }
+        if let Some(t) = e.terminal {
+            self.with_store("記下代理", |s| s.set_agent(t, rec.as_ref()));
+        }
     }
 
     /// daemon 啟動時：把資料庫裡的終端還原成沒有子程式的會話（依原來的順序）。
@@ -319,10 +425,24 @@ impl State {
                 .program
                 .to_string_lossy()
                 .into_owned();
-            self.sessions.lock().unwrap().insert(
-                id,
-                Arc::new(Entry::new(session, program, launch, Some(t.id))),
-            );
+            let entry = Entry::new(session, program, launch, Some(t.id));
+            // 待續的終端裡有沒結束的代理：先讓清單與側欄知道是誰，按 Enter 時接回它的會話。
+            if let (TerminalState::Pending, Some(rec)) = (t.state, &t.agent) {
+                let report = Report {
+                    agent: Some(rec.name.clone()),
+                    agent_session: Some(rec.session.clone()),
+                    cwd: rec.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
+                    ..Report::default()
+                };
+                entry.agent.lock().unwrap().arbiter.apply(
+                    Source::Hook,
+                    &report,
+                    now_ms(),
+                    &self.request_ids,
+                );
+                *entry.agent_record.lock().unwrap() = t.agent.clone();
+            }
+            self.sessions.lock().unwrap().insert(id, Arc::new(entry));
             restored += 1;
         }
         restored
@@ -618,6 +738,7 @@ impl State {
 
     fn publish(&self, id: u64, e: &Entry) {
         let status = e.agent.lock().unwrap().arbiter.status().clone();
+        self.persist_agent(e, &status);
         let _ = self.events.send(Event::Agent {
             session: id,
             status: Box::new(status),
@@ -799,6 +920,7 @@ impl Daemon {
             record: std::env::var_os("PLUME_RECORD")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
+            agent_commands: HashMap::new(),
         })
     }
 
@@ -815,6 +937,12 @@ impl Daemon {
     /// 錄下標註過的畫面樣本的目錄（預設是 `PLUME_RECORD`）；None：不錄。
     pub fn record(mut self, dir: Option<PathBuf>) -> Self {
         self.record = dir;
+        self
+    }
+
+    /// 接回某個代理時改用這個執行檔（測試用：不要真的執行代理）。
+    pub fn agent_command(mut self, agent: &str, program: &str) -> Self {
+        self.agent_commands.insert(agent.into(), program.into());
         self
     }
 
@@ -864,6 +992,7 @@ impl Daemon {
             request_ids: AtomicU64::new(1),
             detector: Detector::builtin(),
             record: self.record.clone(),
+            agent_commands: self.agent_commands.clone(),
         });
         let restored = {
             let state = state.clone();
@@ -1168,4 +1297,91 @@ fn attached_control(attached: &HashMap<u64, Attached>, session: u64) -> Result<&
         .get(&session)
         .map(|a| &a.control)
         .ok_or_else(|| anyhow!("沒有接上會話 {session}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(cwd: Option<&str>) -> AgentRecord {
+        AgentRecord {
+            name: "claude".into(),
+            session: "s-1".into(),
+            cwd: cwd.map(PathBuf::from),
+        }
+    }
+
+    fn argv() -> Vec<String> {
+        vec!["claude".into(), "--resume".into(), "s-1".into()]
+    }
+
+    #[test]
+    fn resuming_an_agent_inside_a_shell() {
+        let dir = std::env::temp_dir();
+        let shell = Launch {
+            program: None,
+            cwd: Some("/nowhere/old".into()),
+            ..Launch::default()
+        };
+        let l = resume_launch(
+            &shell,
+            &rec(dir.to_str()),
+            &argv(),
+            |p| p == "claude",
+            "/bin/my shell's/zsh",
+        )
+        .unwrap();
+        assert_eq!(l.program.as_deref(), Some("/bin/my shell's/zsh"));
+        assert_eq!(
+            l.args,
+            [
+                "-l",
+                "-c",
+                "'claude' '--resume' 's-1'; exec '/bin/my shell'\\''s/zsh' -l"
+            ]
+        );
+        assert_eq!(l.cwd.as_deref(), Some(dir.as_path()));
+        // 代理的目錄不在了：用原來的目錄。
+        let l = resume_launch(
+            &shell,
+            &rec(Some("/nowhere/gone")),
+            &argv(),
+            |_| true,
+            "/bin/zsh",
+        )
+        .unwrap();
+        assert_eq!(l.cwd.as_deref(), Some(Path::new("/nowhere/old")));
+        // 明寫的 shell 也一樣。
+        let bash = Launch {
+            program: Some("/usr/local/bin/bash".into()),
+            args: vec!["-i".into()],
+            ..Launch::default()
+        };
+        let l = resume_launch(&bash, &rec(None), &argv(), |_| false, "/bin/zsh").unwrap();
+        assert_eq!(l.program.as_deref(), Some("/usr/local/bin/bash"));
+        assert_eq!(
+            l.args[2],
+            "'claude' '--resume' 's-1'; exec '/usr/local/bin/bash' -l"
+        );
+    }
+
+    #[test]
+    fn resuming_an_agent_run_directly_or_not_at_all() {
+        let direct = Launch {
+            program: Some("/opt/bin/claude".into()),
+            args: vec!["--model".into(), "x".into()],
+            ..Launch::default()
+        };
+        let l = resume_launch(&direct, &rec(None), &argv(), |p| p == "claude", "/bin/zsh").unwrap();
+        assert_eq!(l.program.as_deref(), Some("/opt/bin/claude"));
+        assert_eq!(l.args, ["--resume", "s-1"]);
+        // 不是 shell、也不是代理（例如包了一層的腳本）：不猜，照原樣重新開始。
+        let wrapper = Launch {
+            program: Some("/usr/bin/env".into()),
+            ..Launch::default()
+        };
+        assert!(
+            resume_launch(&wrapper, &rec(None), &argv(), |p| p == "claude", "/bin/zsh").is_none()
+        );
+    }
 }

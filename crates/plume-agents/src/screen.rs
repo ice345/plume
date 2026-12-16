@@ -23,6 +23,8 @@ struct ManifestToml {
     processes: Vec<String>,
     signature: Option<String>,
     #[serde(default)]
+    resume: Vec<String>,
+    #[serde(default)]
     rules: Vec<RuleToml>,
 }
 
@@ -64,7 +66,18 @@ pub struct Manifest {
     pub name: String,
     processes: Vec<String>,
     signature: Option<Regex>,
+    resume: Vec<String>,
     rules: Vec<Rule>,
+}
+
+/// 會話 ID 只能是這些字元（它會進到 shell 命令裡；hook 與 OSC 7501 的內容不可信）。
+fn valid_session(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        && !id.starts_with('-')
 }
 
 /// 一次比對的結果。
@@ -131,7 +144,11 @@ impl Manifest {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        if !m.resume.is_empty() && !m.resume.iter().any(|a| a.contains("{session}")) {
+            return Err(format!("{} 的 resume 沒有 {{session}}", m.name));
+        }
         Ok(Self {
+            resume: m.resume,
             signature: match &m.signature {
                 Some(s) => {
                     Some(Regex::new(s).map_err(|e| format!("{} 的 signature：{e}", m.name))?)
@@ -142,6 +159,24 @@ impl Manifest {
             processes: m.processes,
             rules,
         })
+    }
+
+    /// 接回某個會話的命令列（argv）；清單沒寫、或會話 ID 不像會話 ID 時是 None。
+    pub fn resume(&self, session: &str) -> Option<Vec<String>> {
+        if self.resume.is_empty() || !valid_session(session) {
+            return None;
+        }
+        Some(
+            self.resume
+                .iter()
+                .map(|a| a.replace("{session}", session))
+                .collect(),
+        )
+    }
+
+    /// 前景程序名是不是這個代理。
+    pub fn is_process(&self, name: &str) -> bool {
+        self.processes.iter().any(|p| p == name)
     }
 
     /// 比對畫面文字（整個可見畫面，一行一列）。
@@ -294,6 +329,32 @@ all = ['busy']
             Manifest::parse("name = \"x\"\n[[rules]]\nstate = \"idle\"\nall = ['(']\n").is_err()
         );
         assert!(Manifest::parse("name = \"x\"\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn resume_commands_only_take_plain_session_ids() {
+        let d = Detector::builtin();
+        let c = d.manifest("claude").unwrap();
+        assert_eq!(
+            c.resume("0b9f2c1e-77aa-4d1e-9b43-5c1f0e2d9a10").unwrap(),
+            ["claude", "--resume", "0b9f2c1e-77aa-4d1e-9b43-5c1f0e2d9a10"]
+        );
+        assert_eq!(
+            d.manifest("codex").unwrap().resume("abc").unwrap(),
+            ["codex", "resume", "abc"]
+        );
+        for bad in [
+            "",
+            "a b",
+            "x;rm -rf ~",
+            "$(id)",
+            "--help",
+            "a'b",
+            &"x".repeat(129),
+        ] {
+            assert_eq!(c.resume(bad), None, "{bad}");
+        }
+        assert!(Manifest::parse("name = \"x\"\nresume = [\"x\"]\n").is_err());
     }
 
     #[test]

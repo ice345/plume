@@ -44,6 +44,7 @@ pub fn parse(data: &[u8]) -> Report {
             b"session" => r.agent_session = text(),
             b"activity" => r.activity = text(),
             b"branch" => r.branch = text(),
+            b"cwd" => r.cwd = text(),
             b"plan" => r.plan = Progress::parse(&value),
             b"tests" => r.tests = Progress::parse(&value),
             b"step" => {
@@ -76,6 +77,7 @@ pub fn encode(r: &Report) -> String {
         ("session", &r.agent_session),
         ("activity", &r.activity),
         ("branch", &r.branch),
+        ("cwd", &r.cwd),
     ] {
         if let Some(v) = v {
             put(k, v);

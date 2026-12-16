@@ -11,6 +11,8 @@ name = "claude"
 processes = ["claude"]
 # 沒有 hook、也不知道前景程序時，用這個認出 Claude Code 的畫面。
 signature = '(?i)claude'
+# daemon 重啟後接回代理的會話（`{session}` 換成 hook 報的會話 ID，在代理的工作目錄執行）。
+resume = ["claude", "--resume", "{session}"]
 
 [[rules]]
 state = "blocked"

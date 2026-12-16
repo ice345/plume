@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// 目前的資料表版本（`PRAGMA user_version`）。
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 
 /// 解壓縮的上限：壞掉的資料不能讓 daemon 配置任意大的記憶體。
 const MAX_SNAPSHOT: usize = 256 * 1024 * 1024;
@@ -71,6 +71,12 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX notes_workspace ON notes(workspace, created_at);
     ",
+    // 2：終端裡的代理（daemon 重啟後用 `claude --resume` 之類接回）。
+    "
+    ALTER TABLE terminals ADD COLUMN agent TEXT;
+    ALTER TABLE terminals ADD COLUMN agent_session TEXT;
+    ALTER TABLE terminals ADD COLUMN agent_cwd TEXT;
+    ",
 ];
 
 fn now() -> i64 {
@@ -123,8 +129,18 @@ pub struct Terminal {
     pub cols: u16,
     pub rows: u16,
     pub state: TerminalState,
+    /// 終端裡最後一個還沒結束的代理（正常結束或離開時清掉）。
+    pub agent: Option<AgentRecord>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// 終端裡的代理：名字、它自己的會話 ID、工作目錄。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentRecord {
+    pub name: String,
+    pub session: String,
+    pub cwd: Option<PathBuf>,
 }
 
 /// 還原用的回滾快照（`VtEngine::snapshot` 的位元組）。
@@ -317,7 +333,7 @@ impl Store {
     pub fn terminals(&self, workspace: Option<i64>) -> Result<Vec<Terminal>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, workspace, position, session, title, program, args, cwd, cols, rows,
-                    state, exit_code, created_at, updated_at
+                    state, exit_code, created_at, updated_at, agent, agent_session, agent_cwd
              FROM terminals
              WHERE ?1 IS NULL OR workspace = ?1
              ORDER BY workspace, position, id",
@@ -331,7 +347,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT id, workspace, position, session, title, program, args, cwd, cols, rows,
-                        state, exit_code, created_at, updated_at
+                        state, exit_code, created_at, updated_at, agent, agent_session, agent_cwd
                  FROM terminals WHERE id = ?1",
                 params![id],
                 terminal_row,
@@ -349,6 +365,23 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// 記下（或清掉）終端裡的代理。
+    pub fn set_agent(&self, id: i64, agent: Option<&AgentRecord>) -> Result<()> {
+        self.touch(
+            "UPDATE terminals SET agent = ?2, agent_session = ?3, agent_cwd = ?4, updated_at = ?5
+             WHERE id = ?1",
+            params![
+                id,
+                agent.map(|a| a.name.as_str()),
+                agent.map(|a| a.session.as_str()),
+                agent
+                    .and_then(|a| a.cwd.as_ref())
+                    .map(|c| c.to_string_lossy().into_owned()),
+                now()
+            ],
+        )
     }
 
     pub fn set_session(&self, id: i64, session: Option<u64>) -> Result<()> {
@@ -567,6 +600,17 @@ fn terminal_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Terminal> {
         cols: r.get(8)?,
         rows: r.get(9)?,
         state,
+        agent: match (
+            r.get::<_, Option<String>>(14)?,
+            r.get::<_, Option<String>>(15)?,
+        ) {
+            (Some(name), Some(session)) => Some(AgentRecord {
+                name,
+                session,
+                cwd: r.get::<_, Option<String>>(16)?.map(PathBuf::from),
+            }),
+            _ => None,
+        },
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
     })
@@ -835,6 +879,46 @@ mod tests {
         }
         let err = Store::open(&path).err().unwrap().to_string();
         assert!(err.contains("比這個 Plume"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agents_are_remembered_and_old_databases_upgrade() {
+        // 第 1 版的資料庫（沒有代理欄位）升級後，舊的終端還在、可以記下代理。
+        let dir = std::env::temp_dir().join(format!("plume-store-v1-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("plume.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.pragma_update(None, "user_version", 1).unwrap();
+            c.execute(
+                "INSERT INTO workspaces (name, created_at, updated_at) VALUES ('w', 0, 0)",
+                [],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO terminals (workspace, position, cols, rows, state, created_at, updated_at)
+                 VALUES (1, 0, 80, 24, 'running', 0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA);
+        let t = s.terminals(None).unwrap();
+        assert_eq!((t.len(), t[0].agent.clone()), (1, None));
+        let rec = AgentRecord {
+            name: "claude".into(),
+            session: "0b9f-uuid".into(),
+            cwd: Some("/src/app".into()),
+        };
+        s.set_agent(t[0].id, Some(&rec)).unwrap();
+        assert_eq!(s.terminal(t[0].id).unwrap().unwrap().agent, Some(rec));
+        s.set_agent(t[0].id, None).unwrap();
+        assert_eq!(s.terminal(t[0].id).unwrap().unwrap().agent, None);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

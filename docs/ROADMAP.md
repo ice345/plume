@@ -153,7 +153,7 @@ M2 驗收：關閉 GUI 後程式繼續跑、重開畫面一致 ✓；daemon 重�
 | M3-05 | 提示列：權限請求帶代理、工作區、分支、內容；⌘↵ 只定位；`plume approve/deny <id>` | [x] |
 | M3-06 | 通知：權限立即、其他 2.4s 合併；macOS 通知中心、Dock 徽章 | [x] |
 | M3-07 | 檢測清單與錄製畫面樣本；黃金測試報告精確率與召回率 | [~] |
-| M3-08 | resume：`claude --resume`、`codex resume` | [ ] |
+| M3-08 | resume：`claude --resume`、`codex resume` | [x] |
 
 **驗收**：錄製樣本上 blocked 判定精確率 ≥ 98%、召回率 ≥ 95%；權限請求從發生到通知 < 1s。
 
@@ -162,6 +162,8 @@ M3-01、M3-03：新 crate `plume-agents`（只有邏輯）。會話執行緒在�
 M3-02：`plume integrate claude|codex` 把同一個命令掛到每個事件上（Claude Code 13 個：`~/.claude/settings.json`；Codex 8 個：`~/.codex/hooks.json`，Codex 每次呼叫模型都觸發的兩個不掛），加在使用者自己的 hook 後面、不重排（Codex 用位置辨認信任過的 hook）。命令是 `[ -z "$PLUME_TERMINAL" ] || '<plume>' hook claude 2>/dev/null || true #plume-hook`：在 Plume 以外連 plume 都不啟動，plume 不在了也不會讓代理報錯；`#plume-hook` 是卸載時認自己的記號。寫檔前備份成 `.before-plume`、寫暫存檔再改名，原檔不是合法的 JSON 就拒絕；`--dry-run` 印出結果不寫檔，`--status` 看裝了沒。技能文件 `skills/plume/SKILL.md` 告訴代理它在 Plume 裡、可以用哪些命令，並寫明不要替別的代理回答權限請求。Codex 只執行信任過的 hook，裝好後要在 Codex 裡用 `/hooks` 信任。`plume hook` 啟動不到 5 ms。
 
 M3-07（進行中）：檢測清單是 TOML（`crates/plume-agents/manifests/claude.toml`、`codex.toml`，內建在執行檔裡）：規則由上往下比對，只看畫面最後幾行，`all` / `any` / `none` 三種條件；「等你」要求對話框的幾個特徵同時出現（問句、`1. Yes`、`(esc)`），寧可認不出來也不誤判。選清單：hook 說的代理 > 前景程序名（`claude`、`codex`）> 不知道前景時看 signature；前景是 shell 就不猜（代理結束後畫面還留著）。plumed 在輸出停下來時（檢查點）與每秒（畫面變了的話）看一眼有代理的終端，只取可見畫面的文字。錄製：`PLUME_RECORD=<目錄>` 時，hook 或協議改變狀態 0.6 秒後、狀態沒變的話錄下畫面，標註就是那個狀態（`origin=recorded`）。黃金測試 `tests/golden.rs`：合成樣本（照兩個代理的介面寫的，12 個）必須全部判對；錄下的等你樣本滿 20 個才判定驗收（精確率 ≥ 98%、召回率 ≥ 95%）。**還沒有錄下的樣本**：要在真的 Claude Code / Codex 上錄，需要使用者同意（會用到使用者的帳號，畫面內容是使用者的）。
+
+M3-08：資料庫第 2 版，每個終端記下代理的名字、它自己的會話 ID 與工作目錄（hook 的 `session_id`、`cwd`）；代理正常結束（SessionEnd）、離開前景或終端的程式結束時清掉；daemon 結束中不動它（代理是被一起結束的）。daemon 重啟後，待續的終端還記著代理時，側欄寫「Enter 接回 claude 的會話」；重新開始時用檢測清單的 `resume`（`claude --resume {session}`、`codex resume {session}`）在代理的工作目錄執行：原來是 shell 就經它 `-l -c '<命令>; exec <shell> -l'`（代理結束後回到 shell），原來直接跑代理就用同一個執行檔，其他（包了一層的腳本）不猜、照原樣。會話 ID 只接受英數與 `-_.:`（它會進到 shell 命令，hook 與 OSC 的內容不可信），所有參數都加單引號。測試用假的 `claude` 腳本（daemon 的 `agent_command` 或直接跑它），不執行真的代理。**還沒在真的 Claude Code / Codex 上試過接回。**
 
 M3-06：策略在 `plume_agents::notify`（純邏輯，有測試）：等你（新的請求，任何原因）立即通知、同一個請求不重複；完成與出錯從第一個起 2.4 秒內合併成一則（「2 個終端有新狀態：claude 完成了 · codex 出錯了：測試失敗」）。Plume 在前景時不送（提示列與側欄就看得到）。送出端：Dock 徽章是等你的終端數（`NSDockTile`，不需要打包）；等你時 Dock 圖示跳一下（`requestUserAttention` informational）；橫幅：通知中心（UNUserNotificationCenter）只給打包成 .app 的程式用，M5 打包前先用 `osascript display notification`（文字經 argv 傳，不會被當成腳本執行）。`PLUME_NOTIFY=banner|dock|log|off`。量測（`PLUME_NOTIFY=log`，從 `plume report` 開始到 GUI 決定送出）：等你 → 通知 5–16 ms（10 次），驗收要求 < 1 s；合併在第一個事件後 2.5 s 送出。Dock 徽章以 `lsappinfo` 確認：2 → 1 → 清掉。橫幅還沒在這台機器上實際跳過（會用到使用者的通知中心），列在手測項目。
 
@@ -236,4 +238,5 @@ M3-04：計劃來自 TodoWrite 的 todos 與 Codex 的 update_plan（完成幾�
 - M2-04、M2-06 完成：daemon 重啟後終端、回滾、佈局都回來，待續的按 Enter 重新開始。M2 只剩 M2-07（Windows named pipe）。
 - 修正 GUI 整個中止的缺陷（M1 起就有）：每秒的統計用「這一秒的焦點面板」減「上一次取樣的面板」，焦點換到累計較少的面板時 `Duration` 相減小於零而 panic；在 macOS 的回呼裡 panic 無法 unwind，程序直接中止。改為焦點換了就重新起算、一律 saturating，workspace 開啟 clippy `unchecked_time_subtraction`；GUI 的 panic 一律印出 backtrace。
 - 決定：M2 記憶體驗收以 80 欄為準（通過）；M2-07 移到 Windows 發佈前，macOS 先發，先做 M3。
-- M3 開始：M3-01、M3-03 完成。查了 Claude Code（2.1.341）與 Codex（0.164）最新的 hook 文件：兩者都有 `PermissionRequest`（對話框出現前觸發）、`Stop`、`Interrupt`（Esc 或拒絕結束這一輪），事件名幾乎相同，共用一套對應。
+- M3 開始：M3-01、M3-03 完成。
+- M3-02、M3-04 到 M3-08 完成（M3-07 的清單、錄製與黃金測試完成，缺真的錄製樣本）。驗收：等你 → 通知 5–16 ms（< 1 s，通過）；精確率與召回率要等錄下真的 Claude Code / Codex 畫面才能量（需要使用者同意）。合成樣本找到兩個清單問題並修正：窄面板裡選項折行、代理的回答提到「esc to interrupt」被當成執行中。查了 Claude Code（2.1.341）與 Codex（0.164）最新的 hook 文件：兩者都有 `PermissionRequest`（對話框出現前觸發）、`Stop`、`Interrupt`（Esc 或拒絕結束這一輪），事件名幾乎相同，共用一套對應。

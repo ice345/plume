@@ -3,6 +3,7 @@
 name = "codex"
 processes = ["codex"]
 signature = '(?i)codex'
+resume = ["codex", "resume", "{session}"]
 
 [[rules]]
 state = "blocked"

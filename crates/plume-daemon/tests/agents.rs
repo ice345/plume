@@ -362,3 +362,127 @@ fn approve_checks_the_screen_before_sending_keys() {
     server.join().unwrap().unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// daemon 重啟後，待續的終端接回代理的會話：在代理的工作目錄用 `--resume <會話>` 重新開始。
+/// 代理正常結束後就不再接回。用的是假的 claude（只把參數與目錄寫進檔案），不會執行真的代理。
+#[test]
+fn pending_terminals_resume_their_agent_session() {
+    let path = temp_socket();
+    let dir = path.parent().unwrap().to_path_buf();
+    let bin = dir.join("bin");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let out = dir.join("out");
+    let claude = bin.join("claude");
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > '{}'\n\
+             printf '\\033]7501;agent=claude;session=sess-123;cwd={}\\007'\nsleep 600\n",
+            out.display(),
+            work.display()
+        ),
+    )
+    .unwrap();
+    let mut perm = std::fs::metadata(&claude).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    std::fs::set_permissions(&claude, perm).unwrap();
+
+    let serve = |path: &Path| {
+        let daemon = Daemon::bind(path).unwrap();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(daemon.serve(std::future::pending()))
+        })
+    };
+    let read_out = |want_args: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(t) = std::fs::read_to_string(&out)
+                && t.lines().count() == want_args + 1
+            {
+                let _ = std::fs::remove_file(&out);
+                return t.lines().map(str::to_owned).collect::<Vec<_>>();
+            }
+            assert!(Instant::now() < deadline, "the fake agent never ran");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let restart = |c: plume_ipc::Client, server: JoinHandle<anyhow::Result<()>>| {
+        let mut c = c;
+        c.call(Request::Shutdown).unwrap();
+        server.join().unwrap().unwrap();
+        let server = serve(&path);
+        let c = plume_ipc::connect(&path, "test").unwrap();
+        (c, server)
+    };
+    let only_session = |c: &mut plume_ipc::Client| {
+        let Response::Sessions { sessions } = c.call(Request::List).unwrap() else {
+            panic!("expected sessions")
+        };
+        assert_eq!(sessions.len(), 1);
+        sessions.into_iter().next().unwrap()
+    };
+    let wait_agent_session = |c: &mut plume_ipc::Client, s: u64| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let Response::Sessions { sessions } = c.call(Request::List).unwrap() else {
+                panic!("expected sessions")
+            };
+            if sessions
+                .iter()
+                .any(|x| x.id == s && x.agent.agent_session.as_deref() == Some("sess-123"))
+            {
+                return;
+            }
+            assert!(Instant::now() < deadline, "agent never reported");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // 第一次：直接跑代理，它報上自己的會話。
+    let server = serve(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let s = spawn(&mut c, claude.to_str().unwrap(), &[], &[]);
+    assert_eq!(read_out(0).len(), 1);
+    wait_agent_session(&mut c, s);
+
+    // daemon 重啟：終端待續，知道裡面是 claude；按 Enter（resume）接回它的會話。
+    let (mut c, server) = restart(c, server);
+    let info = only_session(&mut c);
+    assert!(info.pending);
+    assert_eq!(info.agent.agent.as_deref(), Some("claude"));
+    c.call(Request::Resume { session: info.id }).unwrap();
+    let got = read_out(2);
+    assert_eq!(got[1..], ["--resume".to_string(), "sess-123".to_string()]);
+    assert_eq!(
+        std::fs::canonicalize(&got[0]).unwrap(),
+        std::fs::canonicalize(&work).unwrap()
+    );
+    wait_agent_session(&mut c, info.id);
+
+    // 代理正常結束（SessionEnd）：再重啟就照原樣重新開始，不接回。
+    report(
+        &mut c,
+        info.id,
+        Source::Hook,
+        Report {
+            ended: true,
+            ..Report::default()
+        },
+    )
+    .unwrap();
+    let (mut c, server) = restart(c, server);
+    let info = only_session(&mut c);
+    assert_eq!(info.agent.agent, None);
+    c.call(Request::Resume { session: info.id }).unwrap();
+    assert_eq!(read_out(0).len(), 1);
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

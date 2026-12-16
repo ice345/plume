@@ -1284,12 +1284,12 @@ impl Workbench {
             v.title.clone()
         };
         // 標題列右邊的狀態：待續（粉）或已結束；daemon 的會話在焦點時提示 Enter 重新開始。
-        let hint = if v.resumable && focused {
-            " · Enter 重新開始"
-        } else {
-            ""
-        };
         let agent = self.agents.get(&v.session_id().0);
+        let hint = match (v.resumable && focused, resumes(v, agent)) {
+            (true, Some(name)) => format!(" · Enter 接回 {name}"),
+            (true, None) => " · Enter 重新開始".into(),
+            _ => String::new(),
+        };
         let state = match (v.pending, v.exit_code) {
             (true, _) => Some((format!("待續{hint}"), Tone::Pending)),
             (_, Some(0)) => Some((format!("已結束{hint}"), Tone::Quiet)),
@@ -1945,6 +1945,13 @@ fn trail_ticks(agent: Option<&AgentStatus>, now: u64) -> Vec<plume_kit::Tick> {
         .collect()
 }
 
+/// 待續的終端裡有沒結束的代理（daemon 重啟前在跑）：重新開始會接回它的會話。
+fn resumes<'a>(v: &TerminalView, agent: Option<&'a AgentStatus>) -> Option<&'a str> {
+    agent
+        .filter(|a| v.pending && a.agent_session.is_some())
+        .and_then(|a| a.agent.as_deref())
+}
+
 /// 側欄與標題列上一個終端的狀態。
 struct PaneStatus {
     word: String,
@@ -1963,7 +1970,12 @@ fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>) -> PaneStatus {
         agent: None,
     };
     match (v.pending, v.exit_code) {
-        (true, _) => return plain("待續".into(), Tone::Pending),
+        (true, _) => {
+            return PaneStatus {
+                meta: resumes(v, agent).map(|n| format!("Enter 接回 {n} 的會話")),
+                ..plain("待續".into(), Tone::Pending)
+            };
+        }
         (_, Some(0)) => return plain("已結束".into(), Tone::Quiet),
         (_, Some(c)) => return plain(format!("已結束 {c}"), Tone::Error),
         _ => {}
