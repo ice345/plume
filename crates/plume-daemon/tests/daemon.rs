@@ -572,3 +572,37 @@ fn without_a_store_nothing_comes_back() {
     drop(c);
     shutdown(&path, server);
 }
+
+/// daemon 結束時把程式結束掉，但終端下次是「待續」：不能告訴客戶端「結束了、關了」，
+/// 不然 Plume 會把面板拿掉，最後一個拿掉就整個退出。
+#[test]
+fn stopping_does_not_announce_closed_sessions() {
+    use plume_ipc::Event;
+    let path = temp_socket();
+    let server = start(&path);
+    let mut v = Viewer::new(&path);
+    let session = spawn_sh(&mut v.c, "echo up; sleep 30");
+    v.c.call(Request::Attach { session }).unwrap();
+    assert!(v.pump_until(|v| v.text().contains("up")), "{}", v.text());
+    shutdown(&path, server);
+    // daemon 已經結束：它送出的東西都在 socket 裡，讀到斷線為止。
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        match v.c.recv() {
+            Ok(Envelope::Control(b)) => {
+                if let Ok(ServerMessage::Event { event }) = serde_json::from_slice(&b) {
+                    v.events.push(event);
+                }
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert!(
+        !v.events
+            .iter()
+            .any(|e| matches!(e, Event::SessionClosed { .. } | Event::SessionExited { .. })),
+        "{:?}",
+        v.events
+    );
+}

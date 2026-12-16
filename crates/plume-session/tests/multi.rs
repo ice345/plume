@@ -364,6 +364,77 @@ fn restored_sessions_resume_after_the_old_screen() {
     s.join();
 }
 
+/// 被結束的全螢幕程式留下的模式（替代畫面、滑鼠、焦點、bracketed paste、kitty 鍵盤、隱藏游標）
+/// 不帶給重新開始的程式；分隔線畫在原有內容的下面，不是游標停的地方。
+#[test]
+fn resuming_resets_modes_left_by_the_old_program() {
+    use plume_vt::libghostty_vt::{key::KittyKeyFlags, mode::Mode, screen::Screen};
+    let first = Session::start(
+        SessionId(1),
+        sh("printf 'main-line\\n'; \
+            printf '\\033[?1049h\\033[?1003h\\033[?1006h\\033[?1004h\\033[?2004h\\033[>1u\\033[?25l'; \
+            printf '\\033[3;5Halt-ui'; sleep 30"),
+        GridSize::new(60, 12),
+        Options::daemon(),
+        None,
+    )
+    .unwrap();
+    let mut m = Mirror::new(first.attach(None));
+    assert!(m.pump_until(Duration::from_secs(5), |m| m.text().contains("alt-ui")));
+    let snap = first.snapshot(Duration::from_secs(2)).expect("snapshot");
+    first.kill();
+    first.join();
+
+    let s = Session::restore(
+        SessionId(2),
+        Some(snap.vt),
+        snap.size,
+        Dormant::Pending,
+        Options::daemon(),
+        None,
+    )
+    .unwrap();
+    let mut m = Mirror::new(s.attach(Some(GridSize::new(60, 12))));
+    assert!(m.pump_until(Duration::from_secs(5), |m| m.text().contains("alt-ui")));
+    {
+        let t = m.engine.as_ref().unwrap().terminal();
+        assert_eq!(t.active_screen().unwrap(), Screen::Alternate);
+        assert!(t.is_mouse_tracking().unwrap());
+    }
+    s.resume(&sh("echo after-restart; sleep 30")).unwrap();
+    assert!(
+        m.pump_until(Duration::from_secs(5), |m| m
+            .text()
+            .contains("after-restart")),
+        "{}",
+        m.text()
+    );
+    let text = m.text();
+    let t = m.engine.as_ref().unwrap().terminal();
+    assert_eq!(t.active_screen().unwrap(), Screen::Primary);
+    assert!(!t.is_mouse_tracking().unwrap());
+    assert!(!t.mode(Mode::FOCUS_EVENT).unwrap());
+    assert!(!t.mode(Mode::BRACKETED_PASTE).unwrap());
+    assert_eq!(t.kitty_keyboard_flags().unwrap(), KittyKeyFlags::DISABLED);
+    assert!(t.is_cursor_visible().unwrap());
+    // 主畫面：main-line、分隔線、新的輸出依序各佔一行。
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let at = |needle: &str| {
+        lines
+            .iter()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing:\n{text}"))
+    };
+    assert_eq!(
+        (at("重新開始"), at("after-restart")),
+        (at("main-line") + 1, at("main-line") + 2),
+        "{text}"
+    );
+    assert!(!text.contains("alt-ui"), "{text}");
+    s.kill();
+    s.join();
+}
+
 #[test]
 fn restoring_without_a_snapshot_gives_a_blank_screen() {
     let s = Session::restore(

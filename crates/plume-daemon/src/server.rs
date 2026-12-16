@@ -109,8 +109,8 @@ struct State {
     agent_commands: HashMap<String, String>,
 }
 
-/// 接回代理時，原來的程式是這些 shell 就經它執行（`-l -c '…; exec <shell> -l'`）。
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh"];
+// 接回代理時，原來的程式是這些 shell 就經它執行（`-l -c '…; exec <shell> -l'`）。
+use plume_pty::SHELLS;
 
 /// 接回代理的程式與參數（見 [`State::agent_resume`]）。`login`：原來是登入 shell 時用哪個 shell。
 fn resume_launch(
@@ -311,11 +311,18 @@ impl State {
     /// 待續或已結束的會話：用原來的程式與目錄重新開始。
     fn resume(&self, id: u64) -> Result<()> {
         let e = self.entry(id)?;
-        let spec = self
-            .agent_resume(id, &e)
-            .unwrap_or_else(|| e.launch.spawn(id, &self.socket));
+        let record = e.agent_record.lock().unwrap().clone();
+        let agent = self.agent_resume(id, &e);
+        let resumed = agent.is_some();
+        let spec = agent.unwrap_or_else(|| e.launch.spawn(id, &self.socket));
         // 先清掉舊的代理狀態，再開始：接回的代理很快就會上報新的。
         self.reset_agent(id, &e);
+        // 接回代理時我們知道是誰、哪個會話：先記著。Codex 接回時不觸發 SessionStart，
+        // 送出第一個指示前都不會上報；這期間 daemon 再重啟也要能再接回。
+        if let (true, Some(rec)) = (resumed, &record) {
+            self.seed_agent(&e, rec);
+            self.publish(id, &e);
+        }
         e.session.resume(&spec)?;
         if let Some(t) = e.terminal {
             self.with_store("記下重新開始", |s| {
@@ -428,19 +435,9 @@ impl State {
             let entry = Entry::new(session, program, launch, Some(t.id));
             // 待續的終端裡有沒結束的代理：先讓清單與側欄知道是誰，按 Enter 時接回它的會話。
             if let (TerminalState::Pending, Some(rec)) = (t.state, &t.agent) {
-                let report = Report {
-                    agent: Some(rec.name.clone()),
-                    agent_session: Some(rec.session.clone()),
-                    cwd: rec.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
-                    ..Report::default()
-                };
-                entry.agent.lock().unwrap().arbiter.apply(
-                    Source::Hook,
-                    &report,
-                    now_ms(),
-                    &self.request_ids,
-                );
-                *entry.agent_record.lock().unwrap() = t.agent.clone();
+                self.seed_agent(&entry, rec);
+                // 資料庫裡本來就是這筆：直接記著，不必再寫一次。
+                *entry.agent_record.lock().unwrap() = Some(rec.clone());
             }
             self.sessions.lock().unwrap().insert(id, Arc::new(entry));
             restored += 1;
@@ -725,6 +722,22 @@ impl State {
     }
 
     /// 程式結束或重新開始：忘掉它的代理狀態。
+    /// 先讓仲裁器知道終端裡是哪個代理、哪個會話（daemon 重啟後還原、接回代理時）。
+    /// 之後的 `publish` 會把它記進資料庫。
+    fn seed_agent(&self, e: &Entry, rec: &AgentRecord) {
+        let report = Report {
+            agent: Some(rec.name.clone()),
+            agent_session: Some(rec.session.clone()),
+            cwd: rec.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
+            ..Report::default()
+        };
+        e.agent
+            .lock()
+            .unwrap()
+            .arbiter
+            .apply(Source::Hook, &report, now_ms(), &self.request_ids);
+    }
+
     fn reset_agent(&self, id: u64, e: &Entry) {
         let changed = {
             let mut a = e.agent.lock().unwrap();
@@ -764,6 +777,20 @@ impl State {
                 let changed = {
                     let mut a = e.agent.lock().unwrap();
                     let mut changed = a.arbiter.tick(now, &self.request_ids);
+                    // 還沒上報過的代理（接回後還沒送指示）：前景程序名就是它時也記下前景，
+                    // 它結束、前景回到 shell 時才會忘掉它（不然下次重啟會接回已經結束的會話）。
+                    if a.foreground.is_none()
+                        && let (Some(fg), Some(shell), Some(name)) =
+                            (st.foreground, st.pid, st.foreground_name.as_deref())
+                        && fg != shell
+                        && a.arbiter.status().agent.as_deref().is_some_and(|agent| {
+                            self.detector
+                                .manifest(agent)
+                                .is_some_and(|m| m.is_process(name))
+                        })
+                    {
+                        a.foreground = Some(fg);
+                    }
                     if let (Some(fg), Some(shell)) = (st.foreground, st.pid)
                         && fg == shell
                         && a.foreground.is_some_and(|f| f != shell)
@@ -842,10 +869,14 @@ impl State {
                             s.set_state(t, TerminalState::Exited(code))
                         });
                     }
-                    let _ = self.events.send(Event::SessionExited {
-                        session: session.0,
-                        code,
-                    });
+                    // daemon 結束時程式是被我們結束的，終端下次是「待續」：不告訴客戶端它結束或關了，
+                    // 不然 Plume 會把面板拿掉（最後一個面板拿掉就整個退出）。
+                    if !self.stopping.load(Ordering::Relaxed) {
+                        let _ = self.events.send(Event::SessionExited {
+                            session: session.0,
+                            code,
+                        });
+                    }
                 }
                 SessionEvent::Ended { session } => {
                     let entry = self.sessions.lock().unwrap().remove(&session.0);
@@ -859,9 +890,11 @@ impl State {
                     if let Some(e) = entry.and_then(|e| Arc::try_unwrap(e).ok()) {
                         tokio::task::spawn_blocking(move || e.session.join());
                     }
-                    let _ = self
-                        .events
-                        .send(Event::SessionClosed { session: session.0 });
+                    if !self.stopping.load(Ordering::Relaxed) {
+                        let _ = self
+                            .events
+                            .send(Event::SessionClosed { session: session.0 });
+                    }
                 }
             }
         }

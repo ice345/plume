@@ -378,8 +378,10 @@ fn pending_terminals_resume_their_agent_session() {
     std::fs::write(
         &claude,
         format!(
+            // 像 Codex：接回（有參數）時不上報，要等使用者送出第一個指示。
             "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > '{}'\n\
-             printf '\\033]7501;agent=claude;session=sess-123;cwd={}\\007'\nsleep 600\n",
+             [ $# -gt 0 ] || printf '\\033]7501;agent=claude;session=sess-123;cwd={}\\007'\n\
+             sleep 600\n",
             out.display(),
             work.display()
         ),
@@ -463,6 +465,17 @@ fn pending_terminals_resume_their_agent_session() {
         std::fs::canonicalize(&got[0]).unwrap(),
         std::fs::canonicalize(&work).unwrap()
     );
+    // 接回的代理還沒上報：daemon 記著它是誰、哪個會話。
+    wait_agent_session(&mut c, info.id);
+
+    // 還沒上報就又重啟：照樣接回同一個會話。
+    let (mut c, server) = restart(c, server);
+    let info = only_session(&mut c);
+    assert!(info.pending);
+    assert_eq!(info.agent.agent_session.as_deref(), Some("sess-123"));
+    c.call(Request::Resume { session: info.id }).unwrap();
+    let got = read_out(2);
+    assert_eq!(got[1..], ["--resume".to_string(), "sess-123".to_string()]);
     wait_agent_session(&mut c, info.id);
 
     // 代理正常結束（SessionEnd）：再重啟就照原樣重新開始，不接回。

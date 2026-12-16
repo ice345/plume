@@ -144,16 +144,24 @@ impl Pty {
         self.child.process_id()
     }
 
-    /// 終端前景程序群組的領頭程序：shell 跑命令時是那個命令，回到提示字元時是 shell 自己。
+    /// 終端前景的程序：shell 跑命令時是那個命令，回到提示字元時是 shell 自己。
+    /// 通常是前景程序群組的領頭程序；但沒有工作控制的 shell（`zsh -l -c 'claude --resume …; exec zsh -l'`）
+    /// 跑命令時不換群組，領頭的還是 shell：這時是它在同一群組裡的子程序（最新的那個）。
     /// Windows 沒有這個概念，回 None。
     pub fn foreground(&self) -> Option<u32> {
         #[cfg(unix)]
         {
-            self.master
+            let leader = self
+                .master
                 .as_ref()?
                 .process_group_leader()
-                .filter(|&p| p > 0)
-                .map(|p| p as u32)
+                .filter(|&p| p > 0)? as u32;
+            if process_name(leader).is_some_and(|n| SHELLS.contains(&n.as_str()))
+                && let Some(child) = group_child(leader)
+            {
+                return Some(child);
+            }
+            Some(leader)
         }
         #[cfg(not(unix))]
         {
@@ -202,6 +210,44 @@ impl Pty {
         self.child.kill()?;
         Ok(())
     }
+}
+
+/// 常見的 shell（程序名）。
+pub const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh"];
+
+/// `leader` 在自己的程序群組裡的子程序（有好幾個時取最新的）。
+#[cfg(unix)]
+fn group_child(leader: u32) -> Option<u32> {
+    let children: Vec<u32> = {
+        #[cfg(target_os = "macos")]
+        {
+            let mut buf = [0 as libc::pid_t; 64];
+            // SAFETY：buf 可寫、長度以位元組計；回傳寫入的程序數（-1 是錯誤）。
+            let n = unsafe {
+                libc::proc_listchildpids(
+                    leader as libc::pid_t,
+                    buf.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&buf) as libc::c_int,
+                )
+            };
+            let n = usize::try_from(n).ok()?.min(buf.len());
+            buf[..n].iter().map(|&p| p as u32).collect()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            std::fs::read_to_string(format!("/proc/{leader}/task/{leader}/children"))
+                .ok()?
+                .split_whitespace()
+                .filter_map(|p| p.parse().ok())
+                .collect()
+        }
+    };
+    children
+        .into_iter()
+        .filter(|&c| c > 0)
+        // SAFETY：getpgid 只讀取程序資訊；程序已不在時回 -1。
+        .filter(|&c| unsafe { libc::getpgid(c as libc::pid_t) } == leader as libc::pid_t)
+        .max()
 }
 
 /// 程序的名字（macOS：核心記的執行檔名，最多 32 個位元組；Linux：`/proc/PID/comm`）。
@@ -350,6 +396,40 @@ mod tests {
         assert!(process_name(shell).is_some_and(|n| n.contains("sh")));
         pty.write_all(b"\x03").unwrap();
         wait_for(&pty, &|fg| fg == Some(shell));
+        pty.kill().unwrap();
+        pty.wait().unwrap();
+    }
+
+    /// 沒有工作控制的 shell（`sh -c '…; …'`）跑命令時前景群組不變：前景是 shell 在群組裡的子程序，
+    /// 它結束後回到 shell。接回代理用的就是這種 shell。
+    #[cfg(unix)]
+    #[test]
+    fn foreground_sees_through_a_shell_without_job_control() {
+        let spec = Spawn::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 1; exec sleep 30");
+        let (mut pty, mut reader) = Pty::spawn(&spec, GridSize::new(80, 24)).unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+        });
+        let shell = pty.pid().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let fg = loop {
+            let fg = pty.foreground();
+            if fg.is_some_and(|p| p != shell) {
+                break fg.unwrap();
+            }
+            assert!(Instant::now() < deadline, "foreground stayed {fg:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(process_name(fg).as_deref(), Some("sleep"));
+        // 第一個 sleep 結束後，shell 自己 exec 成第二個 sleep：前景就是它（領頭的，pid 不變）。
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pty.foreground() != Some(shell) {
+            assert!(Instant::now() < deadline, "never came back to the leader");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         pty.kill().unwrap();
         pty.wait().unwrap();
     }

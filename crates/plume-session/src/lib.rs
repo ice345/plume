@@ -222,6 +222,19 @@ pub enum SessionEvent {
     },
 }
 
+/// 重新開始程式前，把上一個程式留下的模式關掉：離開替代畫面、滑鼠追蹤（各種編碼）、
+/// 焦點事件、bracketed paste、kitty 鍵盤協定（整疊彈出）、應用游標鍵與數字鍵盤模式；
+/// 字型屬性、游標顯示、捲動範圍、插入與原點模式回到預設，自動換行打開。
+/// 不用 DECSTR（`ESC [ ! p`）：它照規格會關掉自動換行。
+const RESET_MODES: &str = concat!(
+    "\x1b[?1049l",
+    "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l",
+    "\x1b[?1004l\x1b[?2004l",
+    "\x1b[<99u",
+    "\x1b[?1l\x1b>",
+    "\x1b[0m\x1b[?25h\x1b[r\x1b[4l\x1b[?6l\x1b[?7h",
+);
+
 enum Msg {
     Pty(Vec<u8>),
     PtyClosed,
@@ -647,9 +660,26 @@ impl Run {
                 self.exit_reported = false;
                 self.report.exit_code = None;
                 self.report.killed = false;
-                // 新的程式接在原來的回滾後面，中間畫一條淡淡的分隔線（所有客戶端都看得到）。
-                let mark = "\r\n\x1b[2m── 重新開始 ──\x1b[0m\r\n".as_bytes().to_vec();
-                self.engine.feed(&mark);
+                // 被結束的程式（例如 daemon 結束時還在跑的代理）留下的模式不帶給新的程式，
+                // 不然新的 shell 會收到滑鼠、kitty 鍵盤協定的序列。
+                self.engine.feed(RESET_MODES.as_bytes());
+                let mut mark = RESET_MODES.as_bytes().to_vec();
+                // 新的程式接在原來的內容下面，中間畫一條淡淡的分隔線（所有客戶端都看得到）。
+                // 游標可能停在舊介面的中間（輸入框裡）：先移到最後一行有字的下面。
+                let used = self
+                    .engine
+                    .plain_text()
+                    .map(|t| t.trim_end().lines().count())
+                    .unwrap_or(0);
+                if used == 0 {
+                    mark.extend_from_slice(b"\x1b[H");
+                } else {
+                    mark.extend_from_slice(format!("\x1b[{used};1H\r\n").as_bytes());
+                }
+                let line = "\x1b[2m── 重新開始 ──\x1b[0m\r\n".as_bytes();
+                self.engine.feed(&mark[RESET_MODES.len()..]);
+                self.engine.feed(line);
+                mark.extend_from_slice(line);
                 self.push_event(FramePayload::Output(mark));
                 self.last_output = Some(Instant::now());
                 self.follow_active();
