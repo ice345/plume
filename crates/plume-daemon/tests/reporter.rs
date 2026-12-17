@@ -276,3 +276,135 @@ fn zz_report_from_inside_a_terminal() {
     })
     .unwrap();
 }
+
+const WHOAMI_ENV: &str = "PLUME_WHOAMI_OUT";
+const WHOAMI: &[&str] = &["--exact", "zz_whoami", "--nocapture", "--test-threads=1"];
+
+/// 用 `program`（這支測試程式或它的拷貝）在 `cwd` 問 plumed「我在哪個終端」。
+fn whoami_from(program: &Path, cwd: &Path, socket: &Path) -> (Option<u64>, Option<String>) {
+    let out = cwd.join(format!(
+        "whoami-{}.json",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let status = std::process::Command::new(program)
+        .args(WHOAMI)
+        .current_dir(cwd)
+        .env(WHOAMI_ENV, &out)
+        .env("PLUME_SOCKET", socket)
+        // 環境裡的終端是錯的（像 Codex 背景服務留著別的終端的）：plumed 不看它。
+        .env("PLUME_TERMINAL", "999")
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let _ = std::fs::remove_file(&out);
+    (
+        v["session"].as_u64(),
+        v["shared"].as_str().map(str::to_owned),
+    )
+}
+
+#[test]
+fn whoami_sees_through_a_shared_agent_service() {
+    let root = temp_dir();
+    let path = root.join("plumed.sock");
+    let server = start(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let codex = fake_codex(&root);
+    let repo = root.join("repo");
+    let sub = repo.join("src");
+    let other = root.join("other");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+
+    let a = spawn(&mut c, &codex, BUSY, &repo, &[BUSY_ENV]);
+    let _b = spawn(&mut c, &codex, BUSY, &other, &[BUSY_ENV]);
+
+    // 不在任何終端、也不在代理的服務裡（tmux、nohup 那類）：不知道，客戶端照環境變數。
+    let exe = std::env::current_exe().unwrap();
+    assert_eq!(whoami_from(&exe, &sub, &path), (None, None));
+
+    // 在 codex 的背景服務裡（叫 codex、不在任何終端裡的程序），工作目錄在 repo 底下：
+    // 前景是 codex、工作目錄是 repo 的終端 a（plumed 要先看到 a 的前景程序）。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let got = whoami_from(&codex, &sub, &path);
+        if got == (Some(a), Some("codex".into())) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never found a; last {got:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // 同一個目錄又有一個 codex：分不出來就說不知道（不猜）。
+    let _d = spawn(&mut c, &codex, BUSY, &repo, &[BUSY_ENV]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let got = whoami_from(&codex, &sub, &path);
+        if got == (None, Some("codex".into())) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never ambiguous; last {got:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // 都不在的目錄：也不知道。
+    assert_eq!(
+        whoami_from(&codex, &root, &path),
+        (None, Some("codex".into()))
+    );
+
+    // 終端裡的程序：就是那個終端（環境裡的 PLUME_TERMINAL=999 不算數）。
+    let script = format!(
+        "'{}' --exact zz_whoami --nocapture --test-threads=1 >/dev/null 2>&1; sleep 30",
+        exe.display()
+    );
+    let out = root.join("inside.json");
+    let e = spawn(
+        &mut c,
+        Path::new("/bin/sh"),
+        &["-c", &script],
+        &root,
+        &[
+            (WHOAMI_ENV, &out.to_string_lossy()),
+            ("PLUME_TERMINAL", "999"),
+        ],
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !out.exists() {
+        assert!(Instant::now() < deadline, "the helper never answered");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(v["session"].as_u64(), Some(e));
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 只在上面的測試叫它時做事：問 plumed 自己在哪個終端，寫進檔案。
+#[test]
+fn zz_whoami() {
+    let Some(out) = std::env::var_os(WHOAMI_ENV) else {
+        return;
+    };
+    let socket = std::env::var_os("PLUME_SOCKET").expect("PLUME_SOCKET");
+    let mut c = plume_ipc::connect(Path::new(&socket), "helper").unwrap();
+    let Response::Whoami { session, shared } = c.call(Request::Whoami).unwrap() else {
+        panic!("expected whoami")
+    };
+    let tmp = Path::new(&out).with_extension("tmp");
+    std::fs::write(
+        &tmp,
+        serde_json::json!({ "session": session, "shared": shared }).to_string(),
+    )
+    .unwrap();
+    std::fs::rename(&tmp, &out).unwrap();
+}

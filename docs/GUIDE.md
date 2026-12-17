@@ -57,6 +57,7 @@ sudo ln -sf /Applications/Plume.app/Contents/MacOS/plume /usr/local/bin/plume
   （重新連上 plumed、採用了、廣播送出），錯誤用紅字。
 - **詳情欄**：
   - **變更**：焦點終端所在的 git 工作目錄相對 HEAD 改了哪些檔案（含還沒追蹤的），點一個檔案看 diff。
+    常見的程式語言會淡淡上色（註解、字串、數字、關鍵字）；長的行可以左右捲動。
   - **交接**：交接單與並行執行的進度、結果。
   - **筆記**：之後的版本（工作區的筆記與共享上下文，交接時自動附上）。
 - **狀態列**：焦點、連線或存檔的問題（紅字）、介面光線（點一下切換晨、午後、夜）、常用快捷鍵。
@@ -91,7 +92,8 @@ plume ls              # AGENT 欄：claude:blocked q-3
 plume approve q-3     # 或 plume deny q-3
 ```
 
-每一次回答都記在審計日誌（`~/Library/Application Support/Plume/audit.log`）。
+每一次回答都記在審計日誌（`~/Library/Application Support/Plume/audit.log`，一行一筆 JSON），
+沒有送出的（畫面上沒有對話框、不是權限請求）也記下原因。`plume send`、交接、廣播也都記在這裡。
 
 ## 5. 交接：把工作交給另一個代理
 
@@ -121,7 +123,8 @@ plume handoffs                                    # 列出交接
 
 「交接」分頁最上面是這次並行執行：每個代理一列（狀態、測試、變更的檔案與行數、用時、它的回覆）。
 做完後可以前往它的終端看、**採用**一個（把它的變更套到原本的工作目錄；套不上就什麼都不改），
-最後**清掉 worktree**（還沒採用就清會再問一次）。
+最後**清掉 worktree**（還沒採用就清會再問一次；還有終端開在 worktree 裡時會先告訴你是哪幾個，
+關掉它們再清，或加 `--force` 照清）。
 
 ```sh
 plume divisi 加上分頁 API --agents claude,codex --wait   # 在 Plume 的終端裡；等全部做完，印出比較
@@ -193,7 +196,8 @@ scrollback = 10000
 | 狀態列：「磁碟滿了：終端的回滾與交接存不下來」 | 終端照常可以用，只是 plumed 重啟後會少掉最近的內容。清出空間後會自己恢復。 |
 | 狀態列：「沒有權限寫入／開啟資料庫」 | `~/Library/Application Support/Plume/plume.db` 不能寫（檔案被鎖、擁有者不對）。修好權限後重啟 plumed。 |
 | 代理一直顯示「空閒」或狀態不對 | 沒裝 hook、或 hook 是舊版：`plume integrate claude`（或 `codex`），Codex 要重新信任 hook。 |
-| 交接給新的 Codex 卡住 | Codex 啟動時的更新、信任或 hook 審查對話框在等你：到那個終端回答。 |
+| 交接給新的 Codex 停在啟動畫面 | Codex 啟動時的更新、資料夾信任或 hook 審查對話框在等你：那個終端會顯示「等你」並通知你，到終端裡回答（Plume 不替你回答）。 |
+| Codex 裡執行的 `plume`（例如不給 ID 的 `plume cue`）說「認不出這是哪個終端」 | Codex 在共用的背景服務裡跑命令，同一個資料夾裡又有不只一個 Codex 時分不出是哪個：指名終端 ID（`plume ls` 看）。 |
 | 從 Finder 開 Plume，終端裡中文亂碼 | 這個版本已經修正（沒有 LANG 時照系統語言補上 UTF-8）；若仍有問題，在 shell 設定裡設 `LANG`。 |
 
 log 在 `~/Library/Application Support/Plume/plumed.log`；`PLUME_LOG=debug` 看更多。

@@ -315,6 +315,38 @@ fn lanes_run_in_their_own_worktrees_and_one_is_adopted() {
     .to_string();
     assert!(err.contains("已經採用了 claude"), "{err}");
 
+    // 代理做完後終端還開著（停在 worktree 裡的 shell）：不清，說是哪幾個終端。
+    let lanes = [session(run.lanes[0].handoff), session(run.lanes[1].handoff)];
+    let err = act(&mut c, run.id, RunAction::Clean { force: false })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(&format!("終端 {}（claude）", lanes[0]))
+            && err.contains(&format!("終端 {}（codex）", lanes[1]))
+            && err.contains("--force"),
+        "{err}"
+    );
+    assert!(repo.join(".plume/worktrees/p-1-claude").is_dir());
+    // 關掉它們再清。
+    for s in lanes {
+        c.call(Request::Kill { session: s }).unwrap();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let Response::Sessions { sessions } = c.call(Request::List).unwrap() else {
+            panic!()
+        };
+        if sessions
+            .iter()
+            .filter(|x| lanes.contains(&x.id))
+            .all(|x| x.exit_code.is_some())
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "lanes never exited");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
     // 清掉：worktree、分支、空的 .plume 都不在了。
     let cleaned = act(&mut c, run.id, RunAction::Clean { force: false }).unwrap();
     assert!(cleaned.cleaned);

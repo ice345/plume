@@ -181,6 +181,10 @@ pub enum Request {
         client: String,
     },
     Ping,
+    /// 呼叫者在哪個終端（`plume` 沒有指名終端時）。plumed 從呼叫者的程序往上找；
+    /// 環境裡的 `PLUME_TERMINAL` 不一定可靠（Codex 在共用的背景服務裡跑工具，環境是服務啟動時的）。
+    /// 舊版 plumed 不認得這個呼叫：客戶端改用環境變數。
+    Whoami,
     /// 列出所有會話。
     List,
     /// 開一個新會話。
@@ -323,6 +327,15 @@ pub enum Response {
         storage: Option<String>,
     },
     Pong,
+    Whoami {
+        /// 找到的終端。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<u64>,
+        /// 呼叫者不在任何終端裡，而是在這個代理共用的背景服務裡（例如 `codex app-server`）：
+        /// 這時環境裡的 `PLUME_TERMINAL` 不能信。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shared: Option<String>,
+    },
     Sessions {
         sessions: Vec<SessionInfo>,
     },

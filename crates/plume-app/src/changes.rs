@@ -3,7 +3,8 @@
 //! 變更：焦點終端所在的 git 工作目錄相對 HEAD 的變更（plumed 算，`Request::Changes`），
 //! 依檔案列出記號、路徑與增刪行數。點一個檔案打開它的 diff：詳情欄變寬，
 //! 每行有舊、新行號，新增與刪除用終端主題的綠與紅底色，另加左側色條與 + / − 記號（不只靠顏色）。
-//! 很長的 diff 用 `uniform_list`，只畫看得見的行。
+//! 很長的 diff 用 `uniform_list`，只畫看得見的行；長的行可以左右捲動。程式碼依副檔名輕量上色
+//! （註解、字串、數字、關鍵字，見 `highlight`）。
 //!
 //! 變更來自 plumed：Windows 的 daemon 在 M2-07，在那之前這裡只畫空的狀態。
 #![cfg_attr(not(unix), allow(dead_code))]
@@ -12,9 +13,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, Hsla, SharedString, Window, div, prelude::*, px,
-    uniform_list,
+    AnyElement, App, ClickEvent, FontWeight, HighlightStyle, Hsla, ListHorizontalSizingBehavior,
+    SharedString, StyledText, Window, div, prelude::*, px, uniform_list,
 };
+
+use crate::highlight::{self, Tok};
 use plume_git::{Changes, FileDiff, LineKind, Status};
 use plume_kit::plume_theme::UiTokens;
 use plume_kit::plume_theme::fonts;
@@ -54,25 +57,43 @@ pub enum Row {
         old: Option<u32>,
         new: Option<u32>,
         text: SharedString,
+        /// 上色的範圍（位元組）。
+        spans: Vec<(std::ops::Range<usize>, Tok)>,
     },
 }
 
 /// 把 diff 攤平成一行一列（區塊標頭也是一列）。
 pub fn flatten(d: &FileDiff) -> Vec<Row> {
     let mut out = Vec::new();
+    let lang = highlight::lang_for(&d.path);
     for h in &d.hunks {
+        // 舊、新兩邊各自記住跨行的狀態（區塊註解、多行字串）；上下文兩邊都有。
+        let (mut old_st, mut new_st) = (highlight::State::default(), highlight::State::default());
         let head = format!(
             "@@ −{},{} +{},{} @@ {}",
             h.old_start, h.old_lines, h.new_start, h.new_lines, h.section
         );
         out.push(Row::Hunk(head.trim_end().to_owned().into()));
         for l in &h.lines {
+            // tab 在等寬字裡畫成四格。
+            let text = l.text.replace('\t', "    ");
+            let spans = match lang {
+                None => Vec::new(),
+                Some(lang) => match l.kind {
+                    LineKind::Add => highlight::line(lang, &mut new_st, &text),
+                    LineKind::Del => highlight::line(lang, &mut old_st, &text),
+                    LineKind::Context => {
+                        highlight::line(lang, &mut old_st, &text);
+                        highlight::line(lang, &mut new_st, &text)
+                    }
+                },
+            };
             out.push(Row::Line {
                 kind: l.kind,
                 old: l.old,
                 new: l.new,
-                // tab 在等寬字裡畫成四格。
-                text: l.text.replace('\t', "    ").into(),
+                text: text.into(),
+                spans,
             });
         }
     }
@@ -359,6 +380,26 @@ fn diff_lines(rows: Rc<Vec<Row>>, t: &UiTokens, term: &TerminalTheme) -> impl In
         .unwrap_or(1);
     let digits = widest.to_string().len().max(2) as f32;
     let num_w = px(digits * 7.5 + 10.0);
+    // 最長的一行決定寬度（左右捲動）。
+    let longest = rows
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, r)| match r {
+            Row::Hunk(t) | Row::Line { text: t, .. } => t.chars().count(),
+        })
+        .map(|(i, _)| i);
+    let palette = [term.secondary, term.ansi[6], term.ansi[3], term.ansi[5]];
+    let style = move |tok: &Tok| HighlightStyle {
+        color: Some(
+            palette[match tok {
+                Tok::Comment => 0,
+                Tok::Str => 1,
+                Tok::Num => 2,
+                Tok::Keyword => 3,
+            }],
+        ),
+        ..Default::default()
+    };
     uniform_list("diff-lines", n, move |range, _, _| {
         range
             .map(|i| match &rows[i] {
@@ -377,6 +418,7 @@ fn diff_lines(rows: Rc<Vec<Row>>, t: &UiTokens, term: &TerminalTheme) -> impl In
                     old,
                     new,
                     text,
+                    spans,
                 } => {
                     let (bg, mark, bar) = match kind {
                         LineKind::Add => (Some(add_bg), "+", Some(green)),
@@ -417,18 +459,19 @@ fn diff_lines(rows: Rc<Vec<Row>>, t: &UiTokens, term: &TerminalTheme) -> impl In
                                 .child(mark),
                         )
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_color(ink)
-                                .child(text.clone()),
+                            div().flex_grow(1.0).pr(px(12.0)).text_color(ink).child(
+                                StyledText::new(text.clone()).with_highlights(
+                                    spans.iter().map(|(r, t)| (r.clone(), style(t))),
+                                ),
+                            ),
                         )
                         .into_any_element()
                 }
             })
             .collect()
     })
+    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+    .with_width_from_item(longest)
     .flex_1()
     .font_family(fonts::MONO)
     .text_size(px(12.0))
@@ -457,6 +500,7 @@ mod tests {
                     old,
                     new,
                     text,
+                    ..
                 } => format!("{kind:?} {old:?} {new:?} {text}"),
             })
             .collect();

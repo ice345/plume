@@ -9,6 +9,36 @@ start = ["codex", "{prompt}"]
 readonly = ["--sandbox", "read-only"]
 # 錯誤印在畫面上的樣子（只看最後 30 行）：「■ The 'x' model is not supported …」。
 error = '(?m)^■ (?P<detail>\S.*)$'
+# Codex 在共用的背景服務（`codex app-server`）裡跑 shell 工具與 hook，環境是服務啟動時的：
+# 它們裡面的 `plume` 不能信環境裡的 PLUME_TERMINAL（plumed 改看前景程序與工作目錄）。
+service = true
+
+# 啟動時的對話框（文字取自 Codex 0.178 的執行檔）：交給新的 Codex 時它會停在這裡等人回答，
+# 以前 Plume 看不出來，交接就默默停著。認成「等你（問題）」：通知你、提示列寫出來；
+# Plume 不替你回答（信任資料夾、信任 hook、更新都是你的決定）。
+[[rules]]
+state = "blocked"
+reason = "question"
+tail = 40
+all = ['Trust this folder\?', '(?i)\bTrust and continue\b']
+none = ['(?i)\([^()\n]*esc to interrupt[^()\n]*\)']
+detail = "Codex 問要不要信任這個資料夾（Trust this folder?）"
+
+[[rules]]
+state = "blocked"
+reason = "question"
+tail = 40
+all = ['(?i)\bhooks? (need|needs) review\b', '(?i)\bTrust all and continue\b']
+none = ['(?i)\([^()\n]*esc to interrupt[^()\n]*\)']
+detail = "Codex 要你審查新的或改過的 hook（Hooks need review）"
+
+[[rules]]
+state = "blocked"
+reason = "question"
+tail = 40
+all = ['Update available!', '(?i)\bSkip until next version\b']
+none = ['(?i)\([^()\n]*esc to interrupt[^()\n]*\)']
+detail = "Codex 問要不要更新（Update available）"
 
 [[rules]]
 state = "blocked"

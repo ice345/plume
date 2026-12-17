@@ -16,6 +16,7 @@
 mod changes;
 mod cli;
 mod handoffs;
+mod highlight;
 #[cfg(unix)]
 mod settings;
 #[cfg(unix)]

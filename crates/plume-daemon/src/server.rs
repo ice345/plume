@@ -599,21 +599,10 @@ impl State {
     /// 還沒對上的會話見 [`State::reporter_by_screen`]。
     fn reporter(&self, peer: Option<u32>, report: &Report) -> Option<u64> {
         let entries = self.entries();
-        if let Some(pid) = peer {
-            let roots: HashMap<u32, u64> = entries
-                .iter()
-                .filter_map(|(id, e)| Some((e.session.status().pid?, *id)))
-                .collect();
-            let mut p = pid;
-            for _ in 0..64 {
-                if let Some(&id) = roots.get(&p) {
-                    return Some(id);
-                }
-                match plume_pty::process_parent(p) {
-                    Some(up) if up > 1 && up != p => p = up,
-                    _ => break,
-                }
-            }
+        if let Some(pid) = peer
+            && let (Some(id), _) = self.ancestry(&entries, pid)
+        {
+            return Some(id);
         }
         let agent_session = report.agent_session.as_deref()?;
         entries
@@ -629,6 +618,98 @@ impl State {
                     == Some(agent_session)
             })
             .map(|(id, _)| *id)
+    }
+
+    /// 從程序 `pid` 往上找：第一個是哪個終端的程序（終端 ID）；沒有的話，路上經過的、有共用背景服務的
+    /// 代理程序（不在任何終端裡的這種程序就是它的服務，例如 `codex app-server`）。Claude Code 在自己的
+    /// 程序裡跑工具：在 tmux 裡時它也不在終端的程序樹裡，但環境變數是對的，不算。
+    fn ancestry(&self, entries: &[(u64, Arc<Entry>)], pid: u32) -> (Option<u64>, Option<String>) {
+        let roots: HashMap<u32, u64> = entries
+            .iter()
+            .filter_map(|(id, e)| Some((e.session.status().pid?, *id)))
+            .collect();
+        let mut agent = None;
+        let mut p = pid;
+        for _ in 0..64 {
+            if let Some(&id) = roots.get(&p) {
+                return (Some(id), None);
+            }
+            if agent.is_none() {
+                agent = plume_pty::process_name(p)
+                    .and_then(|n| self.detector.by_process(&n))
+                    .filter(|m| m.has_service())
+                    .map(|m| m.name.clone());
+            }
+            match plume_pty::process_parent(p) {
+                Some(up) if up > 1 && up != p => p = up,
+                _ => break,
+            }
+        }
+        (None, agent)
+    }
+
+    /// `plume` 沒有指名終端時，呼叫它的程序在哪個終端（`Request::Whoami`）。
+    ///
+    /// 在某個終端的程序樹裡就是那個終端。不在的話：
+    /// - 在代理共用的背景服務裡（Codex 的工具在 `codex app-server` 裡跑，環境是服務啟動時的）：
+    ///   前景是這個代理、呼叫者的工作目錄在它的工作目錄裡的終端，最近的只有一個時就是它；
+    ///   找不到或不只一個就說不知道（`shared` 告訴客戶端環境變數不能信）。
+    /// - 其他（tmux、nohup 等脫離了終端的程序）：不知道，客戶端照環境變數。
+    fn whoami(&self, peer: Option<u32>) -> Response {
+        let unknown = Response::Whoami {
+            session: None,
+            shared: None,
+        };
+        let Some(pid) = peer else {
+            return unknown;
+        };
+        let entries = self.entries();
+        let (found, agent) = self.ancestry(&entries, pid);
+        if found.is_some() {
+            return Response::Whoami {
+                session: found,
+                shared: None,
+            };
+        }
+        let Some(agent) = agent else {
+            return unknown;
+        };
+        let canon = |d: std::path::PathBuf| std::fs::canonicalize(d).ok();
+        let cwd = plume_pty::process_cwd(pid).and_then(canon);
+        let manifest = self.detector.manifest(&agent);
+        let mut near: Vec<(usize, u64)> = match (manifest, cwd) {
+            (Some(m), Some(cwd)) => entries
+                .iter()
+                .filter_map(|(id, e)| {
+                    let st = e.session.status();
+                    if st.pending
+                        || st.exit_code.is_some()
+                        || !st
+                            .foreground_name
+                            .as_deref()
+                            .is_some_and(|n| m.is_process(n))
+                    {
+                        return None;
+                    }
+                    let dir = st
+                        .foreground
+                        .and_then(plume_pty::process_cwd)
+                        .and_then(canon)?;
+                    cwd.starts_with(&dir)
+                        .then(|| (dir.components().count(), *id))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        near.sort_unstable_by_key(|n| std::cmp::Reverse(n.0));
+        let session = match near.as_slice() {
+            [(depth, id), rest @ ..] if rest.first().is_none_or(|r| r.0 < *depth) => Some(*id),
+            _ => None,
+        };
+        Response::Whoami {
+            session,
+            shared: Some(agent),
+        }
     }
 
     /// 還沒對上終端的代理會話送出了指示（阻塞：要看畫面）：前景是這個代理、工作目錄相同、
@@ -824,8 +905,22 @@ impl State {
     ///
     /// 必須指名請求；送按鍵之前確認畫面上真的是那個代理的權限對話框（檢測清單），
     /// 不是就不送（例如使用者已經在終端裡回答了、或對話框長得不一樣）。送出後寫入審計日誌，
-    /// 等一下再看畫面：對話框還在就告訴呼叫者。
+    /// 等一下再看畫面：對話框還在就告訴呼叫者。沒有送出的（不是權限請求、畫面上沒有對話框等）
+    /// 也記一筆，寫明原因。
     fn answer(self: &Arc<Self>, request: &str, allow: bool) -> Result<Response> {
+        let result = self.answer_inner(request, allow);
+        if let Err(err) = &result {
+            self.audit(&serde_json::json!({
+                "at": now_ms(),
+                "action": if allow { "approve" } else { "deny" },
+                "request": request,
+                "refused": format!("{err:#}"),
+            }));
+        }
+        result
+    }
+
+    fn answer_inner(self: &Arc<Self>, request: &str, allow: bool) -> Result<Response> {
         let (id, e, status) = {
             let sessions = self.sessions.lock().unwrap();
             sessions
@@ -909,6 +1004,52 @@ impl State {
             session: id,
             closed,
         })
+    }
+
+    /// 還開著、而且（shell 或前景程式的）工作目錄在 `dirs` 的某一個裡面的終端：(終端, 那個資料夾)。
+    fn terminals_in(&self, dirs: &[PathBuf]) -> Vec<(u64, PathBuf)> {
+        let canon = |d: &Path| std::fs::canonicalize(d).ok();
+        let dirs: Vec<(PathBuf, &PathBuf)> =
+            dirs.iter().filter_map(|d| Some((canon(d)?, d))).collect();
+        self.entries()
+            .into_iter()
+            .filter_map(|(id, e)| {
+                let st = e.session.status();
+                if st.pending || st.exit_code.is_some() {
+                    return None;
+                }
+                [st.pid, st.foreground]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(plume_pty::process_cwd)
+                    .filter_map(|d| canon(&d))
+                    .find_map(|cwd| {
+                        dirs.iter()
+                            .find(|(real, _)| cwd.starts_with(real))
+                            .map(|(_, d)| (id, (*d).clone()))
+                    })
+            })
+            .collect()
+    }
+
+    /// `plume send`：沒有接上會話的客戶端送進去的輸入（記進審計日誌）。
+    fn send_input(&self, session: u64, client: &str, peer: Option<u32>, bytes: Vec<u8>) {
+        let Ok(e) = self.entry(session) else {
+            return;
+        };
+        let from = peer.and_then(|pid| self.ancestry(&self.entries(), pid).0);
+        let text = String::from_utf8_lossy(&bytes);
+        let clipped: String = text.chars().take(2000).collect();
+        self.audit(&serde_json::json!({
+            "at": now_ms(),
+            "action": "send",
+            "session": session,
+            "from": from,
+            "client": client,
+            "bytes": bytes.len(),
+            "text": clipped,
+        }));
+        e.session.input(bytes);
     }
 
     /// 審計日誌：socket 旁的 `audit.log`，一行一筆 JSON（0600）。
@@ -1523,8 +1664,10 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     }
                     if let Some(a) = attached.get(&session.0) {
                         let _ = a.control.send(ClientMessage::Input(bytes));
-                    } else if let Ok(e) = state.entry(session.0) {
-                        e.session.input(bytes);
+                    } else {
+                        // 沒有接上就送：`plume send`（GUI 的輸入走接上的連線）。
+                        let who = client.as_deref().unwrap_or("");
+                        state.send_input(session.0, who, peer, bytes);
                     }
                     continue;
                 }
@@ -1641,6 +1784,7 @@ fn handle(
         Request::Hello { .. } => bail!("已經握手過了"),
         Request::Shutdown => unreachable!("handled by the caller"),
         Request::Ping => Response::Pong,
+        Request::Whoami => state.whoami(peer),
         Request::List => Response::Sessions {
             sessions: state.list(),
         },

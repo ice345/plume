@@ -914,9 +914,42 @@ mod unix {
             })
     }
 
-    /// 這個程序所在的 Plume 終端（plumed 給終端裡的程式設定的 `PLUME_TERMINAL`）。
-    fn own_terminal() -> Option<u64> {
+    /// 環境裡的 `PLUME_TERMINAL`（plumed 給終端裡的程式設定的）。
+    fn env_terminal() -> Option<u64> {
         std::env::var("PLUME_TERMINAL").ok()?.trim().parse().ok()
+    }
+
+    /// 這個程序所在的 Plume 終端；不在 Plume 的終端裡（沒有 `PLUME_TERMINAL`）是 None。
+    ///
+    /// 環境變數可能是別的終端留下的：Codex 在共用的背景服務裡跑工具，環境是服務啟動時的。
+    /// 所以先問 plumed（它從這個程序往上找）；它認不出、而且這是代理共用的背景服務時就報錯、
+    /// 請呼叫者指名，不拿可能不對的終端去交接或回報。
+    fn own_terminal() -> Result<Option<u64>, Failure> {
+        let Some(env) = env_terminal() else {
+            return Ok(None);
+        };
+        let Ok(mut c) = connect() else {
+            return Ok(Some(env));
+        };
+        match c.call(Request::Whoami) {
+            Ok(Response::Whoami {
+                session: Some(id), ..
+            }) => Ok(Some(id)),
+            Ok(Response::Whoami {
+                session: None,
+                shared: Some(agent),
+            }) => Err(usage(format!(
+                "認不出這是哪個終端：這個命令在 {agent} 共用的背景服務裡執行，\
+                 環境裡的 PLUME_TERMINAL={env} 可能是別的終端留下的。指名終端 ID（plume ls 看）"
+            ))),
+            // 舊版 plumed 不認得這個呼叫；或程序脫離了終端（tmux、nohup）：照環境變數。
+            _ => Ok(Some(env)),
+        }
+    }
+
+    /// 自己的終端；不在 Plume 的終端裡就是用法錯誤（要指名 `what`）。
+    fn need_own(what: &str) -> Result<u64, Failure> {
+        own_terminal()?.ok_or_else(|| usage(format!("需要{what}（不在 Plume 的終端裡）")))
     }
 
     fn report(args: &[String]) -> Result<i32, Failure> {
@@ -940,7 +973,7 @@ mod unix {
         )?;
         let id = match p.positional.first() {
             Some(_) => p.session()?,
-            None => own_terminal().ok_or_else(|| usage("需要會話 ID（不在 Plume 的終端裡）"))?,
+            None => need_own("會話 ID")?,
         };
         let parse_with = |flag: &str, f: &dyn Fn(&str) -> bool| -> Result<(), Failure> {
             match p.value(flag) {
@@ -991,10 +1024,7 @@ mod unix {
     fn session_or_own(positional: &[String]) -> Result<(u64, &[String]), Failure> {
         match positional.first().map(|a| a.parse::<u64>()) {
             Some(Ok(id)) => Ok((id, &positional[1..])),
-            _ => Ok((
-                own_terminal().ok_or_else(|| usage("需要會話 ID（不在 Plume 的終端裡）"))?,
-                positional,
-            )),
+            _ => Ok((need_own("會話 ID")?, positional)),
         }
     }
 
@@ -1129,9 +1159,7 @@ mod unix {
             ],
         )?;
         let from = match p.positional.as_slice() {
-            [] => {
-                own_terminal().ok_or_else(|| usage("需要交出者的會話 ID（不在 Plume 的終端裡）"))?
-            }
+            [] => need_own("交出者的會話 ID")?,
             [id] => id
                 .parse()
                 .map_err(|_| usage(format!("會話 ID 要是數字：{id}")))?,
@@ -1369,11 +1397,7 @@ mod unix {
         )?;
         let (from, rest) = match p.positional.first().map(|a| a.parse::<u64>()) {
             Some(Ok(id)) => (id, &p.positional[1..]),
-            _ => (
-                own_terminal()
-                    .ok_or_else(|| usage("需要來源終端的會話 ID（不在 Plume 的終端裡）"))?,
-                p.positional.as_slice(),
-            ),
+            _ => (need_own("來源終端的會話 ID")?, p.positional.as_slice()),
         };
         let task = match p.value("--task") {
             Some(t) if !rest.is_empty() => {
@@ -1669,8 +1693,10 @@ mod unix {
                 .collect::<Result<Vec<_>, _>>()?,
             None => Vec::new(),
         };
+        // 發的人只是標示：認不出是哪個終端就不寫。
+        let from = own_terminal().ok().flatten();
         let spec = |dry_run| plume_ipc::BroadcastSpec {
-            from: own_terminal(),
+            from,
             to: to.clone(),
             agent: p.value("--agent").map(str::to_owned),
             text: text.clone(),
@@ -1942,7 +1968,7 @@ mod unix {
         // 就什麼都不做）。Codex 在共用的背景服務裡跑 hook，環境是服務啟動時的（可能是別的終端，
         // 也可能沒有）：不指名，由 plumed 依代理的會話 ID、工作目錄與畫面上的指示找。
         let session = match agent {
-            plume_agents::hooks::Agent::Claude => match own_terminal() {
+            plume_agents::hooks::Agent::Claude => match env_terminal() {
                 Some(id) => Some(id),
                 None => return Ok(code::OK),
             },

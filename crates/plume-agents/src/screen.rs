@@ -30,6 +30,9 @@ struct ManifestToml {
     readonly: Vec<String>,
     /// 代理把錯誤印在畫面上的樣子（擷取群組 `detail` 是錯誤內容）。
     error: Option<String>,
+    /// 代理在共用的背景服務裡跑工具與 hook（環境是服務啟動時的，不是終端的）。
+    #[serde(default)]
+    service: bool,
     #[serde(default)]
     rules: Vec<RuleToml>,
 }
@@ -49,6 +52,8 @@ struct RuleToml {
     none: Vec<String>,
     approve: Option<String>,
     deny: Option<String>,
+    /// 沒有 `detail` 擷取群組時的請求內容（畫面上的字是英文、或不好擷取時）。
+    detail: Option<String>,
 }
 
 fn default_tail() -> usize {
@@ -65,6 +70,7 @@ struct Rule {
     none: Vec<Regex>,
     approve: Option<String>,
     deny: Option<String>,
+    detail: Option<String>,
 }
 
 #[derive(Debug)]
@@ -76,6 +82,7 @@ pub struct Manifest {
     start: Vec<String>,
     readonly: Vec<String>,
     error: Option<Regex>,
+    service: bool,
     rules: Vec<Rule>,
 }
 
@@ -151,6 +158,7 @@ impl Manifest {
                     none: compile(&r.none, &what)?,
                     approve: r.approve.clone(),
                     deny: r.deny.clone(),
+                    detail: r.detail.clone(),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -182,8 +190,15 @@ impl Manifest {
             },
             name: m.name,
             processes: m.processes,
+            service: m.service,
             rules,
         })
+    }
+
+    /// 代理在共用的背景服務裡跑工具與 hook（清單的 `service = true`）：服務程序不在任何終端裡，
+    /// 它的環境（`PLUME_TERMINAL`）是服務啟動時的。
+    pub fn has_service(&self) -> bool {
+        self.service
     }
 
     /// 接回某個會話的命令列（argv）；清單沒寫、或會話 ID 不像會話 ID 時是 None。
@@ -258,7 +273,8 @@ impl Manifest {
                 .chain(&r.any)
                 .find_map(|p| p.captures(&tail)?.name("detail"))
                 .map(|m| m.as_str().trim().to_owned())
-                .filter(|d| !d.is_empty());
+                .filter(|d| !d.is_empty())
+                .or_else(|| r.detail.clone());
             return Some(Detection {
                 agent: self.name.clone(),
                 state: r.state,
@@ -330,9 +346,12 @@ impl Detector {
 
     /// 前景程序是不是某個清單認得的代理。
     pub fn knows_process(&self, process: &str) -> bool {
-        self.manifests
-            .iter()
-            .any(|m| m.processes.iter().any(|x| x == process))
+        self.by_process(process).is_some()
+    }
+
+    /// 這個程序名是哪個代理。
+    pub fn by_process(&self, process: &str) -> Option<&Manifest> {
+        self.manifests.iter().find(|m| m.is_process(process))
     }
 }
 
@@ -347,6 +366,9 @@ mod tests {
         assert!(d.manifest("codex").is_some());
         assert!(d.knows_process("claude"));
         assert!(!d.knows_process("zsh"));
+        // 只有 Codex 在共用的背景服務裡跑工具。
+        assert!(d.by_process("codex").unwrap().has_service());
+        assert!(!d.by_process("claude").unwrap().has_service());
     }
 
     #[test]
@@ -391,6 +413,31 @@ all = ['busy']
             Manifest::parse("name = \"x\"\n[[rules]]\nstate = \"idle\"\nall = ['(']\n").is_err()
         );
         assert!(Manifest::parse("name = \"x\"\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn codex_startup_dialogs_wait_for_you() {
+        let d = Detector::builtin();
+        let codex = d.manifest("codex").unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("manifests/samples/codex");
+        for (file, words) in [
+            ("startup-trust.txt", "信任這個資料夾"),
+            ("startup-hooks.txt", "審查"),
+            ("startup-update.txt", "更新"),
+        ] {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            let screen = text.split_once('\n').unwrap().1;
+            let got = codex.detect(screen).unwrap();
+            assert_eq!(
+                (got.state, got.reason),
+                (AgentState::Blocked, Some(BlockReason::Question)),
+                "{file}"
+            );
+            // 沒有擷取群組：用規則寫好的說明。
+            assert!(got.detail.as_deref().unwrap().contains(words), "{file}");
+            // 不是權限對話框：plume approve 不會送按鍵。
+            assert!(got.approve.is_none() && got.deny.is_none());
+        }
     }
 
     #[test]

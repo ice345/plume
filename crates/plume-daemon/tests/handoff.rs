@@ -263,6 +263,17 @@ fn a_review_is_pasted_into_an_open_agent_and_its_answer_comes_back() {
         "{pasted:?}"
     );
     assert!(pasted.contains("## 任務\n審閱登入的修改\n"), "{pasted:?}");
+    // 送出的交接記進審計日誌（socket 旁的 audit.log）。
+    let audit = std::fs::read_to_string(dir.join("audit.log")).unwrap();
+    let entry: serde_json::Value = serde_json::from_str(audit.trim()).unwrap();
+    assert_eq!(entry["action"], "handoff");
+    assert_eq!(entry["handoff"], "h-1");
+    assert_eq!(
+        (entry["from"].as_u64(), entry["to"].as_u64()),
+        (Some(from), Some(to))
+    );
+    assert_eq!(entry["task"], "審閱登入的修改");
+    assert_eq!(entry["permission"], "read_only");
 
     hook(&mut c, to, "codex", AgentState::Working, None);
     wait_handoff(&mut c, 1, "running", |h| h.state == State::Running);

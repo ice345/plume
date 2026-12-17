@@ -435,6 +435,25 @@ impl State {
                 if run.adopted.is_none() && !force {
                     bail!("還沒有採用任何一個：清掉會丟掉每個 lane 的變更（確定的話加 --force）");
                 }
+                // 代理做完了，終端通常還開著（停在 worktree 裡的 shell）：拿掉資料夾會讓它們停在
+                // 不存在的地方，那裡的代理也會壞掉。先說，加 --force 才照清。
+                let worktrees: Vec<PathBuf> =
+                    run.lanes.iter().map(|l| l.worktree.clone()).collect();
+                let open = self.terminals_in(&worktrees);
+                if !open.is_empty() && !force {
+                    let list: Vec<String> = open
+                        .iter()
+                        .map(|(id, dir)| {
+                            let lane = run.lanes.iter().find(|l| &l.worktree == dir);
+                            format!("終端 {id}（{}）", lane.map_or("?", |l| l.name.as_str()))
+                        })
+                        .collect();
+                    bail!(
+                        "{} 還開在 worktree 裡：先關掉（⌘W 或 plume kill ID），\
+                         或加 --force 照清（那些終端會停在已經不存在的資料夾）",
+                        list.join("、")
+                    );
+                }
                 let mut errors = Vec::new();
                 for l in &run.lanes {
                     if l.worktree.exists()

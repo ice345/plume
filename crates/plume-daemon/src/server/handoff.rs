@@ -368,6 +368,25 @@ impl State {
         }
     }
 
+    /// 交接送出時記進審計日誌（每一次送出：重試也記）。
+    fn audit_handoff(&self, h: &Handoff, to: u64) {
+        let task: String = h.task.chars().take(2000).collect();
+        self.audit(&serde_json::json!({
+            "at": now_ms(),
+            "action": "handoff",
+            "handoff": format!("h-{}", h.id),
+            "attempt": h.attempt,
+            "from": h.from.session,
+            "to": to,
+            "agent": match &h.to {
+                Target::New { agent } => Some(agent.as_str()),
+                Target::Terminal { .. } => None,
+            },
+            "permission": h.permission,
+            "task": task,
+        }));
+    }
+
     fn paste_handoff(&self, h: &Handoff, session: u64) -> Result<()> {
         let e = self
             .entry(session)
@@ -402,6 +421,7 @@ impl State {
         if !sent {
             return Ok(());
         }
+        self.audit_handoff(h, session);
         e.session.input(paste_bytes(&text));
         std::thread::sleep(SUBMIT_DELAY);
         e.session.input(b"\r".to_vec());
@@ -460,6 +480,7 @@ impl State {
             rows: size.map_or(30, |s| s.rows),
             ..Default::default()
         })?;
+        self.audit_handoff(h, session);
         self.update_handoff(h.id, |x| x.sent(session, now_ms()).is_ok());
         Ok(())
     }

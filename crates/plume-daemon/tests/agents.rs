@@ -350,12 +350,33 @@ fn approve_checks_the_screen_before_sending_keys() {
         }
     );
     assert_eq!(std::fs::read_to_string(&got).unwrap(), "1");
+    // 審計日誌：沒送出的兩次（寫明原因）、送進終端的 go、送出的允許。
     let audit = std::fs::read_to_string(path.with_file_name("audit.log")).unwrap();
-    assert!(
-        audit.contains("\"action\":\"approve\"") && audit.contains(&format!("\"request\":\"{q}\"")),
+    let entries: Vec<serde_json::Value> = audit
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let actions: Vec<(&str, bool)> = entries
+        .iter()
+        .map(|e| (e["action"].as_str().unwrap(), e.get("refused").is_some()))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            ("approve", true),
+            ("approve", true),
+            ("send", false),
+            ("approve", false)
+        ],
         "{audit}"
     );
-    assert_eq!(audit.lines().count(), 1, "refused answers are not logged");
+    assert!(entries[0]["refused"].as_str().unwrap().contains("沒有看到"));
+    assert_eq!(entries[1]["request"], "q-999");
+    assert_eq!(
+        (entries[2]["session"].as_u64(), entries[2]["text"].as_str()),
+        (Some(s), Some("go\n"))
+    );
+    assert_eq!(entries[3]["request"].as_str(), Some(q.as_str()));
 
     c.call(Request::Shutdown).unwrap();
     server.join().unwrap().unwrap();
