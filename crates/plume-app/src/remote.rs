@@ -36,6 +36,8 @@ struct Inner {
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, mpsc::SyncSender<Reply>>>,
     daemon_pid: u32,
+    /// 連上時 daemon 存不下來的原因（之後的變化經 `Event::Storage`）。
+    storage: Option<String>,
 }
 
 impl Remote {
@@ -44,6 +46,7 @@ impl Remote {
     pub fn connect(socket: &Path, plumed: &Path) -> Result<(Self, async_channel::Receiver<Event>)> {
         let client = plume_ipc::ensure_daemon(socket, plumed, "gui")?;
         let pid = client.daemon_pid;
+        let storage = client.storage.clone();
         let (stream, decoder, early) = client.into_parts();
         let reader = stream.try_clone()?;
         let inner = Arc::new(Inner {
@@ -52,6 +55,7 @@ impl Remote {
             next_id: AtomicU64::new(1_000),
             pending: Mutex::new(HashMap::new()),
             daemon_pid: pid,
+            storage,
         });
         let (ev_tx, ev_rx) = async_channel::unbounded();
         let weak = Arc::downgrade(&inner);
@@ -63,6 +67,11 @@ impl Remote {
 
     pub fn daemon_pid(&self) -> u32 {
         self.0.daemon_pid
+    }
+
+    /// 連上時 daemon 存不下來的原因。
+    pub fn storage(&self) -> Option<String> {
+        self.0.storage.clone()
     }
 
     /// 呼叫並等回覆（本機 socket，通常不到 1 ms）。

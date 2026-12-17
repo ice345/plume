@@ -12,4 +12,6 @@ pub mod launchagent;
 #[cfg(unix)]
 mod server;
 #[cfg(unix)]
+mod storage;
+#[cfg(unix)]
 pub use server::{BindError, Daemon};

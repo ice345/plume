@@ -208,6 +208,13 @@ impl Store {
         Self::init(conn)
     }
 
+    /// 測試用：資料庫最多長到這麼多頁（每頁 4 KB），再寫就和磁碟滿了一樣失敗（SQLITE_FULL）。
+    #[doc(hidden)]
+    pub fn limit_pages(&self, pages: u32) -> Result<()> {
+        self.conn.pragma_update(None, "max_page_count", pages)?;
+        Ok(())
+    }
+
     /// 測試用：只在記憶體裡。
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)

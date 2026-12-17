@@ -31,7 +31,7 @@ mod client;
 pub use client::{Client, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -318,6 +318,9 @@ pub enum Response {
         proto: u32,
         version: String,
         pid: u32,
+        /// 存不下來的原因（磁碟滿、沒有寫入權限、資料庫打不開）；沒問題是 None。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        storage: Option<String>,
     },
     Pong,
     Sessions {
@@ -493,6 +496,10 @@ pub enum Event {
     Git {
         session: u64,
         git: Option<GitSummary>,
+    },
+    /// 存不存得下來變了（`problem` 是原因；None 是恢復了）。
+    Storage {
+        problem: Option<String>,
     },
 }
 

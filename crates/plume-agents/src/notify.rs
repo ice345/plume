@@ -3,6 +3,8 @@
 //! - 「等你」（新的請求）立即通知，不進合併。
 //! - 完成、出錯：2.4 秒內發生的合併成一則（從第一個開始算）。
 //! - 同一個請求不重複通知；離開等你之後再進來、換了請求才再通知。
+//! - 代理在工作中、等你時不見了（崩潰、被中斷、終端結束）：和完成、出錯一起合併通知。
+//!   正常做完（完成、閒著）之後離開不通知。
 //!
 //! 只有邏輯：送到哪裡（通知中心、Dock）、視窗在前景時要不要送，由呼叫者決定。
 
@@ -37,6 +39,7 @@ pub enum Next {
 struct Known {
     state: AgentState,
     request: Option<String>,
+    agent: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -60,8 +63,15 @@ impl Policy {
             Known {
                 state: status.state,
                 request: status.request.clone(),
+                agent: status.agent.clone(),
             },
         );
+        if status.agent.is_none()
+            && let Some(agent) = &was.agent
+            && matches!(was.state, AgentState::Working | AgentState::Blocked)
+        {
+            return self.coalesce(session, format!("{agent} 在工作中結束了"), now);
+        }
         match status.state {
             AgentState::Blocked
                 if was.request != status.request || was.state != AgentState::Blocked =>
@@ -86,14 +96,18 @@ impl Policy {
                         None => format!("{} 出錯了", name(status)),
                     },
                 };
-                // 同一個終端在視窗裡只留最新的一句。
-                self.pending.retain(|(s, _)| *s != session);
-                self.pending.push((session, line));
-                let since = *self.since.get_or_insert(now);
-                Next::FlushAt(since + COALESCE_MS)
+                self.coalesce(session, line, now)
             }
             _ => Next::Nothing,
         }
+    }
+
+    fn coalesce(&mut self, session: u64, line: String, now: u64) -> Next {
+        // 同一個終端在視窗裡只留最新的一句。
+        self.pending.retain(|(s, _)| *s != session);
+        self.pending.push((session, line));
+        let since = *self.since.get_or_insert(now);
+        Next::FlushAt(since + COALESCE_MS)
     }
 
     /// 合併視窗到了：送出合併後的一則（沒有東西或還沒到時間是 None）。
@@ -225,6 +239,35 @@ mod tests {
             p.observe(1, &st("claude", AgentState::Done, None, None), 9000),
             Next::Nothing
         );
+    }
+
+    #[test]
+    fn agents_that_vanish_mid_work_are_reported() {
+        let mut p = Policy::default();
+        let gone = AgentStatus::default();
+        // 工作中不見了（崩潰、被中斷）：通知。
+        p.observe(1, &st("claude", AgentState::Working, None, None), 0);
+        assert_eq!(p.observe(1, &gone, 100), Next::FlushAt(2500));
+        assert_eq!(p.flush(2500).unwrap().title, "claude 在工作中結束了");
+        // 等你時不見了：也通知；徽章跟著少一個。
+        p.observe(
+            2,
+            &st("codex", AgentState::Blocked, Some("q-1"), None),
+            3000,
+        );
+        assert_eq!(p.waiting(), 1);
+        assert!(matches!(p.observe(2, &gone, 3100), Next::FlushAt(_)));
+        assert_eq!(p.waiting(), 0);
+        assert_eq!(p.flush(9000).unwrap().title, "codex 在工作中結束了");
+        // 做完、閒著之後離開：不通知。
+        p.observe(3, &st("claude", AgentState::Done, None, None), 10_000);
+        p.flush(20_000);
+        assert_eq!(p.observe(3, &gone, 20_100), Next::Nothing);
+        p.observe(4, &st("codex", AgentState::Idle, None, None), 20_000);
+        assert_eq!(p.observe(4, &gone, 20_100), Next::Nothing);
+        // 沒有代理的終端一直沒有代理：不通知。
+        assert_eq!(p.observe(5, &gone, 20_200), Next::Nothing);
+        assert_eq!(p.observe(5, &gone, 20_300), Next::Nothing);
     }
 
     #[test]

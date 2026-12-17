@@ -87,6 +87,8 @@ pub struct Daemon {
     record: Option<PathBuf>,
     agent_commands: HashMap<String, String>,
     stall: Duration,
+    /// 測試用：資料庫的頁數上限（模擬磁碟滿）。
+    store_pages: Option<u32>,
 }
 
 struct State {
@@ -98,6 +100,10 @@ struct State {
     events: broadcast::Sender<Event>,
     opts: Options,
     store: Option<Mutex<Store>>,
+    /// 資料庫的路徑（訊息用）。
+    db_path: Option<PathBuf>,
+    /// 存不下來的原因（M5-03）；None 是沒問題。
+    storage: Mutex<Option<String>>,
     workspace: i64,
     /// GUI 的佈局（有資料庫時也存進去）。
     layout: Mutex<Option<String>>,
@@ -273,8 +279,29 @@ impl Entry {
 }
 
 impl State {
-    /// 對資料庫做一件事；沒有資料庫或出錯時記 log、回 None。
+    /// 寫一筆進資料庫；沒有資料庫或出錯時回 None。成功、失敗都更新「存不存得下來」
+    /// （失敗時 log 只在原因變了時記，磁碟滿時不會每幾秒記一次）。
     fn with_store<T>(&self, what: &str, f: impl FnOnce(&Store) -> Result<T>) -> Option<T> {
+        let store = self.store.as_ref()?.lock().unwrap();
+        let result = f(&store);
+        drop(store);
+        match result {
+            Ok(v) => {
+                self.set_storage(None);
+                Some(v)
+            }
+            Err(e) => {
+                let problem = crate::storage::write_problem(self.db_path.as_deref(), what, &e);
+                if self.set_storage(Some(problem)) {
+                    log::warn!("資料庫：{what}失敗：{e:#}");
+                }
+                None
+            }
+        }
+    }
+
+    /// 從資料庫讀；出錯時記 log、回 None（不影響「存不存得下來」）。
+    fn read_store<T>(&self, what: &str, f: impl FnOnce(&Store) -> Result<T>) -> Option<T> {
         let store = self.store.as_ref()?.lock().unwrap();
         match f(&store) {
             Ok(v) => Some(v),
@@ -283,6 +310,23 @@ impl State {
                 None
             }
         }
+    }
+
+    /// 更新「存不存得下來」，變了就告訴客戶端。回傳有沒有變。
+    fn set_storage(&self, problem: Option<String>) -> bool {
+        let mut cur = self.storage.lock().unwrap();
+        if *cur == problem {
+            return false;
+        }
+        match &problem {
+            Some(p) => log::warn!("{p}"),
+            None if cur.is_some() => log::info!("資料庫恢復可以寫入了"),
+            None => {}
+        }
+        *cur = problem.clone();
+        drop(cur);
+        let _ = self.events.send(Event::Storage { problem });
+        true
     }
 
     fn entry(&self, id: u64) -> Result<Arc<Entry>> {
@@ -1236,6 +1280,7 @@ impl Daemon {
                 .map(PathBuf::from),
             agent_commands: HashMap::new(),
             stall: STALL,
+            store_pages: None,
         })
     }
 
@@ -1273,19 +1318,35 @@ impl Daemon {
         self
     }
 
+    /// 測試用：資料庫最多長到這麼多頁，再寫就和磁碟滿了一樣失敗。
+    #[doc(hidden)]
+    pub fn limit_store_pages(mut self, pages: u32) -> Self {
+        self.store_pages = Some(pages);
+        self
+    }
+
     /// 服務到收到 `Shutdown` 或 `stop` 完成為止，結束時刪掉 socket。必須在 tokio 執行環境裡呼叫。
     pub async fn serve(self, stop: impl Future<Output = ()>) -> Result<()> {
         let listener = UnixListener::from_std(self.listener.try_clone()?)?;
         // SAFETY：getuid 沒有前置條件、不會失敗。
         let uid = unsafe { libc::getuid() };
         let (ev_tx, ev_rx) = async_channel::unbounded();
+        let mut storage = None;
         let store = self.store.as_deref().and_then(|p| match Store::open(p) {
-            Ok(s) => Some(s),
+            Ok(s) => {
+                if let Some(n) = self.store_pages
+                    && let Err(e) = s.limit_pages(n)
+                {
+                    log::warn!("{e:#}");
+                }
+                Some(s)
+            }
             Err(e) => {
                 log::error!(
                     "無法開啟資料庫 {}，這次不會保存任何東西：{e:#}",
                     p.display()
                 );
+                storage = Some(crate::storage::open_problem(p, &e));
                 None
             }
         });
@@ -1306,6 +1367,8 @@ impl Daemon {
             events: broadcast::channel(256).0,
             opts: Options::daemon(),
             store: store.map(Mutex::new),
+            db_path: self.store.clone(),
+            storage: Mutex::new(storage),
             workspace,
             layout: Mutex::new(layout),
             stopping: AtomicBool::new(false),
@@ -1482,6 +1545,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                         proto: PROTOCOL,
                         version: env!("CARGO_PKG_VERSION").into(),
                         pid: std::process::id(),
+                        storage: state.storage.lock().unwrap().clone(),
                     })
                 }
                 (None, _) => {

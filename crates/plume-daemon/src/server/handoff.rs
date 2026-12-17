@@ -88,7 +88,7 @@ pub(super) fn paste_bytes(text: &str) -> Vec<u8> {
 impl State {
     /// daemon 啟動時讀回交接單。沒結束的（排隊、已送出、進行中）被這次重啟打斷了：標成失敗。
     pub(super) fn load_handoffs(&self) {
-        let Some((rows, last)) = self.with_store("讀取交接", |s| {
+        let Some((rows, last)) = self.read_store("讀取交接", |s| {
             Ok((s.handoffs(self.workspace)?, s.last_handoff_id()?))
         }) else {
             return;

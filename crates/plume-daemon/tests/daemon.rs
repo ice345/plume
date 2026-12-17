@@ -452,6 +452,61 @@ fn start_fast_saving(path: &Path) -> JoinHandle<anyhow::Result<()>> {
     })
 }
 
+/// M5-03：存不下來（這裡用資料庫的頁數上限模擬磁碟滿）時 daemon 照常跑，客戶端收到
+/// `Event::Storage`，之後連上的客戶端在 hello 的回應裡拿到原因。
+#[test]
+fn a_full_disk_is_reported_to_clients() {
+    let path = temp_socket();
+    let daemon = Daemon::bind(&path)
+        .unwrap()
+        .save_every(Duration::from_millis(100))
+        .limit_store_pages(40);
+    let server = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(daemon.serve(std::future::pending()))
+    });
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    assert_eq!(c.storage, None);
+    // 壓不小的輸出：回滾快照超過上限（40 頁 × 4 KB）。
+    let s = spawn_sh(
+        &mut c,
+        "head -c 600000 /dev/urandom | od -An -tx1 | head -n 20000; echo noisy-done; sleep 30",
+    );
+    let mut v = Viewer::new(&path);
+    v.c.call(Request::Attach { session: s }).unwrap();
+    let problem = v.pump_until(|v| {
+        v.events
+            .iter()
+            .any(|e| matches!(e, plume_ipc::Event::Storage { problem: Some(_) }))
+    });
+    assert!(problem, "沒有收到 Storage 事件：{:?}", v.events);
+    let Some(plume_ipc::Event::Storage { problem: Some(p) }) = v
+        .events
+        .iter()
+        .find(|e| matches!(e, plume_ipc::Event::Storage { .. }))
+        .cloned()
+    else {
+        unreachable!()
+    };
+    assert!(p.starts_with("磁碟滿了"), "{p}");
+    // 終端照常：還在跑、看得到輸出。
+    assert!(v.pump_until(|v| v.text().contains("noisy-done")));
+    let late = plume_ipc::connect(&path, "test").unwrap();
+    assert_eq!(late.storage.as_deref(), Some(p.as_str()));
+    drop(late);
+    assert!(
+        list(&mut c)
+            .iter()
+            .any(|i| i.id == s && i.exit_code.is_none())
+    );
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 fn shutdown(path: &Path, server: JoinHandle<anyhow::Result<()>>) {
     let mut c = plume_ipc::connect(path, "test").unwrap();
     c.call(Request::Shutdown).unwrap();

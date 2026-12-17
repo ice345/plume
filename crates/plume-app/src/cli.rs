@@ -329,7 +329,12 @@ mod unix {
         let p = Parsed::new(args, &[], &["--json"])?;
         // 沒有 daemon 就是沒有會話：不為了列出而啟動它。
         let sessions = match plume_ipc::connect(&plume_ipc::socket_path(), "cli") {
-            Ok(mut c) => list(&mut c)?,
+            Ok(mut c) => {
+                if let Some(problem) = &c.storage {
+                    eprintln!("注意：{problem}");
+                }
+                list(&mut c)?
+            }
             Err(_) => Vec::new(),
         };
         if p.has("--json") {

@@ -54,7 +54,7 @@ impl Runs {
 impl State {
     /// daemon 啟動時讀回並行執行（在讀回交接之後：lane 跟上它的交接）。
     pub(super) fn load_runs(&self) {
-        let Some((rows, last)) = self.with_store("讀取並行執行", |s| {
+        let Some((rows, last)) = self.read_store("讀取並行執行", |s| {
             Ok((s.runs(self.workspace)?, s.last_run_id()?))
         }) else {
             return;

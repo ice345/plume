@@ -413,6 +413,10 @@ pub struct Workbench {
     reconnecting: bool,
     /// 重試幾次都連不上：原因（狀態列，點一下再試）。
     daemon_error: Option<SharedString>,
+    /// plumed 存不下來的原因（磁碟滿、沒有權限）。
+    storage: Option<SharedString>,
+    /// 啟動時連不上 plumed、終端改在 Plume 裡跑的原因。
+    local_reason: Option<SharedString>,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
     /// 每個會話所在的工作目錄相對 HEAD 的變更摘要（plumed 送來；不在倉庫裡的不在表上）。
@@ -493,6 +497,8 @@ impl Workbench {
             daemon_lost: false,
             reconnecting: false,
             daemon_error: None,
+            storage: None,
+            local_reason: None,
             agents: HashMap::new(),
             git_stats: HashMap::new(),
             changes: Default::default(),
@@ -714,6 +720,15 @@ impl Workbench {
 
     /// daemon 的事件：別處關掉的會話，面板跟著拿掉；連線斷了就在狀態列說。
     #[cfg(unix)]
+    /// 啟動時的連線狀態：連不上的原因（終端改在 Plume 裡跑），或連上時 daemon 存不存得下來。
+    #[cfg(unix)]
+    pub fn set_daemon_status(&mut self, local_reason: Option<String>) {
+        self.local_reason = local_reason.map(Into::into);
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            self.storage = r.storage().map(Into::into);
+        }
+    }
+
     pub fn watch_daemon(
         &mut self,
         events: async_channel::Receiver<plume_ipc::Event>,
@@ -764,6 +779,16 @@ impl Workbench {
                 if let plume_ipc::Event::Handoff { handoff } = ev {
                     let alive = this.update(cx, |wb: &mut Workbench, cx| {
                         wb.handoffs.insert(handoff.id, *handoff);
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                if let plume_ipc::Event::Storage { problem } = ev {
+                    let alive = this.update(cx, |wb: &mut Workbench, cx| {
+                        wb.storage = problem.map(Into::into);
                         cx.notify();
                     });
                     if alive.is_err() {
@@ -962,6 +987,7 @@ impl Workbench {
             .iter()
             .map(|p| p.read(cx).session_id().0)
             .collect();
+        self.storage = r.storage().map(Into::into);
         self.spawner.backend = Backend::Daemon(r.clone());
         let mut list = r.list().unwrap_or_else(|e| {
             log::error!("無法列出會話：{e:#}");
@@ -2702,9 +2728,29 @@ impl Workbench {
                         Some(e) => d
                             .cursor_pointer()
                             .on_click(retry)
-                            .child(format!("連不上 plumed（{e}）· 點這裡再試")),
+                            .child(format!("連不上 plumed · 點這裡再試（{e}）")),
                         None => d.child("plumed 連線中斷，重新連線中…"),
                     })
+            }))
+            .children(self.local_reason.clone().map(|why| {
+                div()
+                    .id("local-mode")
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(color(t.color.state_error))
+                    .child(format!(
+                        "終端跑在 Plume 裡，關掉就結束 · 沒有連上 plumed（{why}）"
+                    ))
+            }))
+            .children(self.storage.clone().map(|problem| {
+                div()
+                    .id("storage")
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(color(t.color.state_error))
+                    .child(problem)
             }))
             .children(self.config_note.clone().map(|note| {
                 div()

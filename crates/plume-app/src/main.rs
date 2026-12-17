@@ -89,29 +89,29 @@ pub(crate) fn plumed_path() -> Option<std::path::PathBuf> {
     Some(std::env::current_exe().ok()?.with_file_name("plumed"))
 }
 
-/// 連上 plumed；不該或不能用 daemon 時回 None（會話改在 GUI 程序裡跑）。
+/// 連上 plumed。連不上時回傳原因（終端改在 Plume 裡跑，狀態列會說）；
+/// 量測或 `PLUME_DAEMON=0` 是刻意不用，沒有原因。
 #[cfg(unix)]
 fn connect_daemon(
     bench: bool,
-) -> Option<(remote::Remote, async_channel::Receiver<plume_ipc::Event>)> {
+) -> Result<(remote::Remote, async_channel::Receiver<plume_ipc::Event>), Option<String>> {
     if bench || std::env::var("PLUME_DAEMON").is_ok_and(|v| v == "0") {
-        return None;
+        return Err(None);
     }
-    let plumed = plumed_path()?;
+    let Some(plumed) = plumed_path() else {
+        return Err(Some("找不到 plume 自己的路徑".into()));
+    };
     if !plumed.exists() {
         log::warn!(
             "找不到 {}：會話改在 Plume 裡跑，關掉就結束（`cargo build -p plume-daemon` 可以編出來）",
             plumed.display()
         );
-        return None;
+        return Err(Some(format!("找不到 {}", plumed.display())));
     }
-    match remote::Remote::connect(&plume_ipc::socket_path(), &plumed) {
-        Ok(r) => Some(r),
-        Err(e) => {
-            log::error!("連不上 plumed，會話改在 Plume 裡跑：{e:#}");
-            None
-        }
-    }
+    remote::Remote::connect(&plume_ipc::socket_path(), &plumed).map_err(|e| {
+        log::error!("連不上 plumed，會話改在 Plume 裡跑：{e:#}");
+        Some(format!("{e:#}"))
+    })
 }
 
 fn spawn_spec(cmd: &Option<String>) -> Spawn {
@@ -314,9 +314,9 @@ fn main() {
                     ..Default::default()
                 });
                 #[cfg(unix)]
-                let (backend, daemon_events) = match connect_daemon(args2.bench.is_some() && !args2.daemon) {
-                    Some((r, ev)) => (Backend::Daemon(r), Some(ev)),
-                    None => (local, None),
+                let (backend, daemon_events, local_reason) = match connect_daemon(args2.bench.is_some() && !args2.daemon) {
+                    Ok((r, ev)) => (Backend::Daemon(r), Some(ev), None),
+                    Err(why) => (local, None, why),
                 };
                 #[cfg(not(unix))]
                 let backend = local;
@@ -414,6 +414,8 @@ fn main() {
                     if let Some(ev) = daemon_events {
                         wb.watch_daemon(ev, window, cx);
                     }
+                    #[cfg(unix)]
+                    wb.set_daemon_status(local_reason);
                     wb
                 })
             },

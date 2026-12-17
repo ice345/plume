@@ -19,6 +19,8 @@ pub struct Client {
     /// daemon 的版本與 pid。
     pub daemon_version: String,
     pub daemon_pid: u32,
+    /// daemon 存不下來的原因（見 [`crate::Event::Storage`]）。
+    pub storage: Option<String>,
 }
 
 /// 連上 daemon 並完成握手。
@@ -43,14 +45,21 @@ fn connect_with(path: &Path, client: &str, timeout: Option<Duration>) -> Result<
         pending: VecDeque::new(),
         daemon_version: String::new(),
         daemon_pid: 0,
+        storage: None,
     };
     match c.call(Request::Hello {
         proto: PROTOCOL,
         client: client.into(),
     })? {
-        Response::Welcome { version, pid, .. } => {
+        Response::Welcome {
+            version,
+            pid,
+            storage,
+            ..
+        } => {
             c.daemon_version = version;
             c.daemon_pid = pid;
+            c.storage = storage;
             Ok(c)
         }
         other => bail!("握手時收到意外的回覆：{other:?}"),
@@ -69,11 +78,12 @@ pub fn ensure_daemon(path: &Path, daemon_exe: &Path, client: &str) -> Result<Cli
     if let Some(dir) = path.parent() {
         private_dir(dir)?;
     }
+    let log_path = sibling(path, "plumed.log");
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(sibling(path, "plumed.log"))
-        .context("無法開啟 plumed.log")?;
+        .open(&log_path)
+        .with_context(|| format!("無法開啟 {}", log_path.display()))?;
     std::process::Command::new(daemon_exe)
         .env("PLUME_SOCKET", path)
         .stdin(std::process::Stdio::null())
