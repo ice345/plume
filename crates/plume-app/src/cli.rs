@@ -11,6 +11,7 @@
 //! plume report [ID] --state STATE [--reason R] [--detail TEXT] ...   # ID 預設是 $PLUME_TERMINAL
 //! plume hook claude|codex                     # 代理的 hook 呼叫；從標準輸入讀載荷
 //! plume integrate claude|codex [--uninstall | --status] [--dry-run]
+//! plume licenses                              # 第三方授權（在終端機裡用 $PAGER 或 less 翻頁）
 //! ```
 
 // 解析與結束碼只有 Unix 的命令用到；Windows 版的 daemon 在 M2-07。
@@ -51,6 +52,7 @@ const COMMANDS: &[&str] = &[
     "divisi",
     "broadcast",
     "tutti",
+    "licenses",
     "help",
 ];
 
@@ -101,6 +103,7 @@ plume — 終端工作台
   plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
   plume integrate claude|codex [--uninstall | --status] [--dry-run]
                                               裝上（或拿掉）代理的 hook 與技能文件，讓 Plume 知道代理的狀態
+  plume licenses                              第三方授權清單（在終端機裡用 $PAGER 或 less 翻頁）
 
 結束碼：0 成功 · 1 錯誤 · 2 用法錯誤 · 3 plumed 沒有在跑 · 4 沒有這個會話 · 124 逾時
         · wait 傳回程式的結束碼，wait 自己出錯時是 125
@@ -118,6 +121,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             print!("{HELP}");
             Ok(code::OK)
         }
+        "licenses" => licenses(),
         #[cfg(unix)]
         _ => unix::dispatch(cmd, rest),
         #[cfg(not(unix))]
@@ -136,6 +140,45 @@ pub fn run(args: &[String]) -> Option<i32> {
             c
         }
     })
+}
+
+/// 隨 App 附上的第三方授權清單（`scripts/third_party.py` 產生）。
+pub const THIRD_PARTY_LICENSES: &str = include_str!("../../../THIRD_PARTY_LICENSES.txt");
+
+/// `plume licenses`：印出第三方授權。輸出是終端機時交給 `$PAGER`（預設 `less`）翻頁，
+/// 翻頁程式開不起來就直接印。
+fn licenses() -> Result<i32, Failure> {
+    use std::io::{IsTerminal, Write};
+    if std::io::stdout().is_terminal() {
+        let pager = std::env::var("PAGER")
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| "less".into());
+        let mut words = pager.split_whitespace();
+        if let Some(prog) = words.next() {
+            let mut cmd = std::process::Command::new(prog);
+            cmd.args(words).stdin(std::process::Stdio::piped());
+            if std::env::var_os("LESSCHARSET").is_none() {
+                // 清單是 UTF-8；locale 不是 UTF-8 時 less 會把中文顯示成位元組碼。
+                cmd.env("LESSCHARSET", "utf-8");
+            }
+            let child = cmd.spawn();
+            if let Ok(mut child) = child {
+                if let Some(mut stdin) = child.stdin.take() {
+                    // 使用者在讀完前就離開翻頁程式時寫入會失敗（EPIPE）：不算錯。
+                    let _ = stdin.write_all(THIRD_PARTY_LICENSES.as_bytes());
+                }
+                let _ = child.wait();
+                return Ok(code::OK);
+            }
+        }
+    }
+    let mut out = std::io::stdout().lock();
+    match out.write_all(THIRD_PARTY_LICENSES.as_bytes()) {
+        Ok(()) => Ok(code::OK),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(code::OK),
+        Err(e) => Err(anyhow!(e).into()),
+    }
 }
 
 /// 帶結束碼的錯誤。

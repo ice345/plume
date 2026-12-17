@@ -221,7 +221,7 @@ M4-07：廣播：同一句話貼給幾個終端裡的代理並按 Enter（bracke
 | M5-02 | 設定介面；首次啟動引導（5 分鐘跑起兩個代理） | [ ] |
 | M5-03 | 異常處理：daemon 不可達（含 daemon 重啟後開著的 Plume 自動重連）、代理崩潰、磁碟滿、權限不足 | [~] 自動重連 |
 | M5-04 | macOS：簽名、公證、dmg；自動更新（Sparkle 或自製） | [ ] |
-| M5-05 | 第三方授權清單（libghostty MIT、GPUI Apache-2.0、字體 OFL 等）隨附於 App | [ ] |
+| M5-05 | 第三方授權清單（libghostty MIT、GPUI Apache-2.0、字體 OFL 等）隨附於 App | [x] |
 | M5-06 | 使用文件；CLI `--help` 完整 | [ ] |
 
 **驗收**：新使用者 5 分鐘內跑起兩個代理並完成一次交接。
@@ -229,6 +229,13 @@ M4-07：廣播：同一句話貼給幾個終端裡的代理並按 Enter（bracke
 M5-03（自動重連，2026-12-17）：GUI 的控制連線斷了（plumed 結束、重啟、升級）就重新連上，間隔 0.3、1、2、3、5、5 秒；plumed 沒在跑就啟動它（會話從資料庫回來，之前在跑的是「待續」）。連上後照原來的順序接回每個終端（daemon 重啟過會話 ID 會變，就照它的順序），代理狀態、變更、交接、並行執行重新讀一次，提示列說「重新連上 plumed，接回 N 個終端」。試完還連不上就停下來，狀態列寫出原因，點一下再試（避免 plumed 一啟動就崩潰時一直重開）。實測：GUI 開著時停掉 plumed，1.2 秒內接回 3 個終端，回滾都在；把 plumed 改名讓它啟動不了，狀態列寫出「無法啟動 …」。實測找到兩個問題：
 - GUI 在背景執行緒（macOS 是 GCD 的工作執行緒，擋住所有訊號）上啟動 plumed，plumed 繼承了這個訊號遮罩（std 的 posix_spawn 刻意不重設），SIGTERM、SIGINT 都收不到，停不掉。plumed 啟動時先清掉整個遮罩（之後的執行緒與它跑的 git 都從乾淨的遮罩開始），log 記下原本擋住幾個；回歸測試從擋住所有訊號的執行緒啟動 plumed 再送 SIGTERM。終端裡的程式不受影響：portable-pty 在子程序裡會清掉遮罩。
 - 提示列只在有代理等你時才出現，其他時候的提示（採用了、廣播送出、交接重複、採用失敗的原因）都看不到。現在沒有等你的請求時提示列單獨顯示提示；提示分成說明與錯誤兩種顏色。
+
+M5-05（第三方授權，2026-12-17）：`scripts/third_party.py` 產生 `THIRD_PARTY_LICENSES.txt`：
+- Rust：從 `cargo metadata` 找出 plume 與 plumed 在 macOS（arm64、x86_64）上連結的 crate（不含 dev、build 相依），350 個。可以選的授權依序選 MIT、Apache-2.0、BSD…；全文取自 crate 附的授權檔，40 個 crate（objc2 系列、accesskit 等）只在 Cargo.toml 寫了授權、沒附檔，用 SPDX 標準文字、著作權人寫 authors，清單裡另外列出。GPUI 是 Apache-2.0。
+- 不是 Rust 的：從 `ar -t libghostty-vt.a` 看實際連結了什麼——Ghostty（MIT）、simdutf、Highway、Wuffs、uucode（含 Unicode 資料與 Bjoern Hoehrmann 的 UTF-8 解碼器）、Zig 的 compiler_rt；加上 Rust 標準函式庫。全文放在 `third_party/licenses/`。aro、translate-c 只在編譯時用，不列。
+- 字體：只用系統字體（Menlo、Hiragino Mincho、Georgia、系統 UI 字體），不隨 App 散布，不需要 OFL。
+- 相同的全文合併，共 179 份、334 KB。`plume licenses` 印出（在終端機裡用 `$PAGER` 或 less 翻頁），命令面板的「第三方授權」開一個終端翻閱；打包 App（M5-04）時放進 `Contents/Resources`。CI 的 ubuntu 工作檢查清單跟相依一致（`--check`），升級相依後重新產生。
+- 順帶修正：從 Finder 或 Dock 開的 App 沒有 LANG，終端裡的程式會跑在 C locale、中文顯示成位元組碼（之前都從終端機啟動，沒遇到）。環境裡沒有 LANG、LC_CTYPE、LC_ALL 時，照系統的語言與地區補一個 UTF-8 的 LANG（和 Terminal.app、Ghostty 一樣），系統沒有那個 locale 就用 en_US.UTF-8。
 
 ---
 
@@ -290,4 +297,5 @@ M5-03（自動重連，2026-12-17）：GUI 的控制連線斷了（plumed 結束
 - 交接單與命令面板的底改為不透明（98% 時後面的字會透出來）。
 - M4-06、M4-07 的 GUI：並行執行（命令面板「並行執行…」、「交接」分頁的比較、採用、清掉）與廣播的確認（命令面板「廣播…」）。M4 完成，進入 M5。
 - M5 開始。M5-03 的自動重連：daemon 重啟後開著的 Plume 自己接回終端（細節在 M5-03）。順帶修了 GUI 啟動的 plumed 停不掉（繼承了擋住所有訊號的遮罩）與提示列看不到提示。
+- M5-05 完成：第三方授權清單（`THIRD_PARTY_LICENSES.txt`、`plume licenses`、命令面板），CI 檢查它跟相依一致。順帶修了從 Finder 開的 App 終端沒有 LANG。
 - 已知、還沒修：Codex 的 shell 工具裡執行的 `plume` 也拿到背景服務的舊 `PLUME_TERMINAL`（例如不給 ID 的 `plume cue`）；在終端裡的 tmux 跑 Codex 時只能靠會話 ID 與畫面對上；Codex 啟動時的更新、資料夾信任、hook 審查對話框會卡住「交給新的 Codex」。

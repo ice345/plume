@@ -132,6 +132,12 @@ plumed 對不上就什麼都不記。2026-12-17 以前裝過的，重新執行 `
 
 結束碼：0 成功、1 錯誤、2 用法錯誤、3 plumed 沒有在跑、4 沒有這個會話、124 逾時；`wait` 傳回程式的結束碼（被訊號結束是 128 + 訊號編號）。
 
+## 第三方授權
+
+`THIRD_PARTY_LICENSES.txt` 列出 plume 與 plumed 連結的所有第三方元件與授權全文，編進 `plume`（`plume licenses`、命令面板的「第三方授權」）。
+由 `python3 scripts/third_party.py` 產生；升級 Rust 相依、libghostty-vt 或 Zig 後重新產生（CI 用 `--check` 檢查）。
+不是 Rust 的元件（libghostty-vt 與它連結進去的 C/C++/Zig 程式碼）列在腳本的 `OTHERS`，全文在 `third_party/licenses/`。
+
 ## 結構
 
 | crate | 內容 | GPUI |

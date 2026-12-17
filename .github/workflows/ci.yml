@@ -116,6 +116,11 @@ jobs:
           path: .tools/ghostty-vt
           key: ${{ steps.ghostty-cache.outputs.cache-primary-key }}
 
+      # M5-05：隨 App 附上的第三方授權清單要跟著相依更新（cargo metadata 會下載 macOS 的相依來讀授權檔）。
+      - name: Third-party licenses
+        run: python3 scripts/third_party.py --check
+
       - name: Bench
         timeout-minutes: 10
         run: cargo run --release -p plume-session --example bench -- --check
+

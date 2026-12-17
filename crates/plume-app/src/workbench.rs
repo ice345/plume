@@ -58,7 +58,8 @@ actions!(
         OpenHandoff,
         ReviewHandoff,
         StartParallel,
-        OpenBroadcast
+        OpenBroadcast,
+        ShowLicenses
     ]
 );
 
@@ -192,6 +193,12 @@ fn commands(cx: &App) -> Vec<Command> {
             "光線",
             "夜",
             "night dusk dark theme 深色",
+        ),
+        c(
+            "plume::ShowLicenses",
+            "Plume",
+            "第三方授權",
+            "licenses credits open source 授權 開源",
         ),
         c("plume::Quit", "Plume", "結束 Plume", "quit exit"),
     ]
@@ -617,6 +624,36 @@ impl Workbench {
                 self.focus_pane(self.panes.len() - 1, window, cx);
             }
             Err(e) => log::error!("無法開新終端：{e:#}"),
+        }
+    }
+
+    /// 開一個終端，用 `plume licenses` 翻閱第三方授權（按 q 離開）。
+    fn show_licenses(&mut self, _: &ShowLicenses, window: &mut Window, cx: &mut Context<Self>) {
+        let exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(e) => {
+                self.note_error(format!("找不到 plume 自己的路徑：{e}"));
+                cx.notify();
+                return;
+            }
+        };
+        let mut spec = Spawn::new(exe).arg("licenses");
+        if let Some(home) = std::env::var_os("HOME") {
+            spec = spec.cwd(home);
+        }
+        match self.spawner.spawn(spec, cx) {
+            Ok(pane) => {
+                Self::subscribe(&pane, cx);
+                self.panes.push(pane);
+                if !self.layout_chosen {
+                    self.layout = Layout::auto(self.panes.len());
+                }
+                self.focus_pane(self.panes.len() - 1, window, cx);
+            }
+            Err(e) => {
+                self.note_error(format!("無法開終端：{e:#}"));
+                cx.notify();
+            }
         }
     }
 
@@ -1654,7 +1691,6 @@ impl Workbench {
     }
 
     /// 提示列說一句錯誤。
-    #[cfg_attr(not(unix), allow(dead_code))]
     fn note_error(&mut self, text: impl Into<SharedString>) {
         self.prompt_note = Some((text.into(), Instant::now(), true));
     }
@@ -2858,6 +2894,7 @@ impl Render for Workbench {
                 this.open_sheet(crate::handoffs::Prefill::parallel(), w, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenBroadcast, w, cx| this.open_tutti(w, cx)))
+            .on_action(cx.listener(Self::show_licenses))
             .on_action(cx.listener(Self::go_to_request))
             .child(plume_kit::paper(t, window.viewport_size()))
             .child(self.render_app_bar(cx))

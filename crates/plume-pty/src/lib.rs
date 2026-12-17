@@ -100,6 +100,38 @@ fn pty_size(size: GridSize) -> PtySize {
     }
 }
 
+/// 環境裡沒有 locale 時給終端程式的 LANG。
+///
+/// 從 Finder 或 Dock 開的 App 沒有 LANG，終端裡的程式會跑在 C locale，中文顯示成位元組碼。
+/// 和 Terminal.app、Ghostty 一樣照系統的語言與地區補一個 UTF-8 的 locale；讀不到或系統沒有
+/// 這個 locale 就用 en_US.UTF-8。
+#[cfg(target_os = "macos")]
+fn default_lang() -> &'static str {
+    static LANG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LANG.get_or_init(|| {
+        std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+            .ok()
+            .and_then(|o| locale_name(String::from_utf8_lossy(&o.stdout).trim()))
+            .map(|l| format!("{l}.UTF-8"))
+            .filter(|l| std::path::Path::new("/usr/share/locale").join(l).is_dir())
+            .unwrap_or_else(|| "en_US.UTF-8".into())
+    })
+}
+
+/// macOS 的 AppleLocale（`en_US@rg=twzzzz`、`zh-Hant_TW`）→ POSIX 的 `語言_地區`；沒有地區就 None。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn locale_name(apple: &str) -> Option<String> {
+    let base = apple.split('@').next()?;
+    let (lang_part, region) = base.rsplit_once('_')?;
+    let lang = lang_part.split('-').next()?;
+    let ok = |s: &str, n: std::ops::RangeInclusive<usize>| {
+        n.contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphabetic())
+    };
+    (ok(lang, 2..=3) && ok(region, 2..=2)).then(|| format!("{lang}_{region}"))
+}
+
 impl Pty {
     /// 啟動程式，回傳 PTY 與它的讀端。
     pub fn spawn(spec: &Spawn, size: GridSize) -> Result<(Pty, Box<dyn Read + Send>)> {
@@ -116,6 +148,13 @@ impl Pty {
         cmd.env("TERM_PROGRAM", "Plume");
         for (k, v) in &spec.env {
             cmd.env(k, v);
+        }
+        #[cfg(target_os = "macos")]
+        if ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .all(|k| cmd.get_env(k).is_none_or(|v| v.is_empty()))
+        {
+            cmd.env("LANG", default_lang());
         }
         let child = pair
             .slave
@@ -372,6 +411,41 @@ fn exit_code(status: &portable_pty::ExitStatus) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_locales_become_posix_names() {
+        assert_eq!(locale_name("en_US").as_deref(), Some("en_US"));
+        assert_eq!(locale_name("en_US@rg=twzzzz").as_deref(), Some("en_US"));
+        assert_eq!(locale_name("zh-Hant_TW").as_deref(), Some("zh_TW"));
+        assert_eq!(locale_name("zh_TW").as_deref(), Some("zh_TW"));
+        assert_eq!(locale_name("ja"), None);
+        assert_eq!(locale_name(""), None);
+        assert_eq!(locale_name("en_001"), None);
+    }
+
+    /// 環境裡沒有 locale（從 Finder 開的 App）：終端程式拿到 UTF-8 的 LANG；有的話不動。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn programs_get_a_utf8_lang_when_none_is_set() {
+        let run = |env: &[(&str, &str)]| {
+            let mut spec = Spawn::new("/bin/sh")
+                .arg("-c")
+                .arg("printf '%s|%s' \"$LANG\" \"$LC_ALL\"");
+            for (k, v) in env {
+                spec = spec.env(*k, *v);
+            }
+            let (mut pty, mut reader) = Pty::spawn(&spec, GridSize::new(80, 24)).unwrap();
+            let mut out = Vec::new();
+            let _ = reader.read_to_end(&mut out);
+            pty.wait().unwrap();
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        // 測試程序自己可能有 LANG：用空值蓋掉，模擬沒有 locale。
+        let got = run(&[("LANG", ""), ("LC_ALL", ""), ("LC_CTYPE", "")]);
+        assert!(got.contains(".UTF-8|"), "{got}");
+        let got = run(&[("LANG", "fr_FR.UTF-8")]);
+        assert!(got.starts_with("fr_FR.UTF-8|"), "{got}");
+    }
 
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
