@@ -9,11 +9,39 @@
 //!
 //! socket 位置見 `plume_ipc::socket_path`（`PLUME_SOCKET` 可覆蓋）。log 層級由 `PLUME_LOG` 決定（預設 info）。
 
+const USAGE: &str = "\
+plumed — Plume 的常駐程序：持有所有終端，GUI 與 plume 命令列都是它的客戶端。
+通常不用自己啟動：Plume 或 plume 命令需要時會在背景啟動它。
+
+  plumed                                      在前景跑（socket 見下面）
+  plumed --version                            版本
+  plumed launchagent print                    印出 LaunchAgent 的 plist（macOS）
+  plumed launchagent install                  登入時啟動、當掉自動重啟
+  plumed launchagent uninstall                拿掉 LaunchAgent
+  plumed launchagent status                   LaunchAgent 裝了沒、在不在跑
+
+環境變數：
+  PLUME_SOCKET    socket 的位置（預設 ~/Library/Application Support/Plume/plumed.sock）；
+                  資料庫 plume.db、log plumed.log、審計日誌 audit.log 都在它旁邊
+  PLUME_LOG       log 層級：error、warn、info（預設）、debug
+  PLUME_RECORD    hook 改變代理狀態時錄下畫面樣本的目錄（標註黃金測試用）
+";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("plumed {}", env!("CARGO_PKG_VERSION"));
         return;
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{USAGE}");
+        return;
+    }
+    if let Some(a) = args.first()
+        && a != "launchagent"
+    {
+        eprint!("plumed：不認得的參數 {a}\n\n{USAGE}");
+        std::process::exit(2);
     }
     if args.first().map(String::as_str) == Some("launchagent") {
         #[cfg(target_os = "macos")]

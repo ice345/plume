@@ -105,20 +105,134 @@ plume — 終端工作台
                                               裝上（或拿掉）代理的 hook 與技能文件，讓 Plume 知道代理的狀態
   plume licenses                              第三方授權清單（在終端機裡用 $PAGER 或 less 翻頁）
 
+
+  plume help [命令]                           說明（也可以 plume 命令 --help）
+  plume --version                             版本
+
 結束碼：0 成功 · 1 錯誤 · 2 用法錯誤 · 3 plumed 沒有在跑 · 4 沒有這個會話 · 124 逾時
         · wait 傳回程式的結束碼，wait 自己出錯時是 125
 ";
 
+/// 結束碼的說明（每個命令的說明後面也附上）。
+const EXIT_CODES: &str = "\
+結束碼：0 成功 · 1 錯誤 · 2 用法錯誤 · 3 plumed 沒有在跑 · 4 沒有這個會話 · 124 逾時
+        · wait 傳回程式的結束碼，wait 自己出錯時是 125
+";
+
+/// 別名 → 說明裡用的名字。
+fn canonical(cmd: &str) -> &str {
+    match cmd {
+        "cue" => "handoff",
+        "divisi" => "parallel",
+        "tutti" => "broadcast",
+        "deny" => "approve",
+        other => other,
+    }
+}
+
+/// 一個命令的說明：`HELP` 裡以 `  plume 命令` 開頭的段落（含縮排的續行），加上結束碼。
+fn command_help(cmd: &str) -> String {
+    let prefix = format!("  plume {}", canonical(cmd));
+    let mut out = String::new();
+    let mut taking = false;
+    for line in HELP.lines() {
+        let entry = line.starts_with("  plume ");
+        if entry {
+            taking = line
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+        } else if !line.starts_with("    ") {
+            taking = false;
+        }
+        if taking {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if out.is_empty() {
+        return HELP.into();
+    }
+    format!("{out}\n{EXIT_CODES}")
+}
+
+/// 命令列裡要的是說明（`-h`、`--help`）：在 `--` 之前；`spawn` 只看程式之前的部分
+/// （之後的參數屬於程式，`plume spawn vim --help` 是 vim 的說明）。
+fn wants_help(cmd: &str, rest: &[String]) -> bool {
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => return true,
+            "--" => return false,
+            "--cwd" | "--size" if cmd == "spawn" => {
+                it.next();
+            }
+            a if cmd == "spawn" && !a.starts_with('-') => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// 和 `word` 最像的命令（打錯字時提示）。
+fn closest(word: &str) -> Option<&'static str> {
+    fn distance(a: &str, b: &str) -> usize {
+        let b: Vec<char> = b.chars().collect();
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.chars().enumerate() {
+            let mut prev = row[0];
+            row[0] = i + 1;
+            for (j, cb) in b.iter().enumerate() {
+                let cur = row[j + 1];
+                row[j + 1] = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(cur + 1);
+                prev = cur;
+            }
+        }
+        row[b.len()]
+    }
+    COMMANDS
+        .iter()
+        .map(|c| (distance(word, c), *c))
+        .filter(|(d, c)| *d <= 2.max(c.len() / 3))
+        .min()
+        .map(|(_, c)| c)
+}
+
 /// 第一個參數是子命令時執行並回傳結束碼；不是就回 None（開視窗）。
+/// `--help`、`--version` 與打錯的命令也在這裡處理（不開視窗）。
 pub fn run(args: &[String]) -> Option<i32> {
     let cmd = args.first()?;
-    if !COMMANDS.contains(&cmd.as_str()) {
-        return None;
+    match cmd.as_str() {
+        "-h" | "--help" => {
+            print!("{HELP}");
+            return Some(code::OK);
+        }
+        "-V" | "--version" | "version" => {
+            println!("plume {}", env!("CARGO_PKG_VERSION"));
+            return Some(code::OK);
+        }
+        c if !c.starts_with('-') && !COMMANDS.contains(&c) => {
+            match closest(c) {
+                Some(near) => eprintln!(
+                    "plume：沒有 {c} 這個命令；是要 plume {near} 嗎？（plume help 列出所有命令）"
+                ),
+                None => eprintln!("plume：沒有 {c} 這個命令（plume help 列出所有命令）"),
+            }
+            return Some(code::USAGE);
+        }
+        c if !COMMANDS.contains(&c) => return None,
+        _ => {}
     }
     let rest = &args[1..];
+    if cmd != "help" && wants_help(cmd, rest) {
+        print!("{}", command_help(cmd));
+        return Some(code::OK);
+    }
     let result = match cmd.as_str() {
         "help" => {
-            print!("{HELP}");
+            match rest.first() {
+                Some(c) if COMMANDS.contains(&c.as_str()) => print!("{}", command_help(c)),
+                _ => print!("{HELP}"),
+            }
             Ok(code::OK)
         }
         "licenses" => licenses(),
@@ -191,7 +305,7 @@ impl From<anyhow::Error> for Failure {
 }
 
 fn usage(msg: impl Into<String>) -> Failure {
-    Failure(code::USAGE, anyhow!("{}（plume help 看用法）", msg.into()))
+    Failure(code::USAGE, anyhow!("{}（加 --help 看用法）", msg.into()))
 }
 
 /// 簡單的參數：旗標（含值）與位置參數；`--` 之後全部是位置參數。
@@ -1865,6 +1979,46 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_command_has_its_own_help() {
+        for c in COMMANDS.iter().filter(|c| **c != "help") {
+            let h = command_help(c);
+            assert!(h.starts_with("  plume "), "{c} 沒有自己的說明：{h}");
+            assert!(h.contains("結束碼"), "{c}");
+        }
+        let h = command_help("handoff");
+        assert!(h.contains("plume handoff send|cancel|retry"), "{h}");
+        assert!(!h.contains("plume handoffs"), "handoffs 是另一個命令：{h}");
+        assert_eq!(command_help("cue"), h);
+        assert!(command_help("deny").contains("plume deny REQUEST"));
+        let ls = command_help("ls");
+        assert!(!ls.contains("plume spawn"), "{ls}");
+        assert!(command_help("parallel").contains("plume parallel adopt"));
+    }
+
+    #[test]
+    fn help_flags_before_the_program_or_double_dash() {
+        assert!(wants_help("ls", &s(&["--help"])));
+        assert!(wants_help("handoff", &s(&["--to", "2", "-h"])));
+        assert!(!wants_help("send", &s(&["1", "--", "-h"])));
+        assert!(wants_help("spawn", &s(&["-h"])));
+        assert!(wants_help("spawn", &s(&["--cwd", "x", "--help"])));
+        assert!(!wants_help("spawn", &s(&["vim", "--help"])));
+        assert!(!wants_help("spawn", &s(&["--", "-h"])));
+    }
+
+    #[test]
+    fn typos_suggest_the_closest_command() {
+        assert_eq!(closest("lss"), Some("ls"));
+        assert_eq!(closest("hanoff"), Some("handoff"));
+        assert_eq!(closest("parralel"), Some("parallel"));
+        assert_eq!(closest("xyzzy"), None);
+        assert_eq!(run(&s(&["lss"])), Some(code::USAGE));
+        assert_eq!(run(&s(&["--version"])), Some(code::OK));
+        // 旗標是視窗的參數（--panes 等）：交給視窗。
+        assert_eq!(run(&s(&["--panes", "2"])), None);
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

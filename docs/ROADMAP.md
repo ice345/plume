@@ -222,7 +222,7 @@ M4-07：廣播：同一句話貼給幾個終端裡的代理並按 Enter（bracke
 | M5-03 | 異常處理：daemon 不可達（含 daemon 重啟後開著的 Plume 自動重連）、代理崩潰、磁碟滿、權限不足 | [x] |
 | M5-04 | macOS：簽名、公證、dmg；自動更新（Sparkle 或自製） | [ ] |
 | M5-05 | 第三方授權清單（libghostty MIT、GPUI Apache-2.0、字體 OFL 等）隨附於 App | [x] |
-| M5-06 | 使用文件；CLI `--help` 完整 | [ ] |
+| M5-06 | 使用文件；CLI `--help` 完整 | [x] |
 
 **驗收**：新使用者 5 分鐘內跑起兩個代理並完成一次交接。
 
@@ -236,7 +236,11 @@ M5-03 的其他項目（2026-12-17）：
 - 磁碟滿、權限不足：資料庫寫不進去時 plumed 照常跑（終端、代理不受影響），只是重啟後少掉最近的內容。以前只寫 log（而且磁碟滿時每幾秒寫一次），現在 plumed 記住原因（磁碟滿、沒有權限寫入、資料庫打不開），hello 的回應帶著它、變了就發 `Event::Storage`（協議版本 10）；GUI 在狀態列顯示，`plume ls` 印一行「注意：…」；寫入恢復就清掉。log 只在原因變了時記。訊息先說後果、路徑放最後（狀態列會截斷）。測試：資料庫的頁數上限模擬磁碟滿（SQLITE_FULL）；實測 `chflags uchg plume.db`（EPERM）與不能寫的 socket 資料夾。
 - 權限不足的其他訊息：`plumed.log` 打不開時寫出完整路徑。
 
-M5-05（第三方授權，2026-12-17）：`scripts/third_party.py` 產生 `THIRD_PARTY_LICENSES.txt`：
+M5-06（文件與 `--help`，2026-12-17）：`docs/GUIDE.md` 是給使用者的說明（開始、畫面、快捷鍵、等你、交接、並行執行、廣播、設定、關掉之後、疑難排解）。命令列：
+- 每個命令都有自己的說明：`plume 命令 --help`、`-h`、`plume help 命令`（從總說明裡取那個命令的段落，加上結束碼；別名 cue、divisi、tutti 也行）。`spawn` 只看程式之前的 `--help`（`plume spawn vim --help` 是 vim 的）；`--` 之後都不算。
+- `plume --version`。打錯的命令（`plume lss`）以前會默默開出視窗，現在說「沒有 lss 這個命令；是要 plume ls 嗎？」、結束碼 2。用法錯誤提示「加 --help 看用法」。
+- `plumed --help`（含環境變數 PLUME_SOCKET、PLUME_LOG、PLUME_RECORD）；不認得的參數報錯，不再當成沒給參數直接開始跑。
+`scripts/third_party.py` 產生 `THIRD_PARTY_LICENSES.txt`：
 - Rust：從 `cargo metadata` 找出 plume 與 plumed 在 macOS（arm64、x86_64）上連結的 crate（不含 dev、build 相依），350 個。可以選的授權依序選 MIT、Apache-2.0、BSD…；全文取自 crate 附的授權檔，40 個 crate（objc2 系列、accesskit 等）只在 Cargo.toml 寫了授權、沒附檔，用 SPDX 標準文字、著作權人寫 authors，清單裡另外列出。GPUI 是 Apache-2.0。
 - 不是 Rust 的：從 `ar -t libghostty-vt.a` 看實際連結了什麼——Ghostty（MIT）、simdutf、Highway、Wuffs、uucode（含 Unicode 資料與 Bjoern Hoehrmann 的 UTF-8 解碼器）、Zig 的 compiler_rt；加上 Rust 標準函式庫。全文放在 `third_party/licenses/`。aro、translate-c 只在編譯時用，不列。
 - 字體：只用系統字體（Menlo、Hiragino Mincho、Georgia、系統 UI 字體），不隨 App 散布，不需要 OFL。
@@ -304,5 +308,6 @@ M5-05（第三方授權，2026-12-17）：`scripts/third_party.py` 產生 `THIRD
 - M4-06、M4-07 的 GUI：並行執行（命令面板「並行執行…」、「交接」分頁的比較、採用、清掉）與廣播的確認（命令面板「廣播…」）。M4 完成，進入 M5。
 - M5 開始。M5-03 的自動重連：daemon 重啟後開著的 Plume 自己接回終端（細節在 M5-03）。順帶修了 GUI 啟動的 plumed 停不掉（繼承了擋住所有訊號的遮罩）與提示列看不到提示。
 - M5-03 完成：啟動時連不上 plumed、代理在工作中結束、資料庫存不下來（磁碟滿、沒有權限），都在狀態列或通知說清楚。協議版本 10。
+- M5-06 完成：使用說明 `docs/GUIDE.md`；每個命令的 `--help`、`plume --version`、打錯命令的提示、`plumed --help`。
 - M5-05 完成：第三方授權清單（`THIRD_PARTY_LICENSES.txt`、`plume licenses`、命令面板），CI 檢查它跟相依一致。順帶修了從 Finder 開的 App 終端沒有 LANG。
 - 已知、還沒修：Codex 的 shell 工具裡執行的 `plume` 也拿到背景服務的舊 `PLUME_TERMINAL`（例如不給 ID 的 `plume cue`）；在終端裡的 tmux 跑 Codex 時只能靠會話 ID 與畫面對上；Codex 啟動時的更新、資料夾信任、hook 審查對話框會卡住「交給新的 Codex」。

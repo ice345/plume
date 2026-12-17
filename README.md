@@ -3,6 +3,7 @@
 多代理編排工作臺（macOS 先發佈，Windows 隨後）。免費、閉源。
 
 - 提案：`docs/PROPOSAL.md`（v0.3，含決策記錄 §8）
+- 使用說明：`docs/GUIDE.md`
 - 路線圖與進度：`docs/ROADMAP.md`；M0 報告：`docs/M0-REPORT.md`
 - 互動式 UI 提案：`design/prototype/index.html`
 
