@@ -718,8 +718,6 @@ impl Workbench {
 
     // ---------- plumed ----------
 
-    /// daemon 的事件：別處關掉的會話，面板跟著拿掉；連線斷了就在狀態列說。
-    #[cfg(unix)]
     /// 啟動時的連線狀態：連不上的原因（終端改在 Plume 裡跑），或連上時 daemon 存不存得下來。
     #[cfg(unix)]
     pub fn set_daemon_status(&mut self, local_reason: Option<String>) {
@@ -729,6 +727,8 @@ impl Workbench {
         }
     }
 
+    /// daemon 的事件：別處關掉的會話，面板跟著拿掉；連線斷了就在狀態列說。
+    #[cfg(unix)]
     pub fn watch_daemon(
         &mut self,
         events: async_channel::Receiver<plume_ipc::Event>,
