@@ -11,24 +11,28 @@ Plume 告訴你誰在等你、誰做完了、改了什麼，讓你把工作在�
 在自己的 Mac 上編出來的直接打得開；從網路下載的，第一次打開被擋時到「系統設定 → 隱私權與安全性」按「強制打開」。
 （從原始碼建置：`scripts/package-macos.sh`，見 README。）
 
-在 Plume 的終端裡可以直接用 `plume` 命令。想在別的終端機也用，連結到 PATH 裡的資料夾，例如：
+第一次打開，右邊的「開始」分頁帶你走四步，大約 5 分鐘：
+
+1. **讓 Plume 認得你的代理**：按「讓 Plume 認得它」，在 Claude Code、Codex 的設定檔加上 hook（原檔備份成
+   `.before-plume`）。認得之後，代理等你、做完、出錯時 Plume 立即知道。沒找到的代理會寫出怎麼安裝。
+2. **選一個專案**：預設是打開 Plume 的資料夾；git 倉庫最好，交接會帶上代理改了什麼。
+3. **並排打開兩個代理**：在專案裡並排開 Claude Code 與 Codex（只裝了一個就開兩個它）。
+4. **第一次交接**：請第一個代理做一件小事，做完後按「交給另一個代理審閱」，確認交接單後送出。
+   審閱做完，結果貼回第一個代理。
+
+每一步看實際的狀態打勾。都完成就寫出用了多久，之後不再出現；中途可以「略過引導」，之後從命令面板的
+「開始使用（引導）」再打開。
+
+裝好 hook 後第一次啟動 Codex 會出現「Hooks need review」：選「Trust all and continue」（之後也可以在 Codex 裡用
+`/hooks`）。沒裝 hook 也能用：Plume 看終端畫面判斷代理是不是在等你，只是比較慢、知道得比較少。
+命令列也做得到：`plume integrate claude|codex`（`--dry-run` 先看會改哪些檔案，`--status` 看裝了沒，`--uninstall` 拿掉）。
+
+在 Plume 的終端裡可以直接用 `plume` 命令。想在別的終端機也用：設定（⌘,）的「命令列」會連結到 PATH 裡寫得進去的
+資料夾（例如 `~/.local/bin`）；沒有的話寫出要自己跑的命令，例如：
 
 ```sh
-ln -s /Applications/Plume.app/Contents/MacOS/plume /usr/local/bin/plume
+sudo ln -sf /Applications/Plume.app/Contents/MacOS/plume /usr/local/bin/plume
 ```
-
-第一次使用，讓 Plume 認得你的代理（各做一次）：
-
-```sh
-plume integrate claude        # Claude Code 的 hook
-plume integrate codex         # Codex 的 hook
-```
-
-裝好後第一次啟動 Codex 會出現「Hooks need review」：選「Trust all and continue」（之後也可以在 Codex 裡用 `/hooks`）。
-`--dry-run` 先看會改哪些檔案，`--status` 看裝了沒，`--uninstall` 拿掉。原本的設定檔備份成 `.before-plume`。
-沒裝 hook 也能用：Plume 看終端畫面判斷代理是不是在等你，只是比較慢、知道得比較少。
-
-然後在 Plume 的終端裡照常啟動代理（`claude`、`codex`）。
 
 ## 2. 畫面
 
@@ -60,6 +64,7 @@ plume integrate codex         # Codex 的 hook
 | 按鍵 | 做什麼 |
 |---|---|
 | ⌘K | 命令面板（所有動作都在這裡，可以打中文或英文搜尋） |
+| ⌘, | 設定 |
 | ⌘T | 新增終端（登入 shell，在目前的資料夾） |
 | ⌘W | 關閉焦點終端（結束裡面的程式） |
 | ⌘] / ⌘[ | 下一個 / 上一個終端 |
@@ -69,7 +74,7 @@ plume integrate codex         # Codex 的 hook
 | ⌘C ⌘V ⌘A ⌘F | 複製、貼上、全選、搜尋（在終端裡） |
 | ⌘Q | 結束 Plume（終端與代理繼續在 plumed 裡跑） |
 
-交接單、廣播裡：⌘↵ 送出，Esc 關掉。鍵位可以在設定檔改（見第 8 節）。
+交接單、廣播裡：⌘↵ 送出，Esc 關掉；設定也是 Esc 關掉。鍵位可以在設定檔改（見第 8 節）。
 
 ## 4. 代理在等你
 
@@ -133,7 +138,15 @@ plume tutti 等 main rebase 完再繼續      # 先列出收件者，確認後�
 
 ## 8. 設定
 
-`~/.config/plume/config.toml`，每一項都可以省略，存檔後一秒內套用，寫錯的項目顯示在狀態列：
+⌘, 打開設定：
+- **外觀**：介面光線（晨、午後、夜）、終端配色（跟著光線、淺色、深色）、字級。改了立即套用，也寫進設定檔
+  （只改那一項，你在設定檔裡的註解與其他設定不動）。命令面板換的光線也會記住。
+- **代理**：Claude Code、Codex 找到了沒有、Plume 認不認得它；hook 指向舊的 plume（搬過家、從開發版換成 App）
+  時按「更新」。
+- **命令列**：讓其他終端機也找得到 `plume`。
+- **設定檔**：在文字編輯器裡打開（沒有就先寫一份全是註解的範本），字體、行高、連字、鍵位等在這裡改。
+
+設定檔是 `~/.config/plume/config.toml`，每一項都可以省略，存檔後一秒內套用，寫錯的項目顯示在狀態列：
 
 ```toml
 [ui]

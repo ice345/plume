@@ -16,12 +16,18 @@
 mod changes;
 mod cli;
 mod handoffs;
+#[cfg(unix)]
+mod settings;
+#[cfg(unix)]
+mod setup;
 // 代理狀態只經 plumed 而來（Windows 的 daemon 在 M2-07）。
 #[cfg(unix)]
 mod notify;
 #[cfg(unix)]
 mod remote;
 mod tutti;
+#[cfg(unix)]
+mod welcome;
 mod workbench;
 
 use std::time::Duration;
@@ -174,6 +180,7 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-alt-up", "plume::FocusUp"),
     ("cmd-alt-down", "plume::FocusDown"),
     ("cmd-k", "plume::OpenPalette"),
+    ("cmd-,", "plume::OpenSettings"),
     ("cmd-enter", "plume::GoToRequest"),
     ("cmd-shift-h", "plume::OpenHandoff"),
     ("cmd-enter", "handoff::Send"),

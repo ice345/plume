@@ -26,6 +26,9 @@
 //! "cmd-a" = ""            # 空字串：取消這個預設鍵位
 //! ```
 
+mod edit;
+pub use edit::{Change, TEMPLATE, Value, edit_text, ensure, write};
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

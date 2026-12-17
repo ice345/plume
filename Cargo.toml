@@ -38,6 +38,8 @@ anyhow = "1"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+# 改設定檔時保留註解與排版（toml 0.8 本來就用它解析）。
+toml_edit = "0.22"
 serde_json = "1"
 unicode-segmentation = "1"
 dirs = "6"

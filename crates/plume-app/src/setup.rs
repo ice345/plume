@@ -1,0 +1,386 @@
+//! 設定介面與首次啟動引導背後的檢查（不碰畫面，可以測試）：
+//! - 代理裝了沒有：用登入 shell 的 PATH 找（從 Finder 開的 App 自己的 PATH 裡沒有它們）；
+//! - Plume 認不認得它：hook 與技能（`plume integrate`），hook 是不是指向這個 plume；
+//! - 命令列工具：PATH 裡有沒有這個 plume，沒有的話可以連結到哪裡；
+//! - 首次啟動引導看過了沒有。
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use plume_agents::hooks::Agent;
+use plume_agents::integrate as ig;
+
+/// 一個代理的狀態。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSetup {
+    pub agent: Agent,
+    /// 在 PATH 裡打的名字：claude、codex。
+    pub command: &'static str,
+    /// 給人看的名字。
+    pub label: &'static str,
+    /// 找到的執行檔。
+    pub exe: Option<PathBuf>,
+    /// 找到的執行檔在登入 shell 的 PATH 裡（打名字就跑得起來）。
+    pub on_path: bool,
+    /// hook 與技能；讀不到設定檔時是原因。
+    pub status: Result<ig::Status, String>,
+}
+
+impl AgentSetup {
+    /// 已經認得：每個事件都有 hook、指向這個 plume。
+    pub fn ready(&self) -> bool {
+        self.status.as_ref().is_ok_and(|s| s.current)
+    }
+
+    /// 在終端裡啟動它要打的字。
+    pub fn launch(&self) -> String {
+        match &self.exe {
+            Some(exe) if !self.on_path => shell_quote(&exe.to_string_lossy()),
+            _ => self.command.to_string(),
+        }
+    }
+
+    /// 怎麼安裝（沒找到時）。
+    pub fn install_hint(&self) -> &'static str {
+        match self.agent {
+            Agent::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
+            Agent::Codex => "npm install -g @openai/codex",
+        }
+    }
+}
+
+/// 命令列工具。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliLink {
+    /// PATH 裡的 plume 就是這個。
+    Linked(PathBuf),
+    /// PATH 裡已經有別的 plume（例如開發版）。
+    Other(PathBuf),
+    /// 可以連結到這裡（在 PATH 裡、寫得進去）。
+    Can(PathBuf),
+    /// 沒有寫得進去的地方：要自己跑的命令。
+    Manual(String),
+}
+
+/// 檢查的結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setup {
+    pub plume: PathBuf,
+    pub agents: Vec<AgentSetup>,
+    pub cli: CliLink,
+}
+
+const MARK: &str = "__PLUME_PATH__=";
+
+/// 登入 shell 的 PATH（互動式：很多人在 .zshrc 裡設 PATH）。最多等 `wait`；shell 卡住就放棄。
+pub fn login_path(shell: &Path, wait: Duration) -> Option<OsString> {
+    let fish = shell.file_name().is_some_and(|n| n == "fish");
+    let script = if fish {
+        format!("printf '\\n{MARK}%s\\n' (string join : $PATH)")
+    } else {
+        format!("printf '\\n{MARK}%s\\n' \"$PATH\"")
+    };
+    let mut child = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
+    parse_marked_path(&out)
+}
+
+fn parse_marked_path(out: &str) -> Option<OsString> {
+    out.lines()
+        .rev()
+        .find_map(|l| l.strip_prefix(MARK))
+        .filter(|p| !p.is_empty())
+        .map(OsString::from)
+}
+
+fn executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// 在這些資料夾裡找執行檔。
+pub fn find(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter().map(|d| d.join(name)).find(|p| executable(p))
+}
+
+fn writable(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY：c 是以 NUL 結尾的路徑。
+    dir.is_dir() && unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// 命令列工具的狀態。`path` 是登入 shell 的 PATH。
+pub fn cli_link(plume: &Path, path: &[PathBuf], home: &Path) -> CliLink {
+    let me = std::fs::canonicalize(plume).unwrap_or_else(|_| plume.to_path_buf());
+    if let Some(found) = find("plume", path) {
+        return if std::fs::canonicalize(&found).is_ok_and(|p| p == me) {
+            CliLink::Linked(found)
+        } else {
+            CliLink::Other(found)
+        };
+    }
+    // 依序：家目錄裡的（不需要管理員）、系統預設 PATH 裡的、Homebrew 的。
+    let candidates = [
+        home.join(".local/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        home.join("bin"),
+    ];
+    match candidates
+        .into_iter()
+        .find(|d| path.contains(d) && writable(d))
+    {
+        Some(d) => CliLink::Can(d.join("plume")),
+        None => CliLink::Manual(format!(
+            "sudo mkdir -p /usr/local/bin && sudo ln -sf {} /usr/local/bin/plume",
+            shell_quote(&me.to_string_lossy())
+        )),
+    }
+}
+
+/// 把 plume 連結到 `target`（[`CliLink::Can`] 給的位置）。
+pub fn link_cli(plume: &Path, target: &Path) -> Result<(), String> {
+    let me =
+        std::fs::canonicalize(plume).map_err(|e| format!("找不到 {}：{e}", plume.display()))?;
+    std::os::unix::fs::symlink(&me, target)
+        .map_err(|e| format!("無法建立 {}：{e}", target.display()))
+}
+
+/// 讓 Plume 認得這個代理（裝上 hook 與技能，和 `plume integrate` 一樣）。回傳給人看的結果。
+pub fn integrate(agent: Agent, plume: &Path, home: &Path) -> Result<String, String> {
+    let plume = std::fs::canonicalize(plume).map_err(|e| e.to_string())?;
+    let paths = ig::Paths::of(agent, home, |k| std::env::var(k).ok());
+    let (o, _) = ig::install_files(agent, &paths, &plume, false).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "已在 {} 加入 {} 個 hook",
+        o.hooks_file.display(),
+        o.hooks
+    ))
+}
+
+/// 檢查一次（會啟動登入 shell，在背景執行緒上跑）。
+pub fn check(plume: &Path, home: &Path, shell: &Path) -> Setup {
+    let login: Vec<PathBuf> = login_path(shell, Duration::from_secs(5))
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let mut path = login.clone();
+    // 登入 shell 問不到時，至少看自己的 PATH。
+    for d in std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        if !path.contains(&d) {
+            path.push(d);
+        }
+    }
+    // 常見的安裝位置（不在 PATH 裡也找得到；啟動時打完整路徑）。
+    let extra = [
+        home.join(".local/bin"),
+        home.join(".claude/local"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
+    let mut search = path.clone();
+    search.extend(extra.into_iter().filter(|d| !path.contains(d)));
+    let agents = [
+        (Agent::Claude, "claude", "Claude Code"),
+        (Agent::Codex, "codex", "Codex"),
+    ]
+    .into_iter()
+    .map(|(agent, command, label)| {
+        let exe = find(command, &search);
+        let on_path = exe
+            .as_ref()
+            .is_some_and(|e| e.parent().is_some_and(|d| path.iter().any(|p| p == d)));
+        let paths = ig::Paths::of(agent, home, |k| std::env::var(k).ok());
+        AgentSetup {
+            agent,
+            command,
+            label,
+            exe,
+            on_path,
+            status: ig::status(&paths, agent, plume).map_err(|e| e.to_string()),
+        }
+    })
+    .collect();
+    Setup {
+        plume: plume.to_path_buf(),
+        agents,
+        cli: cli_link(plume, &path, home),
+    }
+}
+
+/// 首次啟動引導的記號：放在 plumed 的 socket 旁邊（`PLUME_SOCKET` 換了位置就是另一套）。
+fn welcome_mark() -> PathBuf {
+    plume_ipc::socket_path().with_file_name("welcomed")
+}
+
+/// 看過（完成或關掉）首次啟動引導了嗎。
+pub fn welcomed() -> bool {
+    welcome_mark().exists()
+}
+
+pub fn set_welcomed() {
+    let mark = welcome_mark();
+    if let Some(dir) = mark.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&mark, "") {
+        log::warn!("無法記下看過引導（{}）：{e}", mark.display());
+    }
+}
+
+/// 這個資料夾在不在 git 倉庫裡。
+pub fn in_git_repo(dir: &Path) -> bool {
+    dir.ancestors().any(|d| d.join(".git").exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("plume-setup-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn exe(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn reads_the_path_after_the_marker() {
+        let out = "Last login: …\n\x1b]7;file://x\x07\n__PLUME_PATH__=/a/bin:/b/bin\n";
+        assert_eq!(parse_marked_path(out), Some("/a/bin:/b/bin".into()));
+        assert_eq!(parse_marked_path("no marker\n"), None);
+    }
+
+    #[test]
+    fn asks_a_login_shell_for_its_path() {
+        // 假的登入 shell（不載入使用者的設定檔）：檢查參數，印出雜訊與 PATH。
+        let d = temp("shell");
+        let sh = d.join("fake-sh");
+        std::fs::write(
+            &sh,
+            "#!/bin/sh\n[ \"$1 $2 $3\" = '-l -i -c' ] || exit 1\necho welcome\nPATH=/x/bin:/bin\neval \"$4\"\n",
+        )
+        .unwrap();
+        exe_mode(&sh);
+        assert_eq!(
+            login_path(&sh, Duration::from_secs(5)),
+            Some("/x/bin:/bin".into())
+        );
+        // 卡住的 shell：時間到就放棄。
+        let slow = d.join("slow-sh");
+        std::fs::write(&slow, "#!/bin/sh\nsleep 30\n").unwrap();
+        exe_mode(&slow);
+        let started = Instant::now();
+        assert_eq!(login_path(&slow, Duration::from_millis(300)), None);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn exe_mode(p: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn finds_agents_and_how_to_start_them() {
+        let d = temp("agents");
+        let home = d.join("home");
+        let bin = d.join("bin");
+        exe(&bin.join("codex"));
+        exe(&home.join(".local/bin/claude"));
+        std::fs::write(bin.join("claude"), "not executable").unwrap();
+        assert_eq!(
+            find("codex", std::slice::from_ref(&bin)),
+            Some(bin.join("codex"))
+        );
+        assert_eq!(find("claude", std::slice::from_ref(&bin)), None);
+        let a = AgentSetup {
+            agent: Agent::Claude,
+            command: "claude",
+            label: "Claude Code",
+            exe: Some(home.join(".local/bin/claude")),
+            on_path: false,
+            status: Err(String::new()),
+        };
+        assert!(
+            a.launch().ends_with("/home/.local/bin/claude'"),
+            "{}",
+            a.launch()
+        );
+        assert_eq!(AgentSetup { on_path: true, ..a }.launch(), "claude");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn links_the_cli_into_a_writable_path_dir() {
+        let d = temp("cli");
+        let home = d.join("home");
+        let plume = d.join("app/plume");
+        exe(&plume);
+        let local = home.join(".local/bin");
+        std::fs::create_dir_all(&local).unwrap();
+        let other = d.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        // ~/.local/bin 不在 PATH 裡：不選它。
+        match cli_link(&plume, std::slice::from_ref(&other), &home) {
+            CliLink::Manual(cmd) => assert!(cmd.contains("/usr/local/bin/plume"), "{cmd}"),
+            CliLink::Can(p) => {
+                assert!(p.starts_with("/usr/local/bin") || p.starts_with("/opt/homebrew/bin"))
+            }
+            x => panic!("{x:?}"),
+        }
+        let path = vec![other.clone(), local.clone()];
+        assert_eq!(
+            cli_link(&plume, &path, &home),
+            CliLink::Can(local.join("plume"))
+        );
+        link_cli(&plume, &local.join("plume")).unwrap();
+        assert_eq!(
+            cli_link(&plume, &path, &home),
+            CliLink::Linked(local.join("plume"))
+        );
+        // PATH 前面有別的 plume。
+        exe(&other.join("plume"));
+        assert_eq!(
+            cli_link(&plume, &path, &home),
+            CliLink::Other(other.join("plume"))
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

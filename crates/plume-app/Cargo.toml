@@ -33,6 +33,8 @@ log.workspace = true
 [target.'cfg(unix)'.dependencies]
 plume-vt.workspace = true
 serde_json.workspace = true
+# 設定介面：檢查資料夾能不能寫（命令列工具的連結）。
+libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform_apple.workspace = true

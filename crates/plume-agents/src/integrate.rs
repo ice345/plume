@@ -346,6 +346,42 @@ pub fn status_files(paths: &Paths) -> Result<(usize, bool)> {
     Ok((n, skill))
 }
 
+/// 設定介面看的狀態。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// 裝了幾個 plume 的 hook。
+    pub hooks: usize,
+    pub skill: bool,
+    /// 每個事件都有 hook，而且都指向這個 plume（plume 搬家、換成 App 之後要重新裝）。
+    pub current: bool,
+}
+
+/// 現在的狀態；`plume` 是這個 plume 的路徑。
+pub fn status(paths: &Paths, agent: Agent, plume: &Path) -> Result<Status> {
+    let settings = read_json(&paths.hooks)?;
+    let hooks = settings.as_ref().map_or(0, installed);
+    let want = command(plume, agent);
+    let current = hooks == events(agent).len()
+        && settings.as_ref().is_some_and(|s| {
+            s.get("hooks")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|h| h.values())
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+                .flatten()
+                .filter(|h| is_ours(h))
+                .all(|h| h.get("command").and_then(Value::as_str) == Some(want.as_str()))
+        });
+    let skill = std::fs::read_to_string(&paths.skill).is_ok_and(|s| s.contains(SKILL_MARKER));
+    Ok(Status {
+        hooks,
+        skill,
+        current,
+    })
+}
+
 /// 技能文件：告訴代理它在 Plume 裡、可以用哪些命令。
 pub fn skill(agent: Agent) -> String {
     let who = match agent {
@@ -500,6 +536,12 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&paths.hooks).unwrap()).unwrap();
         assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(), ["hooks"]);
         assert_eq!(status_files(&paths).unwrap(), (8, true));
+        let st = status(&paths, Agent::Codex, &plume()).unwrap();
+        assert_eq!((st.hooks, st.skill, st.current), (8, true, true));
+        // 換成 App 裡的 plume：hook 還指向舊的，要更新。
+        let app = PathBuf::from("/Applications/Plume.app/Contents/MacOS/plume");
+        assert!(!status(&paths, Agent::Codex, &app).unwrap().current);
+        assert!(status(&paths, Agent::Claude, &plume()).is_ok_and(|s| !s.current));
         assert!(
             std::fs::read_to_string(&paths.skill)
                 .unwrap()
@@ -526,6 +568,7 @@ mod tests {
         assert_eq!(v, json!({"description": "mine"}));
         assert!(!paths.skill.exists());
         assert_eq!(status_files(&paths).unwrap(), (0, false));
+        assert!(!status(&paths, Agent::Codex, &plume()).unwrap().current);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

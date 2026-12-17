@@ -59,9 +59,15 @@ actions!(
         ReviewHandoff,
         StartParallel,
         OpenBroadcast,
-        ShowLicenses
+        ShowLicenses,
+        OpenSettings,
+        ShowWelcome
     ]
 );
+
+/// 詳情欄的「開始」分頁（首次啟動引導開著時才有）。
+#[cfg(unix)]
+const WELCOME_TAB: usize = 3;
 
 /// 動作 → 快捷鍵（`cmd-t`），由 app 綁定鍵位時記下，命令面板與狀態列顯示用。
 #[derive(Default)]
@@ -199,6 +205,18 @@ fn commands(cx: &App) -> Vec<Command> {
             "Plume",
             "第三方授權",
             "licenses credits open source 授權 開源",
+        ),
+        c(
+            "plume::OpenSettings",
+            "Plume",
+            "設定…",
+            "settings preferences 設定 偏好 字級 光線 配色 hook 命令列",
+        ),
+        c(
+            "plume::ShowWelcome",
+            "Plume",
+            "開始使用（引導）",
+            "welcome onboarding guide 引導 開始 教學",
         ),
         c("plume::Quit", "Plume", "結束 Plume", "quit exit"),
     ]
@@ -392,14 +410,21 @@ pub struct Workbench {
     sheet: Option<(Entity<crate::handoffs::Sheet>, Subscription)>,
     /// 打開的廣播（M4-07）。
     tutti: Option<(Entity<crate::tutti::Tutti>, Subscription)>,
+    /// 打開的設定（M5-02）。
+    #[cfg(unix)]
+    settings: Option<(Entity<crate::settings::Settings>, Subscription)>,
+    /// 首次啟動引導（詳情欄的「開始」分頁）。
+    #[cfg(unix)]
+    welcome: Option<crate::welcome::Guide>,
     /// 交接單（plumed 送來的；依 ID）。
     handoffs: std::collections::BTreeMap<u64, plume_handoff::Handoff>,
     /// 並行執行（plumed 送來的；依 ID）。
     runs: std::collections::BTreeMap<u64, plume_handoff::Run>,
     /// 等使用者確認清掉的並行執行（還沒採用任何一個）。
     confirm_clean: Option<u64>,
-    /// `PLUME_SHOW=handoffs|sheet|review|preview|parallel|tutti`：打開時切到「交接」分頁、打開交接單、
-    /// 打開審閱的交接單並預覽全文、打開並行執行、打開廣播（截圖用，不必送按鍵）。
+    /// `PLUME_SHOW=handoffs|sheet|review|preview|parallel|tutti|settings|welcome|welcome-agents`：
+    /// 打開時切到「交接」分頁、打開交接單、打開審閱的交接單並預覽全文、打開並行執行、打開廣播、
+    /// 打開設定、打開引導、打開引導並按「並排打開」（截圖與端到端測試用，不必送按鍵）。
     #[cfg_attr(not(unix), allow(dead_code))]
     show: Option<String>,
     /// 目前套用的設定、設定檔的修改時間、寫錯的項目（顯示在狀態列）。
@@ -489,6 +514,10 @@ impl Workbench {
             palette: None,
             sheet: None,
             tutti: None,
+            #[cfg(unix)]
+            settings: None,
+            #[cfg(unix)]
+            welcome: None,
             handoffs: Default::default(),
             runs: Default::default(),
             confirm_clean: None,
@@ -731,6 +760,254 @@ impl Workbench {
         }
     }
 
+    /// 打開設定（⌘,）。
+    #[cfg(unix)]
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::settings::{Settings, SettingsEvent};
+        self.sheet = None;
+        self.tutti = None;
+        let config = self.config.clone();
+        let settings = cx.new(|cx| Settings::new(config, cx));
+        let sub = cx.subscribe_in(
+            &settings,
+            window,
+            |this, _, ev: &SettingsEvent, window, cx| match ev {
+                SettingsEvent::Changed => {
+                    this.config_stamp = Self::config_stamp();
+                    this.reload_config(cx);
+                }
+                SettingsEvent::Dismiss => this.close_settings(window, cx),
+            },
+        );
+        window.focus(&settings.focus_handle(cx), cx);
+        self.settings = Some((settings, sub));
+        cx.notify();
+    }
+
+    #[cfg(unix)]
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            let h = self.panes[self.focused].read(cx).focus_handle(cx);
+            window.focus(&h, cx);
+            // 在設定裡可能讓 Plume 認得了代理：引導重新檢查。
+            if self.welcome.is_some() {
+                self.recheck_welcome(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// 打開首次啟動引導（第一次連上 plumed 時、命令面板的「開始使用」）。
+    #[cfg(unix)]
+    fn start_welcome(&mut self, cx: &mut Context<Self>) {
+        if self.welcome.is_none() {
+            let project = std::env::current_dir().unwrap_or_default();
+            let first = self.handoffs.keys().max().copied().unwrap_or(0);
+            self.welcome = Some(crate::welcome::Guide::new(project, first));
+        }
+        self.inspector_tab = WELCOME_TAB;
+        self.recheck_welcome(cx);
+        cx.notify();
+    }
+
+    /// 重新檢查代理（在背景：要問登入 shell 的 PATH）。
+    #[cfg(unix)]
+    fn recheck_welcome(&mut self, cx: &mut Context<Self>) {
+        let Some((plume, home, shell)) = crate::settings::context() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let setup = cx
+                .background_spawn(async move { crate::setup::check(&plume, &home, &shell) })
+                .await;
+            this.update(cx, |wb: &mut Workbench, cx| {
+                if let Some(g) = &mut wb.welcome {
+                    g.setup = Some(setup);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(unix)]
+    fn welcome_facts(&self) -> crate::welcome::Facts {
+        let first = self.welcome.as_ref().map_or(0, |g| g.first_handoff);
+        crate::welcome::Facts {
+            agents_running: self.agents.values().filter(|a| a.agent.is_some()).count(),
+            handoff_done: self
+                .handoffs
+                .values()
+                .any(|h| h.id > first && h.state == plume_handoff::State::Done),
+        }
+    }
+
+    /// 每秒看一次引導是不是都完成了：完成就記下看過了，切回「開始」分頁說用了多久。
+    #[cfg(unix)]
+    fn check_welcome(&mut self, cx: &mut Context<Self>) {
+        let facts = self.welcome_facts();
+        let Some(g) = &mut self.welcome else {
+            return;
+        };
+        if g.finished.is_none() && g.complete(&facts) {
+            g.finished = Some(g.started.elapsed());
+            log::info!("首次啟動引導完成：{:?}", g.finished);
+            crate::setup::set_welcomed();
+            self.inspector_tab = WELCOME_TAB;
+            cx.notify();
+        }
+    }
+
+    #[cfg(unix)]
+    fn welcome_act(
+        &mut self,
+        act: crate::welcome::Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::welcome::Act;
+        match act {
+            Act::Integrate(agent) => {
+                let Some((plume, home, _)) = crate::settings::context() else {
+                    return;
+                };
+                if let Some(g) = &mut self.welcome {
+                    g.busy = true;
+                    g.note = None;
+                }
+                cx.spawn(async move |this, cx| {
+                    let r = cx
+                        .background_spawn(
+                            async move { crate::setup::integrate(agent, &plume, &home) },
+                        )
+                        .await;
+                    this.update(cx, |wb: &mut Workbench, cx| {
+                        if let Some(g) = &mut wb.welcome {
+                            g.busy = false;
+                            g.note = Some(match r {
+                                Ok(m) if agent == plume_agents::hooks::Agent::Codex => (
+                                    format!(
+                                        "{m}。下次啟動 Codex 時它會問要不要信任這些 hook：選信任"
+                                    )
+                                    .into(),
+                                    false,
+                                ),
+                                Ok(m) => (m.into(), false),
+                                Err(e) => (e.into(), true),
+                            });
+                        }
+                        wb.recheck_welcome(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+                cx.notify();
+            }
+            Act::Folder => {
+                let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("用這個資料夾".into()),
+                });
+                cx.spawn(async move |this, cx| {
+                    if let Ok(Ok(Some(paths))) = rx.await
+                        && let Some(p) = paths.into_iter().next()
+                    {
+                        this.update(cx, |wb: &mut Workbench, cx| {
+                            if let Some(g) = &mut wb.welcome {
+                                g.set_project(p);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+            }
+            Act::OpenAgents => self.open_agent_pair(window, cx),
+            Act::Review => {
+                // 從第一個代理的終端開審閱的交接單。
+                let first = self
+                    .welcome
+                    .as_ref()
+                    .and_then(|g| g.pair().first().map(|a| a.command));
+                if let Some(i) = self.panes.iter().position(|p| {
+                    let s = p.read(cx).session_id().0;
+                    self.agents.get(&s).and_then(|a| a.agent.as_deref()) == first
+                }) {
+                    self.focus_pane(i, window, cx);
+                }
+                self.open_sheet(crate::handoffs::Prefill::review(), window, cx);
+            }
+            Act::Close => {
+                crate::setup::set_welcomed();
+                self.welcome = None;
+                if self.inspector_tab == WELCOME_TAB {
+                    self.inspector_tab = 0;
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// 在專案裡並排開兩個代理：各開一個登入 shell，打進啟動代理的命令（代理結束後回到 shell）。
+    #[cfg(unix)]
+    fn open_agent_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(g) = &self.welcome else {
+            return;
+        };
+        let launches: Vec<String> = g.pair().iter().map(|a| a.launch()).collect();
+        let project = g.project.clone();
+        let mut opened = Vec::new();
+        for launch in launches {
+            match self
+                .spawner
+                .spawn(Spawn::login_shell().cwd(project.clone()), cx)
+            {
+                Ok(pane) => {
+                    Self::subscribe(&pane, cx);
+                    let line = format!("{launch}\r");
+                    pane.update(cx, |v, _| v.inject_input(line.as_bytes()));
+                    self.panes.push(pane);
+                    opened.push(self.panes.len() - 1);
+                }
+                Err(e) => self.note_error(format!("無法開終端：{e:#}")),
+            }
+        }
+        match opened[..] {
+            [a, b] => {
+                self.layout = Layout::Duet;
+                self.layout_chosen = true;
+                // 並排的另一個是上一個焦點。
+                self.focus_pane(b, window, cx);
+                self.focus_pane(a, window, cx);
+            }
+            [a] => self.focus_pane(a, window, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// 換介面光線並記進設定檔（下次打開還是它）。
+    fn choose_light(&mut self, light: Light, cx: &mut Context<Self>) {
+        self.set_light(light, cx);
+        let Some(path) = plume_config::path() else {
+            return;
+        };
+        let change =
+            plume_config::Change::new("ui", "light", plume_config::Value::Str(light.name().into()));
+        match plume_config::write(&path, &[change]) {
+            Ok(()) => {
+                self.config.ui.light = light;
+                self.config_stamp = Self::config_stamp();
+            }
+            Err(e) => self.note_error(format!("光線沒有記進設定檔：{e}")),
+        }
+    }
+
     /// 結束更新前的舊版 plumed（它會存好終端、放開 socket），再連上新版：終端從資料庫接回，
     /// 之前在跑的程式是「待續」。現在在 Plume 裡跑的終端會被換掉。
     #[cfg(unix)]
@@ -802,10 +1079,38 @@ impl Workbench {
         {
             self.runs = list.into_iter().map(|r| (r.id, r)).collect();
         }
-        match self.show.take().as_deref() {
+        let show = self.show.take();
+        match show.as_deref() {
             Some("handoffs") => self.inspector_tab = 1,
             Some("parallel") => self.open_sheet(crate::handoffs::Prefill::parallel(), window, cx),
             Some("tutti") => self.open_tutti(window, cx),
+            Some("settings") => self.open_settings(window, cx),
+            Some("welcome") => self.start_welcome(cx),
+            // 檢查完代理就「並排打開」（端到端測試用，不必送點擊）。
+            Some("welcome-agents") => {
+                self.start_welcome(cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    for _ in 0..100 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await;
+                        let done = this
+                            .update_in(cx, |wb: &mut Workbench, window, cx| {
+                                let checked =
+                                    wb.welcome.as_ref().is_some_and(|g| g.setup.is_some());
+                                if checked {
+                                    wb.open_agent_pair(window, cx);
+                                }
+                                checked
+                            })
+                            .unwrap_or(true);
+                        if done {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
             Some("sheet") => self.open_sheet(crate::handoffs::Prefill::blank(), window, cx),
             Some("review") => self.open_sheet(crate::handoffs::Prefill::review(), window, cx),
             Some("preview") => {
@@ -815,6 +1120,18 @@ impl Workbench {
                 }
             }
             _ => {}
+        }
+        // 第一次用 Plume：打開引導。已經做過交接的（更新之前就在用）不必看。
+        if show.is_none() && self.welcome.is_none() && !crate::setup::welcomed() {
+            if self
+                .handoffs
+                .values()
+                .any(|h| h.state == plume_handoff::State::Done)
+            {
+                crate::setup::set_welcomed();
+            } else {
+                self.start_welcome(cx);
+            }
         }
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = events.recv().await {
@@ -1122,6 +1439,8 @@ impl Workbench {
                     }
                     #[cfg(unix)]
                     wb.sync_layout();
+                    #[cfg(unix)]
+                    wb.check_welcome(cx);
                     // 活動軌跡跟著時間往左移、「N 分鐘前」要更新：有代理在跑時每 5 秒重畫側欄。
                     wb.seconds += 1;
                     if wb
@@ -1197,6 +1516,11 @@ impl Workbench {
             }
         }
         self.config = new;
+        #[cfg(unix)]
+        if let Some((s, _)) = &self.settings {
+            let config = self.config.clone();
+            s.update(cx, |s, cx| s.set_config(config, cx));
+        }
         log::info!("設定已重新載入");
         cx.notify();
     }
@@ -1931,7 +2255,7 @@ impl Workbench {
             Light::Afternoon => Light::Night,
             Light::Night => Light::Morning,
         };
-        self.set_light(next, cx);
+        self.choose_light(next, cx);
     }
 
     pub fn set_light(&mut self, light: Light, cx: &mut Context<Self>) {
@@ -2630,7 +2954,10 @@ impl Workbench {
             .and_then(|s| self.git_stats.get(&s))
             .map(|st| st.files as usize)
             .filter(|n| *n > 0);
-        let body = if self.inspector_tab == 1 && daemon {
+        let welcome = self.render_welcome(cx);
+        let body = if let Some(w) = welcome {
+            w
+        } else if self.inspector_tab == 1 && daemon {
             let mut list: Vec<&plume_handoff::Handoff> = self.handoffs.values().collect();
             list.reverse();
             let runs: Vec<&plume_handoff::Run> = self.runs.values().rev().collect();
@@ -2726,6 +3053,7 @@ impl Workbench {
                         .filter(|n| *n > 0),
                     )
                     .tab("筆記", None)
+                    .when(self.has_welcome(), |tabs| tabs.tab("開始", None))
                     .on_select(move |i, _, cx| {
                         wb.update(cx, |this, cx| {
                             this.inspector_tab = i;
@@ -2735,6 +3063,58 @@ impl Workbench {
                     }),
             )
             .child(body)
+    }
+
+    #[cfg(unix)]
+    fn settings_overlay(&self) -> Option<gpui::AnyElement> {
+        self.settings.as_ref().map(|(s, _)| {
+            div()
+                .absolute()
+                .top(px(60.0))
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(s.clone())
+                .into_any_element()
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn settings_overlay(&self) -> Option<gpui::AnyElement> {
+        None
+    }
+
+    /// 「開始」分頁的內容（引導開著、選了那一頁時）。
+    #[cfg(unix)]
+    fn render_welcome(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let g = self.welcome.as_ref()?;
+        if self.inspector_tab != WELCOME_TAB {
+            return None;
+        }
+        let wb = cx.entity().downgrade();
+        Some(crate::welcome::render(
+            g,
+            &self.welcome_facts(),
+            hint(cx, "plume::OpenHandoff"),
+            plume_kit::tokens(cx),
+            std::rc::Rc::new(move |act, window, cx| {
+                wb.update(cx, |this, cx| this.welcome_act(act, window, cx))
+                    .ok();
+            }),
+        ))
+    }
+
+    #[cfg(not(unix))]
+    fn render_welcome(&self, _: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        None
+    }
+
+    fn has_welcome(&self) -> bool {
+        #[cfg(unix)]
+        return self.welcome.is_some();
+        #[cfg(not(unix))]
+        false
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2981,12 +3361,14 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &LayoutGrid, _, cx| this.set_layout(Layout::Grid, cx)))
             .on_action(cx.listener(Self::cycle_light))
             .on_action(
-                cx.listener(|this, _: &LightMorning, _, cx| this.set_light(Light::Morning, cx)),
+                cx.listener(|this, _: &LightMorning, _, cx| this.choose_light(Light::Morning, cx)),
             )
+            .on_action(cx.listener(|this, _: &LightAfternoon, _, cx| {
+                this.choose_light(Light::Afternoon, cx)
+            }))
             .on_action(
-                cx.listener(|this, _: &LightAfternoon, _, cx| this.set_light(Light::Afternoon, cx)),
+                cx.listener(|this, _: &LightNight, _, cx| this.choose_light(Light::Night, cx)),
             )
-            .on_action(cx.listener(|this, _: &LightNight, _, cx| this.set_light(Light::Night, cx)))
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(|this, _: &OpenHandoff, w, cx| {
                 this.open_sheet(crate::handoffs::Prefill::blank(), w, cx)
@@ -2999,6 +3381,18 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|this, _: &OpenBroadcast, w, cx| this.open_tutti(w, cx)))
             .on_action(cx.listener(Self::show_licenses))
+            .on_action(cx.listener(|this, _: &OpenSettings, w, cx| {
+                #[cfg(unix)]
+                this.open_settings(w, cx);
+                #[cfg(not(unix))]
+                let _ = (this, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| {
+                #[cfg(unix)]
+                this.start_welcome(cx);
+                #[cfg(not(unix))]
+                let _ = (this, cx);
+            }))
             .on_action(cx.listener(Self::go_to_request))
             .child(plume_kit::paper(t, window.viewport_size()))
             .child(self.render_app_bar(cx))
@@ -3033,6 +3427,7 @@ impl Render for Workbench {
                     .justify_center()
                     .child(s.clone())
             }))
+            .children(self.settings_overlay())
             .children(self.palette.as_ref().map(|(p, _)| {
                 div()
                     .absolute()
@@ -3047,7 +3442,7 @@ impl Render for Workbench {
 }
 
 /// 家目錄換成 `~`（標題列不顯示使用者名稱）。
-fn tilde(path: &Path) -> String {
+pub(crate) fn tilde(path: &Path) -> String {
     if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
         && let Ok(rest) = path.strip_prefix(&home)
     {
