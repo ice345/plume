@@ -18,6 +18,9 @@ cargo build --release -p plume-app -p plume-daemon   # plume 與 plumed 要放�
 target/release/plume --panes 4
 ```
 
+打包成 App：`scripts/package-macos.sh` → `target/package/Plume.app` 與 `Plume-<版本>.dmg`（預設 ad-hoc 簽名，自己測試不需要
+Apple Developer 帳號；`PLUME_SIGN_IDENTITY` 可以指定鑰匙圈裡的憑證）。
+
 `bootstrap.sh` 不動系統環境，所有工具都在 `.tools/`（已列入 `.gitignore`）；libghostty 用官方依賴包離線建置。
 已有 Zig 0.17 時可用 `PLUME_ZIG=zig scripts/bootstrap.sh` 跳過下載。
 libghostty 編譯前會套用 `scripts/patches/*.diff`（上游缺陷的修正，說明見 `docs/upstream/libghostty-patches.md`）；補丁一變，再跑一次 `bootstrap.sh` 就會重新編譯。

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 mod client;
 #[cfg(unix)]
-pub use client::{Client, connect, connect_timeout, ensure_daemon, private_dir};
+pub use client::{Client, ProtocolMismatch, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
 pub const PROTOCOL: u32 = 10;

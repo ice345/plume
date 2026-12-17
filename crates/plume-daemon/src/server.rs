@@ -220,6 +220,22 @@ struct Launch {
     env: Vec<(String, String)>,
 }
 
+/// 終端裡的 PATH：後面補上 plumed 所在的資料夾（`plume` 和它放在一起）。從 Finder 開的 App，
+/// PATH 裡沒有 plume；終端裡的 `plume report`、代理的 hook、你自己打的 `plume` 都要找得到它。
+/// 放在最後：使用者自己裝的 plume 優先；登入 shell 的 path_helper 也會保留它。已經有了就是 None。
+fn session_path() -> Option<&'static std::ffi::OsString> {
+    static PATH: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        let current = std::env::var_os("PATH").unwrap_or_default();
+        if std::env::split_paths(&current).any(|p| p == dir) {
+            return None;
+        }
+        std::env::join_paths(std::env::split_paths(&current).chain([dir])).ok()
+    })
+    .as_ref()
+}
+
 impl Launch {
     fn spawn(&self, session: u64, socket: &Path) -> Spawn {
         let mut spec = match &self.program {
@@ -231,6 +247,11 @@ impl Launch {
         }
         for (k, v) in &self.env {
             spec = spec.env(k, v);
+        }
+        if !self.env.iter().any(|(k, _)| k == "PATH")
+            && let Some(path) = session_path()
+        {
+            spec = spec.env("PATH", path);
         }
         // 終端裡的程式（代理的 hook、plume report）用這兩個找回自己的終端。
         spec.env("PLUME_TERMINAL", session.to_string())

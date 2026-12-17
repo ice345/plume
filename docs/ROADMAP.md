@@ -220,7 +220,7 @@ M4-07：廣播：同一句話貼給幾個終端裡的代理並按 Enter（bracke
 | M5-01 | 光線狀態與動效收尾；聲音（預設關） | [ ] |
 | M5-02 | 設定介面；首次啟動引導（5 分鐘跑起兩個代理） | [ ] |
 | M5-03 | 異常處理：daemon 不可達（含 daemon 重啟後開著的 Plume 自動重連）、代理崩潰、磁碟滿、權限不足 | [x] |
-| M5-04 | macOS：簽名、公證、dmg；自動更新（Sparkle 或自製） | [ ] |
+| M5-04 | macOS：簽名、公證、dmg；自動更新（Sparkle 或自製） | [~] App、dmg、ad-hoc 簽名 |
 | M5-05 | 第三方授權清單（libghostty MIT、GPUI Apache-2.0、字體 OFL 等）隨附於 App | [x] |
 | M5-06 | 使用文件；CLI `--help` 完整 | [x] |
 
@@ -235,6 +235,13 @@ M5-03 的其他項目（2026-12-17）：
 - 代理崩潰：代理不見了（前景回到 shell、或終端的程式結束）時狀態本來就會清掉，不會卡在「工作中」；交接裡的接手者不見了，交接會失敗。新增的是通知：代理在工作中或等你時不見了，通知「X 在工作中結束了」（和完成、出錯一起合併；Plume 在前景時不送）。正常做完、閒著之後離開不通知。
 - 磁碟滿、權限不足：資料庫寫不進去時 plumed 照常跑（終端、代理不受影響），只是重啟後少掉最近的內容。以前只寫 log（而且磁碟滿時每幾秒寫一次），現在 plumed 記住原因（磁碟滿、沒有權限寫入、資料庫打不開），hello 的回應帶著它、變了就發 `Event::Storage`（協議版本 10）；GUI 在狀態列顯示，`plume ls` 印一行「注意：…」；寫入恢復就清掉。log 只在原因變了時記。訊息先說後果、路徑放最後（狀態列會截斷）。測試：資料庫的頁數上限模擬磁碟滿（SQLITE_FULL）；實測 `chflags uchg plume.db`（EPERM）與不能寫的 socket 資料夾。
 - 權限不足的其他訊息：`plumed.log` 打不開時寫出完整路徑。
+
+M5-04（打包，2026-12-17；正式簽名、公證、自動更新等有 Apple Developer 帳號再做）：`scripts/package-macos.sh` 編 release、組 `target/package/Plume.app`（`plume` 是主程式、`plumed` 在旁邊、授權清單在 Resources）、簽名、做 dmg（拖進「應用程式」），11 MB。
+- 簽名預設 ad-hoc：自己測試不需要帳號，在編出它的 Mac 上直接打得開；從網路下載的第一次要在「系統設定 → 隱私權與安全性」按「強制打開」。`PLUME_SIGN_IDENTITY` 可以指定鑰匙圈裡的憑證（自建的程式碼簽署憑證讓身分固定，重新編譯後系統權限不必重給）。Developer ID、hardened runtime、公證、Sparkle 2 等有帳號再做。
+- 暫定：bundle ID `app.plume.Plume`（公開前定案，改了通知權限要重給）；圖示未定（PROPOSAL：暫緩），先用系統預設；只有 Apple silicon（Intel 要另外編 x86_64 的 libghostty）。
+- 從 Finder 開的 App 才會遇到的（實測：`open -n --env` 經 LaunchServices 開）：工作目錄是 `/` → 改從家目錄開始；PATH 裡沒有 plume → plumed 給終端的 PATH 最後補上自己所在的資料夾（終端裡的 `plume`、代理的 hook 都找得到 App 裡的那個）；沒有 LANG → 見 M5-05 的順帶修正。
+- 更新之後舊版 plumed 還在跑：握手時協議版本不符。以前 `ensure_daemon` 會再啟動一個、白等 5 秒，GUI 默默改在程序內跑。現在客戶端從 socket 讀出舊 plumed 的 pid（`LOCAL_PEERPID`），回報 `ProtocolMismatch`：命令列寫出 `kill PID`、結束碼 3（`ls`、`handoffs` 以前把它說成「沒有會話」）；GUI 狀態列「plumed 是更新前的舊版 · 點這裡重新啟動它」，點了送 SIGTERM、等它存好放開 socket，再連上新版（終端從資料庫接回，之前在跑的是待續）。
+- 還沒做：通知改用通知中心（UNUserNotificationCenter，現在有 bundle 了）；Plume 外面的終端用 `plume` 要自己連結（M5-02 的設定裡提供「安裝命令列工具」）。
 
 M5-06（文件與 `--help`，2026-12-17）：`docs/GUIDE.md` 是給使用者的說明（開始、畫面、快捷鍵、等你、交接、並行執行、廣播、設定、關掉之後、疑難排解）。命令列：
 - 每個命令都有自己的說明：`plume 命令 --help`、`-h`、`plume help 命令`（從總說明裡取那個命令的段落，加上結束碼；別名 cue、divisi、tutti 也行）。`spawn` 只看程式之前的 `--help`（`plume spawn vim --help` 是 vim 的）；`--` 之後都不算。
@@ -308,6 +315,7 @@ M5-06（文件與 `--help`，2026-12-17）：`docs/GUIDE.md` 是給使用者的�
 - M4-06、M4-07 的 GUI：並行執行（命令面板「並行執行…」、「交接」分頁的比較、採用、清掉）與廣播的確認（命令面板「廣播…」）。M4 完成，進入 M5。
 - M5 開始。M5-03 的自動重連：daemon 重啟後開著的 Plume 自己接回終端（細節在 M5-03）。順帶修了 GUI 啟動的 plumed 停不掉（繼承了擋住所有訊號的遮罩）與提示列看不到提示。
 - M5-03 完成：啟動時連不上 plumed、代理在工作中結束、資料庫存不下來（磁碟滿、沒有權限），都在狀態列或通知說清楚。協議版本 10。
+- M5-04 的打包：`scripts/package-macos.sh` 做出 Plume.app 與 dmg（ad-hoc 簽名，自己測試不需要帳號）。從 Finder 開的修正（工作目錄、終端找得到 plume）；更新後舊版 plumed 佔著 socket 時，GUI 可以點一下重新啟動它。
 - M5-06 完成：使用說明 `docs/GUIDE.md`；每個命令的 `--help`、`plume --version`、打錯命令的提示、`plumed --help`。
 - M5-05 完成：第三方授權清單（`THIRD_PARTY_LICENSES.txt`、`plume licenses`、命令面板），CI 檢查它跟相依一致。順帶修了從 Finder 開的 App 終端沒有 LANG。
 - 已知、還沒修：Codex 的 shell 工具裡執行的 `plume` 也拿到背景服務的舊 `PLUME_TERMINAL`（例如不給 ID 的 `plume cue`）；在終端裡的 tmux 跑 Codex 時只能靠會話 ID 與畫面對上；Codex 啟動時的更新、資料夾信任、hook 審查對話框會卡住「交給新的 Codex」。

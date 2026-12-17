@@ -89,28 +89,33 @@ pub(crate) fn plumed_path() -> Option<std::path::PathBuf> {
     Some(std::env::current_exe().ok()?.with_file_name("plumed"))
 }
 
-/// 連上 plumed。連不上時回傳原因（終端改在 Plume 裡跑，狀態列會說）；
-/// 量測或 `PLUME_DAEMON=0` 是刻意不用，沒有原因。
+/// 連上的 plumed 與它的事件。
 #[cfg(unix)]
-fn connect_daemon(
-    bench: bool,
-) -> Result<(remote::Remote, async_channel::Receiver<plume_ipc::Event>), Option<String>> {
+type Connected = (remote::Remote, async_channel::Receiver<plume_ipc::Event>);
+
+/// 連上 plumed。連不上時回傳原因與（是更新前的舊版 plumed 時）它的 pid：終端改在 Plume 裡跑，
+/// 狀態列會說；量測或 `PLUME_DAEMON=0` 是刻意不用，沒有原因。
+#[cfg(unix)]
+fn connect_daemon(bench: bool) -> Result<Connected, Option<(String, Option<u32>)>> {
     if bench || std::env::var("PLUME_DAEMON").is_ok_and(|v| v == "0") {
         return Err(None);
     }
     let Some(plumed) = plumed_path() else {
-        return Err(Some("找不到 plume 自己的路徑".into()));
+        return Err(Some(("找不到 plume 自己的路徑".into(), None)));
     };
     if !plumed.exists() {
         log::warn!(
             "找不到 {}：會話改在 Plume 裡跑，關掉就結束（`cargo build -p plume-daemon` 可以編出來）",
             plumed.display()
         );
-        return Err(Some(format!("找不到 {}", plumed.display())));
+        return Err(Some((format!("找不到 {}", plumed.display()), None)));
     }
     remote::Remote::connect(&plume_ipc::socket_path(), &plumed).map_err(|e| {
         log::error!("連不上 plumed，會話改在 Plume 裡跑：{e:#}");
-        Some(format!("{e:#}"))
+        let old = e
+            .downcast_ref::<plume_ipc::ProtocolMismatch>()
+            .and_then(|m| m.daemon_pid);
+        Some((format!("{e:#}"), old))
     })
 }
 
@@ -275,6 +280,13 @@ fn main() {
         }
     }));
     init_log();
+    // 從 Finder 或 Dock 開的 App，工作目錄是 /：新終端改從家目錄開始。
+    #[cfg(unix)]
+    if std::env::current_dir().is_ok_and(|d| d == std::path::Path::new("/"))
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        let _ = std::env::set_current_dir(home);
+    }
     let args = parse_args();
     let loaded = plume_config::load();
     application().run(move |cx: &mut App| {

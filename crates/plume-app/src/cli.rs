@@ -304,6 +304,16 @@ impl From<anyhow::Error> for Failure {
     }
 }
 
+/// 列出類的命令（ls、handoffs）：沒有 daemon 就是沒有東西，不為了列出而啟動它。
+/// 但舊版的 plumed 佔著 socket 時，它的會話與交接只是看不到，不能說成「沒有」。
+#[cfg(unix)]
+fn no_daemon_is_empty<T>(e: anyhow::Error) -> Result<Vec<T>, Failure> {
+    if e.downcast_ref::<plume_ipc::ProtocolMismatch>().is_some() {
+        return Err(Failure(code::NO_DAEMON, e));
+    }
+    Ok(Vec::new())
+}
+
 fn usage(msg: impl Into<String>) -> Failure {
     Failure(code::USAGE, anyhow!("{}（加 --help 看用法）", msg.into()))
 }
@@ -449,7 +459,7 @@ mod unix {
                 }
                 list(&mut c)?
             }
-            Err(_) => Vec::new(),
+            Err(e) => super::no_daemon_is_empty(e)?,
         };
         if p.has("--json") {
             println!(
@@ -1762,7 +1772,7 @@ mod unix {
                 Response::Handoffs { handoffs } => handoffs,
                 other => return Err(anyhow!("意外的回覆：{other:?}").into()),
             },
-            Err(_) => Vec::new(),
+            Err(e) => super::no_daemon_is_empty(e)?,
         };
         if p.has("--json") {
             println!(

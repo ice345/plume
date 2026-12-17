@@ -118,14 +118,13 @@ fn osc_hooks_seen_and_exit() {
     assert_eq!(st.agent.as_deref(), Some("demo"));
     assert_eq!(st.activity.as_deref(), Some("thinking hard"));
     assert_eq!(st.source, Some(Source::Protocol));
+    // shell 的 `>` 先建檔再寫：等到一整行寫完（負載高時會先讀到空檔案）。
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !env_file.exists() && Instant::now() < deadline {
+    let read = || std::fs::read_to_string(&env_file).unwrap_or_default();
+    while !read().ends_with('\n') && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(
-        std::fs::read_to_string(&env_file).unwrap().trim(),
-        format!("{a} {}", path.display())
-    );
+    assert_eq!(read().trim(), format!("{a} {}", path.display()));
 
     // hook 上報：等你有編號；同一個請求再報一次編號不變；完成 → 看過 → 空閒。
     let b = spawn(&mut c, "/bin/sh", &["-c", "sleep 30"], &[]);

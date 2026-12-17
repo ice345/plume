@@ -7,11 +7,14 @@ Plume 告訴你誰在等你、誰做完了、改了什麼，讓你把工作在�
 
 ## 1. 開始
 
-打包好的 App 在 M5-04（簽名、dmg）之後提供；在那之前從原始碼建置（見 README 的「建置」），
-`plume` 與 `plumed` 要放在同一個資料夾：
+打開 `Plume-<版本>.dmg`，把 Plume 拖進「應用程式」。現在的 App 還沒有 Apple 的開發者簽名與公證：
+在自己的 Mac 上編出來的直接打得開；從網路下載的，第一次打開被擋時到「系統設定 → 隱私權與安全性」按「強制打開」。
+（從原始碼建置：`scripts/package-macos.sh`，見 README。）
+
+在 Plume 的終端裡可以直接用 `plume` 命令。想在別的終端機也用，連結到 PATH 裡的資料夾，例如：
 
 ```sh
-target/release/plume          # 打開視窗
+ln -s /Applications/Plume.app/Contents/MacOS/plume /usr/local/bin/plume
 ```
 
 第一次使用，讓 Plume 認得你的代理（各做一次）：
@@ -165,6 +168,7 @@ scrollback = 10000
 | 看到 | 意思與處理 |
 |---|---|
 | 狀態列：「連不上 plumed · 點這裡再試（原因）」 | 重新連了幾次都失敗。照原因處理後點一下再試。 |
+| 狀態列：「plumed 是更新前的舊版 · 點這裡重新啟動它」 | 更新 Plume 後，舊版的 plumed 還在跑。點一下：它存好終端後結束，新版接手，之前在跑的程式變成「待續」。 |
 | 狀態列：「終端跑在 Plume 裡，關掉就結束 · 沒有連上 plumed（原因）」 | 啟動時連不上 plumed（例如找不到 `plumed`、資料夾沒有權限）。這次的終端關掉 Plume 就會結束；處理原因後重開 Plume。 |
 | 狀態列：「磁碟滿了：終端的回滾與交接存不下來」 | 終端照常可以用，只是 plumed 重啟後會少掉最近的內容。清出空間後會自己恢復。 |
 | 狀態列：「沒有權限寫入／開啟資料庫」 | `~/Library/Application Support/Plume/plume.db` 不能寫（檔案被鎖、擁有者不對）。修好權限後重啟 plumed。 |

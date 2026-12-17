@@ -153,6 +153,80 @@ fn replaces_a_stale_socket() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// 終端的 PATH 補上 plumed 所在的資料夾（從 Finder 開的 App，PATH 裡沒有 plume）。
+#[test]
+fn terminals_can_find_plume() {
+    let path = temp_socket();
+    let server = start(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let s = spawn_sh(&mut c, "echo \"[$PATH]\"; sleep 30");
+    let mut v = Viewer::new(&path);
+    v.c.call(Request::Attach { session: s }).unwrap();
+    let dir = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .display()
+        .to_string();
+    // 畫面 50 欄：路徑會折行，比較時拿掉換行。
+    assert!(
+        v.pump_until(|v| v.text().replace('\n', "").contains(&format!("{dir}]"))),
+        "{}",
+        v.text()
+    );
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// 舊版的 plumed 佔著 socket（更新 Plume 之後）：connect 回 `ProtocolMismatch`，帶著它的 pid；
+/// ensure_daemon 直接回報，不再啟動一個新的、等 5 秒。
+#[test]
+fn an_old_daemon_is_reported_with_its_pid() {
+    use std::io::{Read, Write};
+    let path = temp_socket();
+    plume_ipc::private_dir(path.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let old = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut d = plume_ipc::Decoder::new();
+            let mut buf = [0u8; 4096];
+            let call: Call = loop {
+                let n = s.read(&mut buf).unwrap();
+                d.push(&buf[..n]);
+                if let Some(Envelope::Control(b)) = d.next_envelope().unwrap() {
+                    break serde_json::from_slice(&b).unwrap();
+                }
+            };
+            let reply = Envelope::control(&ServerMessage::Reply {
+                id: call.id,
+                result: plume_ipc::Reply::Error("協議版本不符：plumed 是 9，客戶端是 10".into()),
+            });
+            s.write_all(&reply.to_vec()).unwrap();
+        }
+    });
+    let me = std::process::id();
+    let err = plume_ipc::connect(&path, "test").err().expect("不該連上");
+    let m = err
+        .downcast_ref::<plume_ipc::ProtocolMismatch>()
+        .expect("應該是 ProtocolMismatch");
+    assert_eq!(m.daemon_pid, Some(me));
+    assert!(err.to_string().contains(&format!("kill {me}")), "{err}");
+    let started = std::time::Instant::now();
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_plumed"));
+    let err = plume_ipc::ensure_daemon(&path, &exe, "test")
+        .err()
+        .expect("不該連上");
+    assert!(
+        err.downcast_ref::<plume_ipc::ProtocolMismatch>().is_some(),
+        "{err:#}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    old.join().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 #[test]
 fn ensure_daemon_starts_plumed_detached() {
     let path = temp_socket();

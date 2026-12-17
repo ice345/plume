@@ -23,7 +23,82 @@ pub struct Client {
     pub storage: Option<String>,
 }
 
-/// 連上 daemon 並完成握手。
+/// 握手時 daemon 說協議版本不符：在跑的 plumed 是別的版本（通常是更新 Plume 之前的舊版）。
+/// 要用新版得先結束它；它裡面在跑的程式在新版 plumed 裡會是「待續」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolMismatch {
+    /// 在跑的 plumed 的 pid（從 socket 讀到的；讀不到是 None）。
+    pub daemon_pid: Option<u32>,
+    /// daemon 的原話。
+    pub message: String,
+}
+
+impl std::fmt::Display for ProtocolMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}。在跑的 plumed 是別的版本（通常是更新前的舊版）",
+            self.message
+        )?;
+        match self.daemon_pid {
+            Some(pid) => write!(
+                f,
+                "，結束它再試：kill {pid}（它裡面在跑的程式重新啟動後會是「待續」）"
+            ),
+            None => write!(f, "，結束它再試"),
+        }
+    }
+}
+
+impl std::error::Error for ProtocolMismatch {}
+
+/// socket 另一端的程序 pid。
+fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "macos")]
+    {
+        let mut pid: libc::pid_t = 0;
+        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        // SAFETY：pid 與 len 指向足夠大的本地變數。
+        let r = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERPID,
+                (&raw mut pid).cast(),
+                &mut len,
+            )
+        };
+        (r == 0 && pid > 0).then_some(pid as u32)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY：cred 與 len 指向足夠大的本地變數。
+        let r = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len,
+            )
+        };
+        (r == 0 && cred.pid > 0).then_some(cred.pid as u32)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = stream;
+        None
+    }
+}
+
+/// 連上 daemon 並完成握手。協議版本不符時錯誤是 [`ProtocolMismatch`]（用 `downcast_ref` 認）。
 pub fn connect(path: &Path, client: &str) -> Result<Client> {
     connect_with(path, client, None)
 }
@@ -38,6 +113,7 @@ fn connect_with(path: &Path, client: &str, timeout: Option<Duration>) -> Result<
         .with_context(|| format!("無法連上 plumed（{}）", path.display()))?;
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
+    let daemon_pid = peer_pid(&stream);
     let mut c = Client {
         stream,
         decoder: Decoder::new(),
@@ -47,10 +123,21 @@ fn connect_with(path: &Path, client: &str, timeout: Option<Duration>) -> Result<
         daemon_pid: 0,
         storage: None,
     };
-    match c.call(Request::Hello {
+    let hello = c.call(Request::Hello {
         proto: PROTOCOL,
         client: client.into(),
-    })? {
+    });
+    let hello = match hello {
+        Err(e) if format!("{e}").contains("協議版本不符") => {
+            return Err(ProtocolMismatch {
+                daemon_pid,
+                message: format!("{e}"),
+            }
+            .into());
+        }
+        other => other?,
+    };
+    match hello {
         Response::Welcome {
             version,
             pid,
@@ -71,8 +158,11 @@ fn connect_with(path: &Path, client: &str, timeout: Option<Duration>) -> Result<
 /// daemon 放進自己的程序群組、標準輸出寫到 socket 旁的 `plumed.log`：GUI 關掉（或在終端按 ⌃C）
 /// 不會連帶結束它，代理可以繼續跑。
 pub fn ensure_daemon(path: &Path, daemon_exe: &Path, client: &str) -> Result<Client> {
-    if let Ok(c) = connect(path, client) {
-        return Ok(c);
+    match connect(path, client) {
+        Ok(c) => return Ok(c),
+        // 舊版的 plumed 佔著 socket：再啟動一個也只會讓它說「已經在跑」，直接回報。
+        Err(e) if e.downcast_ref::<ProtocolMismatch>().is_some() => return Err(e),
+        Err(_) => {}
     }
     use std::os::unix::process::CommandExt;
     if let Some(dir) = path.parent() {

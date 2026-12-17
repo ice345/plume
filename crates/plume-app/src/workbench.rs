@@ -417,6 +417,8 @@ pub struct Workbench {
     storage: Option<SharedString>,
     /// 啟動時連不上 plumed、終端改在 Plume 裡跑的原因。
     local_reason: Option<SharedString>,
+    /// 連不上是因為更新前的舊版 plumed 還在跑：它的 pid（點狀態列重新啟動它）。
+    old_daemon: Option<u32>,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
     /// 每個會話所在的工作目錄相對 HEAD 的變更摘要（plumed 送來；不在倉庫裡的不在表上）。
@@ -499,6 +501,7 @@ impl Workbench {
             daemon_error: None,
             storage: None,
             local_reason: None,
+            old_daemon: None,
             agents: HashMap::new(),
             git_stats: HashMap::new(),
             changes: Default::default(),
@@ -720,11 +723,50 @@ impl Workbench {
 
     /// 啟動時的連線狀態：連不上的原因（終端改在 Plume 裡跑），或連上時 daemon 存不存得下來。
     #[cfg(unix)]
-    pub fn set_daemon_status(&mut self, local_reason: Option<String>) {
-        self.local_reason = local_reason.map(Into::into);
+    pub fn set_daemon_status(&mut self, local_reason: Option<(String, Option<u32>)>) {
+        self.old_daemon = local_reason.as_ref().and_then(|(_, pid)| *pid);
+        self.local_reason = local_reason.map(|(why, _)| why.into());
         if let Backend::Daemon(r) = &self.spawner.backend {
             self.storage = r.storage().map(Into::into);
         }
+    }
+
+    /// 結束更新前的舊版 plumed（它會存好終端、放開 socket），再連上新版：終端從資料庫接回，
+    /// 之前在跑的程式是「待續」。現在在 Plume 裡跑的終端會被換掉。
+    #[cfg(unix)]
+    fn restart_old_daemon(&mut self, pid: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.old_daemon = None;
+        self.note("正在重新啟動 plumed…");
+        let socket = plume_ipc::socket_path();
+        cx.spawn_in(window, async move |this, cx| {
+            let stopped = cx
+                .background_spawn(async move {
+                    let sent = std::process::Command::new("/bin/kill")
+                        .args(["-TERM", &pid.to_string()])
+                        .status()
+                        .is_ok_and(|s| s.success());
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while sent && Instant::now() < deadline {
+                        if !socket.exists() {
+                            return true;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    false
+                })
+                .await;
+            let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                if stopped {
+                    wb.reconnect(window, cx);
+                } else {
+                    wb.old_daemon = Some(pid);
+                    wb.note_error(format!("舊的 plumed（pid {pid}）沒有結束"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// daemon 的事件：別處關掉的會話，面板跟著拿掉；連線斷了就在狀態列說。
@@ -1039,6 +1081,8 @@ impl Workbench {
         self.daemon_lost = false;
         self.reconnecting = false;
         self.daemon_error = None;
+        self.local_reason = None;
+        self.old_daemon = None;
         self.note(format!(
             "重新連上 plumed，接回 {n} 個終端（plumed pid {}）",
             r.daemon_pid()
@@ -2733,15 +2777,29 @@ impl Workbench {
                     })
             }))
             .children(self.local_reason.clone().map(|why| {
+                let old = self.old_daemon;
+                let restart = cx.listener(move |this, _, window, cx| {
+                    #[cfg(unix)]
+                    if let Some(pid) = old {
+                        this.restart_old_daemon(pid, window, cx);
+                    }
+                    #[cfg(not(unix))]
+                    let _ = (this, window, cx, old);
+                });
                 div()
                     .id("local-mode")
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_color(color(t.color.state_error))
-                    .child(format!(
-                        "終端跑在 Plume 裡，關掉就結束 · 沒有連上 plumed（{why}）"
-                    ))
+                    .map(|d| match old {
+                        Some(_) => d.cursor_pointer().on_click(restart).child(
+                            "plumed 是更新前的舊版 · 點這裡重新啟動它（在跑的程式會變成待續）",
+                        ),
+                        None => d.child(format!(
+                            "終端跑在 Plume 裡，關掉就結束 · 沒有連上 plumed（{why}）"
+                        )),
+                    })
             }))
             .children(self.storage.clone().map(|problem| {
                 div()
