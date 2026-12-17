@@ -38,7 +38,33 @@ fn main() {
 mod unix {
     use plume_daemon::{BindError, Daemon};
 
+    /// 清掉繼承來的訊號遮罩；回傳原本被擋住的訊號。
+    ///
+    /// 子程序繼承啟動它的那個執行緒的訊號遮罩（std 的 posix_spawn 刻意不重設）。GUI 重連時在背景執行緒
+    /// （macOS 是 GCD 的工作執行緒，擋住所有訊號）上啟動 plumed，plumed 就收不到 SIGTERM、SIGINT，
+    /// 停不掉；它跑的 git 也會繼承。在建立任何執行緒之前清掉，之後的執行緒與子程序都從乾淨的遮罩開始。
+    fn clear_signal_mask() -> Vec<i32> {
+        // SAFETY：sigset_t 用 sigemptyset 初始化；pthread_sigmask 只讀寫這兩個集合。
+        unsafe {
+            let mut old: libc::sigset_t = std::mem::zeroed();
+            let mut empty: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut old);
+            libc::sigemptyset(&mut empty);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &empty, &mut old);
+            (1..32)
+                .filter(|s| libc::sigismember(&old, *s) == 1)
+                .collect()
+        }
+    }
+
     pub fn run() -> i32 {
+        let blocked = clear_signal_mask();
+        if !blocked.is_empty() {
+            log::info!(
+                "啟動時有 {} 個訊號被擋住（繼承自啟動 plumed 的執行緒），已解除",
+                blocked.len()
+            );
+        }
         let path = plume_ipc::socket_path();
         let daemon = match Daemon::bind(&path) {
             Ok(d) => d,

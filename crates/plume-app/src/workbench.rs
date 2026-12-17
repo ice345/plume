@@ -234,6 +234,17 @@ pub enum Backend {
     Daemon(crate::remote::Remote),
 }
 
+/// 重新連上 plumed 前各等多久（M5-03）：第一次很快（daemon 重啟通常不到一秒），之後拉長。
+#[cfg(unix)]
+const RECONNECT_WAITS: [Duration; 6] = [
+    Duration::from_millis(300),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+    Duration::from_secs(5),
+    Duration::from_secs(5),
+];
+
 /// 開新終端需要的東西。
 pub struct Spawner {
     pub style: TerminalStyle,
@@ -390,6 +401,11 @@ pub struct Workbench {
     config_note: Option<SharedString>,
     /// plumed 的連線斷了（會話還在 daemon 裡，重開 Plume 會接回來）。
     daemon_lost: bool,
+    /// 正在重新連上 plumed（M5-03）。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    reconnecting: bool,
+    /// 重試幾次都連不上：原因（狀態列，點一下再試）。
+    daemon_error: Option<SharedString>,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
     /// 每個會話所在的工作目錄相對 HEAD 的變更摘要（plumed 送來；不在倉庫裡的不在表上）。
@@ -401,7 +417,8 @@ pub struct Workbench {
     show_diff: Option<String>,
     /// 提示列：正在回答的請求，與回答的結果（出錯時；幾秒後消失）。
     answering: Option<String>,
-    prompt_note: Option<(SharedString, Instant)>,
+    /// 提示列上的一句話：內容、什麼時候、是不是錯誤（8 秒後消失；沒有等你的請求時提示列只顯示它）。
+    prompt_note: Option<(SharedString, Instant, bool)>,
     /// 通知：策略與送到哪裡。
     #[cfg(unix)]
     notices: plume_agents::notify::Policy,
@@ -467,6 +484,8 @@ impl Workbench {
             config_stamp: None,
             config_note: None,
             daemon_lost: false,
+            reconnecting: false,
+            daemon_error: None,
             agents: HashMap::new(),
             git_stats: HashMap::new(),
             changes: Default::default(),
@@ -838,12 +857,133 @@ impl Workbench {
                     }
                 }
             }
-            let _ = this.update(cx, |wb: &mut Workbench, cx| {
+            // 連線斷了（daemon 結束、重啟、升級）：重新連上，接回終端。
+            let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
                 wb.daemon_lost = true;
+                wb.reconnect(window, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// 重新連上 plumed（沒在跑就啟動它：會話從資料庫回來，之前在跑的是「待續」）。
+    /// 間隔遞增，試幾次都不行就停下來，狀態列寫出原因，點一下再試（避免 plumed 一啟動就崩潰時一直重開）。
+    #[cfg(unix)]
+    fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reconnecting {
+            return;
+        }
+        let Some(plumed) = crate::plumed_path() else {
+            return;
+        };
+        self.reconnecting = true;
+        self.daemon_error = None;
+        let socket = plume_ipc::socket_path();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut last = String::new();
+            for wait in RECONNECT_WAITS {
+                cx.background_executor().timer(wait).await;
+                let (s, p) = (socket.clone(), plumed.clone());
+                let tried = cx
+                    .background_spawn(async move { crate::remote::Remote::connect(&s, &p) })
+                    .await;
+                match tried {
+                    Ok((r, events)) => {
+                        let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                            wb.reconnected(r, events, window, cx)
+                        });
+                        return;
+                    }
+                    Err(e) => {
+                        log::warn!("重新連上 plumed 失敗：{e:#}");
+                        last = format!("{e:#}");
+                    }
+                }
+            }
+            let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                wb.reconnecting = false;
+                wb.daemon_error = Some(last.into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 連上了：照原來的順序接回每個終端（daemon 重啟過的話會話 ID 會變，就照它的順序），
+    /// 代理狀態、變更、交接、並行執行重新讀一次。
+    #[cfg(unix)]
+    fn reconnected(
+        &mut self,
+        r: crate::remote::Remote,
+        events: async_channel::Receiver<plume_ipc::Event>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old: Vec<u64> = self
+            .panes
+            .iter()
+            .map(|p| p.read(cx).session_id().0)
+            .collect();
+        self.spawner.backend = Backend::Daemon(r.clone());
+        let mut list = r.list().unwrap_or_else(|e| {
+            log::error!("無法列出會話：{e:#}");
+            Vec::new()
+        });
+        if list.iter().all(|s| old.contains(&s.id)) {
+            list.sort_by_key(|s| old.iter().position(|o| *o == s.id));
+        }
+        let mut panes = Vec::new();
+        for info in &list {
+            match self.spawner.reattach(info, cx) {
+                Ok(p) => panes.push(p),
+                Err(e) => log::error!("無法接回會話 {}：{e:#}", info.id),
+            }
+        }
+        if panes.is_empty() {
+            let spec = plume_pty::Spawn::login_shell();
+            match self.spawner.spawn(spec, cx) {
+                Ok(p) => panes.push(p),
+                Err(e) => {
+                    self.daemon_error = Some(format!("{e:#}").into());
+                    self.reconnecting = false;
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        for p in &panes {
+            Self::subscribe(p, cx);
+        }
+        let n = panes.len();
+        // 舊的面板（連線已經斷了）丟掉：視圖關掉自己的通道。
+        drop(std::mem::replace(&mut self.panes, panes));
+        self.focused = self.focused.min(n - 1);
+        self.partner = self.partner.min(n - 1);
+        if !self.layout_chosen {
+            self.layout = Layout::auto(n);
+        }
+        for s in old {
+            self.notices.forget(s);
+        }
+        self.agents.clear();
+        self.git_stats.clear();
+        self.handoffs.clear();
+        self.runs.clear();
+        self.confirm_clean = None;
+        self.sheet = None;
+        self.tutti = None;
+        self.daemon_lost = false;
+        self.reconnecting = false;
+        self.daemon_error = None;
+        self.note(format!(
+            "重新連上 plumed，接回 {n} 個終端（plumed pid {}）",
+            r.daemon_pid()
+        ));
+        log::info!("重新連上 plumed（pid {}），接回 {n} 個終端", r.daemon_pid());
+        self.watch_daemon(events, window, cx);
+        self.focus_pane(self.focused, window, cx);
+        cx.notify();
     }
 
     // ---------- 設定檔 ----------
@@ -880,7 +1020,7 @@ impl Workbench {
                     if wb
                         .prompt_note
                         .as_ref()
-                        .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(8))
+                        .is_some_and(|(_, at, _)| at.elapsed() > Duration::from_secs(8))
                     {
                         wb.prompt_note = None;
                         cx.notify();
@@ -1208,7 +1348,11 @@ impl Workbench {
                             if skipped > 0 && !sent.is_empty() {
                                 note.push_str(&format!("（{skipped} 個沒送）"));
                             }
-                            wb.prompt_note = Some((note.into(), Instant::now()));
+                            if sent.is_empty() {
+                                wb.note_error(note);
+                            } else {
+                                wb.note(note);
+                            }
                             wb.tutti = None;
                             let h = wb.panes[wb.focused].read(cx).focus_handle(cx);
                             cx.defer(move |cx| {
@@ -1291,14 +1435,10 @@ impl Workbench {
                 let _ = this.update(cx, |wb: &mut Workbench, cx| match result {
                     Ok((h, duplicate)) => {
                         if duplicate {
-                            wb.prompt_note = Some((
-                                format!(
-                                    "已經有同樣的交接 {}（{}），沒有開新的",
-                                    h.label(),
-                                    h.state.name()
-                                )
-                                .into(),
-                                Instant::now(),
+                            wb.note(format!(
+                                "已經有同樣的交接 {}（{}），沒有開新的",
+                                h.label(),
+                                h.state.name()
                             ));
                         }
                         wb.handoffs.insert(h.id, h);
@@ -1400,14 +1540,11 @@ impl Workbench {
                             if let Some(l) = run.adopted.and_then(|i| run.lanes.get(i))
                                 && wb.runs.get(&id).is_some_and(|r| r.adopted.is_none())
                             {
-                                wb.prompt_note = Some((
-                                    format!("{}：採用了 {} 的變更", run.label(), l.name).into(),
-                                    Instant::now(),
-                                ));
+                                wb.note(format!("{}：採用了 {} 的變更", run.label(), l.name));
                             }
                             wb.runs.insert(run.id, run);
                         }
-                        Err(e) => wb.prompt_note = Some((format!("{e:#}").into(), Instant::now())),
+                        Err(e) => wb.note_error(format!("{e:#}")),
                     }
                     cx.notify();
                 });
@@ -1466,14 +1603,12 @@ impl Workbench {
                         Ok((h, false)) => {
                             wb.handoffs.insert(h.id, h);
                         }
-                        Ok((h, true)) => {
-                            wb.prompt_note = Some((
-                                format!("已經有同樣的交接 {}（{}）", h.label(), h.state.name())
-                                    .into(),
-                                Instant::now(),
-                            ))
-                        }
-                        Err(e) => wb.prompt_note = Some((format!("{e:#}").into(), Instant::now())),
+                        Ok((h, true)) => wb.note(format!(
+                            "已經有同樣的交接 {}（{}）",
+                            h.label(),
+                            h.state.name()
+                        )),
+                        Err(e) => wb.note_error(format!("{e:#}")),
                     }
                     cx.notify();
                 });
@@ -1500,7 +1635,7 @@ impl Workbench {
                         Ok(false) => Some("送了按鍵，但對話框還在：到終端裡看看".into()),
                         Err(e) => Some(format!("{e:#}").into()),
                     }
-                    .map(|n| (n, Instant::now()));
+                    .map(|n| (n, Instant::now(), true));
                     cx.notify();
                 });
             })
@@ -1512,10 +1647,44 @@ impl Workbench {
 
     /// 有代理在等你時，終端區下方的一列：代理、工作區、分支、請求內容；前往（⌘↵）、拒絕、允許。
     /// 「允許」不是主按鈕；問題與登入只能前往。
-    fn render_prompt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (_, session, a) = self.oldest_request(cx)?;
+    /// 提示列說一句話（成功、說明）。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn note(&mut self, text: impl Into<SharedString>) {
+        self.prompt_note = Some((text.into(), Instant::now(), false));
+    }
+
+    /// 提示列說一句錯誤。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn note_error(&mut self, text: impl Into<SharedString>) {
+        self.prompt_note = Some((text.into(), Instant::now(), true));
+    }
+
+    fn render_prompt(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let t = plume_kit::tokens(cx);
         let c = t.color;
+        let note_color = |error: bool| color(if error { c.state_error } else { c.ink_body });
+        let Some((_, session, a)) = self.oldest_request(cx) else {
+            // 沒有等你的請求：只有提示時單獨顯示一列。
+            let (text, _, error) = self.prompt_note.clone()?;
+            return Some(
+                div()
+                    .id("prompt-note")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(36.0))
+                    .px(px(14.0))
+                    .border_t_1()
+                    .border_color(hair(t))
+                    .text_size(px(13.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(note_color(error))
+                    .child(text)
+                    .into_any_element(),
+            );
+        };
         let waiting = self
             .panes
             .iter()
@@ -1545,7 +1714,7 @@ impl Workbench {
         let permission = a.reason == Some(BlockReason::Permission) && a.request.is_some();
         let request = a.request.clone().unwrap_or_default();
         let busy = self.answering.as_deref() == Some(request.as_str());
-        let note = self.prompt_note.as_ref().map(|(n, _)| n.clone());
+        let note = self.prompt_note.as_ref().map(|(n, _, e)| (n.clone(), *e));
         let go_keys = hint(cx, "plume::GoToRequest");
         let mut go = QuietButton::new("prompt-go", "前往").on_click(cx.listener(
             move |this, _, window, cx| {
@@ -1592,13 +1761,13 @@ impl Workbench {
                         .text_color(color(c.ink_body))
                         .child(what),
                 )
-                .children(note.map(|n| {
+                .children(note.map(|(n, error)| {
                     div()
                         .flex_shrink(2.0)
                         .min_w_0()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .text_color(color(c.state_error))
+                        .text_color(note_color(error))
                         .child(n)
                 }))
                 .child(
@@ -1637,7 +1806,8 @@ impl Workbench {
                                     this.answer_request(allow_req.clone(), true, cx)
                                 })),
                         )
-                })),
+                }))
+                .into_any_element(),
         )
     }
 
@@ -2480,9 +2650,25 @@ impl Workbench {
             .overflow_hidden()
             .child(format!("焦點 {}", roman(self.focused + 1)))
             .children(self.daemon_lost.then(|| {
+                let retry = cx.listener(|this, _, window, cx| {
+                    #[cfg(unix)]
+                    this.reconnect(window, cx);
+                    #[cfg(not(unix))]
+                    let _ = (this, window, cx);
+                });
                 div()
+                    .id("daemon-lost")
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
                     .text_color(color(t.color.state_error))
-                    .child("plumed 連線中斷：會話仍在背景，重開 Plume 會接回來")
+                    .map(|d| match &self.daemon_error {
+                        Some(e) => d
+                            .cursor_pointer()
+                            .on_click(retry)
+                            .child(format!("連不上 plumed（{e}）· 點這裡再試")),
+                        None => d.child("plumed 連線中斷，重新連線中…"),
+                    })
             }))
             .children(self.config_note.clone().map(|note| {
                 div()

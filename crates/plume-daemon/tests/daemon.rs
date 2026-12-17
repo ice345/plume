@@ -176,6 +176,47 @@ fn ensure_daemon_starts_plumed_detached() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// 從擋住所有訊號的執行緒啟動 plumed（GUI 重連時就是這樣：GCD 的工作執行緒擋住所有訊號，
+/// 子程序會繼承）：plumed 仍然停得掉。
+#[test]
+fn plumed_started_from_a_thread_that_blocks_signals_still_stops_on_sigterm() {
+    let path = temp_socket();
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_plumed"));
+    let p = path.clone();
+    let pid = std::thread::spawn(move || {
+        // SAFETY：只改這個執行緒的遮罩。
+        unsafe {
+            let mut all: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
+        }
+        plume_ipc::ensure_daemon(&p, &exe, "test")
+            .unwrap()
+            .daemon_pid
+    })
+    .join()
+    .unwrap();
+    // SAFETY：送訊號給這個測試開的 plumed。
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    for _ in 0..150 {
+        if !path.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let log = std::fs::read_to_string(path.with_file_name("plumed.log")).unwrap();
+    if path.exists() {
+        // 沒停：收拾掉再報錯，不要留下停不掉的 plumed。
+        // SAFETY：同上。
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        panic!("SIGTERM 沒有讓 plumed 結束：{log}");
+    }
+    assert!(log.contains("收到 SIGTERM"), "{log}");
+    assert!(log.contains("個訊號被擋住"), "{log}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// 經 socket 收幀、照 GUI 的方式還原畫面的客戶端。
 struct Viewer {
     c: plume_ipc::Client,

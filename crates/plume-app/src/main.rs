@@ -83,6 +83,12 @@ fn parse_args() -> Args {
     a
 }
 
+/// `plume` 旁邊的 `plumed`。
+#[cfg(unix)]
+pub(crate) fn plumed_path() -> Option<std::path::PathBuf> {
+    Some(std::env::current_exe().ok()?.with_file_name("plumed"))
+}
+
 /// 連上 plumed；不該或不能用 daemon 時回 None（會話改在 GUI 程序裡跑）。
 #[cfg(unix)]
 fn connect_daemon(
@@ -91,7 +97,7 @@ fn connect_daemon(
     if bench || std::env::var("PLUME_DAEMON").is_ok_and(|v| v == "0") {
         return None;
     }
-    let plumed = std::env::current_exe().ok()?.with_file_name("plumed");
+    let plumed = plumed_path()?;
     if !plumed.exists() {
         log::warn!(
             "找不到 {}：會話改在 Plume 裡跑，關掉就結束（`cargo build -p plume-daemon` 可以編出來）",
