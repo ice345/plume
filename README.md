@@ -169,7 +169,9 @@ GPUI 只出現在 `plume-term-view` 與 `plume-app`（之後加上 `plume-kit`�
 
 ```toml
 [ui]
-light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）
+light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
+                        # auto：系統深色時夜，淺色時中午前晨、之後午後
+sound = false           # 聲音：等你時輕叩、交接做完時合上（每 10 秒最多兩聲；macOS）
 
 [font]
 family = "Menlo"

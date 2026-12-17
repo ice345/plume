@@ -25,6 +25,7 @@ mod setup;
 mod notify;
 #[cfg(unix)]
 mod remote;
+mod sound;
 mod tutti;
 #[cfg(unix)]
 mod welcome;
@@ -193,6 +194,40 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-f", "terminal::Find"),
 ];
 
+/// 自動光線要看的：系統是不是深色、本地時間幾點。
+pub(crate) fn light_inputs(cx: &App) -> (bool, u32) {
+    let dark = matches!(
+        cx.window_appearance(),
+        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+    );
+    (dark, local_hour())
+}
+
+/// 本地時間的小時（0–23）。
+#[cfg(unix)]
+fn local_hour() -> u32 {
+    // SAFETY：time 與 localtime_r 只寫進這裡的本地變數。
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return 9;
+        }
+        tm.tm_hour.clamp(0, 23) as u32
+    }
+}
+
+#[cfg(not(unix))]
+fn local_hour() -> u32 {
+    9
+}
+
+/// 系統設定了「減少動態效果」（輔助使用 → 顯示器）。
+#[cfg(target_os = "macos")]
+fn system_reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// 設定檔裡和終端外觀有關的部分。
 pub(crate) fn style_of(config: &plume_config::Config) -> TerminalStyle {
     TerminalStyle {
@@ -297,7 +332,9 @@ fn main() {
     let args = parse_args();
     let loaded = plume_config::load();
     application().run(move |cx: &mut App| {
-        let config = loaded.config.clone();
+        let mut config = loaded.config.clone();
+        let (dark, hour) = light_inputs(cx);
+        config.ui.resolve(dark, hour);
         let mut warnings = loaded.warnings.clone();
         warnings.extend(bind_keys(cx, &config.keys));
         for w in &warnings {
@@ -307,6 +344,8 @@ fn main() {
 
         let light = config.ui.light;
         plume_kit::init(cx, light);
+        #[cfg(target_os = "macos")]
+        plume_kit::set_system_reduce_motion(cx, system_reduce_motion());
         let follows_light = config.terminal.theme.is_none() && !args.dark;
 
         let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);

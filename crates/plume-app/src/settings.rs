@@ -424,16 +424,32 @@ impl Render for Settings {
         let light = plume_kit::light(cx);
         let lights = Segmented::new(
             "settings-light",
-            ["晨", "午後", "夜"],
-            Light::ALL.iter().position(|l| *l == light).unwrap_or(0),
+            ["晨", "午後", "夜", "自動"],
+            if self.config.ui.auto_light {
+                Light::ALL.len()
+            } else {
+                Light::ALL.iter().position(|l| *l == light).unwrap_or(0)
+            },
         )
         .on_select(pick(cx, |i| {
-            vec![Change::new(
-                "ui",
-                "light",
-                Value::Str(Light::ALL[i].name().to_string()),
-            )]
+            let name = Light::ALL.get(i).map_or("auto", |l| l.name());
+            vec![Change::new("ui", "light", Value::Str(name.to_string()))]
         }));
+        let sound = self.config.ui.sound;
+        let sounds = Segmented::new("settings-sound", ["關", "開"], usize::from(sound)).on_select(
+            pick(cx, |i| {
+                if i == 1 {
+                    crate::sound::preview();
+                }
+                // 關是預設：拿掉這一項。
+                let v = if i == 1 {
+                    Value::Bool(true)
+                } else {
+                    Value::Remove
+                };
+                vec![Change::new("ui", "sound", v)]
+            }),
+        );
         let theme = Segmented::new(
             "settings-theme",
             ["跟著光線", "淺色", "深色"],
@@ -518,6 +534,21 @@ impl Render for Settings {
             .child(row(t, "介面光線", div().flex().child(lights)))
             .child(row(t, "終端配色", div().flex().child(theme)))
             .child(row(t, "字級", div().flex().child(sizes)))
+            .child(row(
+                t,
+                "聲音",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(sounds)
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(color(c.ink_soft))
+                            .child("等你時輕叩，交接做完時合上；每 10 秒最多兩聲"),
+                    ),
+            ))
             .child(section(
                 t,
                 "代理",

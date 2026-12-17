@@ -28,6 +28,8 @@ gpui.workspace = true
 gpui_platform.workspace = true
 anyhow.workspace = true
 log.workspace = true
+# 聲音檔放在快取資料夾。
+dirs.workspace = true
 
 # 和 plumed 說話（remote.rs、cli.rs）；Windows 版的 daemon 在 M2-07。
 [target.'cfg(unix)'.dependencies]
@@ -41,7 +43,8 @@ gpui_platform_apple.workspace = true
 # Dock 徽章與跳動（已經在依賴樹裡的版本）。
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+# NSWorkspace：系統的「減少動態效果」。
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace", "NSAccessibility"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false }

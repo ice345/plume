@@ -12,9 +12,9 @@ use std::rc::Rc;
 
 pub use field::{Field, FieldEvent};
 use gpui::{
-    App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Global, Hsla, IntoElement, Pixels,
-    RenderOnce, SharedString, Size, Window, div, linear_color_stop, linear_gradient, point,
-    prelude::*, px, relative, transparent_black,
+    Animation, AnimationExt, App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Global, Hsla,
+    IntoElement, Pixels, RenderOnce, SharedString, Size, Window, div, linear_color_stop,
+    linear_gradient, point, prelude::*, px, relative, transparent_black,
 };
 pub use palette::{Command, Palette, PaletteEvent};
 pub use plume_theme;
@@ -32,6 +32,79 @@ impl Global for Theme {}
 
 pub fn init(cx: &mut App, light: Light) {
     cx.set_global(Theme { light });
+    apply_motion(cx);
+}
+
+/// 動效時長（原型 v0.3：.15 / .2 / .4s）。
+pub mod motion {
+    use std::time::Duration;
+    pub const FAST: Duration = Duration::from_millis(150);
+    pub const BASE: Duration = Duration::from_millis(200);
+    pub const SLOW: Duration = Duration::from_millis(400);
+}
+
+/// 原型的 `cubic-bezier(.22,.61,.36,1)`：近似 ease-out cubic。
+pub fn ease(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// 系統設定了「減少動態效果」。
+struct SystemReduceMotion(bool);
+
+impl Global for SystemReduceMotion {}
+
+/// 記下系統的「減少動態效果」。
+pub fn set_system_reduce_motion(cx: &mut App, on: bool) {
+    cx.set_global(SystemReduceMotion(on));
+    apply_motion(cx);
+}
+
+/// 夜裡不做動效（原型：夜的動效時長是 0），系統要求減少動態效果時也不做。
+fn apply_motion(cx: &mut App) {
+    let system = cx.try_global::<SystemReduceMotion>().is_some_and(|r| r.0);
+    let night = light(cx) == Light::Night;
+    cx.set_reduce_motion(system || night);
+}
+
+/// 雙線：計劃線（粉色虛線）在上，實際線（墨色）在下；間距 = (1 − 已完成 / 計劃步驟) × 24px，
+/// 實際線的長度是完成的比例。只表達已知計劃：代理加步驟時兩線會再分開。做完時重合並加粗，然後靜止。
+/// 進度變了從 `from` 滑到 `to`（0.4 秒）；`id` 要隨進度改變，動畫才會重新開始。
+pub fn two_lines(t: &UiTokens, id: impl Into<ElementId>, from: f32, to: f32) -> Div {
+    let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
+    let line = |d: Div, r: f32| {
+        let joint = r >= 1.0;
+        d.top(px(if joint { 0.5 } else { 1.0 + (1.0 - r) * 24.0 }))
+            .w(relative(r))
+            .h(px(if joint { 2.0 } else { 1.0 }))
+    };
+    let actual = line(div().absolute().left_0().bg(color(t.color.ink_body)), from).with_animation(
+        id,
+        Animation::new(motion::SLOW).with_easing(ease),
+        move |d, k| line(d, if k >= 1.0 { to } else { from + (to - from) * k }),
+    );
+    div()
+        .relative()
+        .h(px(27.0))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(1.0))
+                .border_t_1()
+                .border_dashed()
+                .border_color(color(t.color.voice_b)),
+        )
+        .child(actual)
+}
+
+/// 浮層出現：從下面 4px 淡入（不透明度與不超過 4px 的位移，0.2 秒）。`top` 是停下來的位置。
+pub fn rise(id: impl Into<ElementId>, top: f32, el: Div) -> impl IntoElement {
+    el.top(px(top + 4.0)).opacity(0.0).with_animation(
+        id,
+        Animation::new(motion::BASE).with_easing(ease),
+        move |d, t| d.top(px(top + 4.0 * (1.0 - t))).opacity(t),
+    )
 }
 
 pub fn light(cx: &App) -> Light {
@@ -47,6 +120,7 @@ pub fn tokens(cx: &App) -> &'static UiTokens {
 /// 切換光線並重畫所有視窗。快取的視圖（例如終端面板）要由呼叫端自己通知。
 pub fn set_light(cx: &mut App, light: Light) {
     cx.set_global(Theme { light });
+    apply_motion(cx);
     cx.refresh_windows();
 }
 
@@ -87,6 +161,7 @@ pub fn panel_shadows(t: &UiTokens) -> Vec<BoxShadow> {
 // ---------- 紙 ----------
 
 /// 紙：底色、午後的窗光、幾處很淡的光暈。放在根元素裡當第一個子元素，鋪滿、不接收滑鼠。
+/// 換到午後時，窗光從上緣落下（0.4 秒）。
 ///
 /// GPUI 沒有放射漸層：光暈用「透明的橢圓 + 大範圍模糊的陰影」近似 CSS 的 radial-gradient。
 pub fn paper(t: &UiTokens, size: Size<Pixels>) -> Div {
@@ -122,18 +197,24 @@ pub fn paper(t: &UiTokens, size: Size<Pixels>) -> Div {
     if let Some(l) = t.light_layer {
         let mut clear = tint(l.tint);
         clear.a = 0.0;
+        let full = h * l.stop;
         d = d.child(
             div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .w_full()
-                .h(px(h * l.stop))
+                .h(px(full))
                 .bg(linear_gradient(
                     180.0,
                     linear_color_stop(tint(l.tint), 0.0),
                     linear_color_stop(clear, 1.0),
-                )),
+                ))
+                .with_animation(
+                    "window-light",
+                    Animation::new(motion::SLOW).with_easing(ease),
+                    move |d, k| d.h(px(full * k)).opacity(k),
+                ),
         );
     }
     d

@@ -446,6 +446,8 @@ pub struct Workbench {
     old_daemon: Option<u32>,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
+    /// 計劃進度上一次的比例（雙線從這裡滑到現在的比例）。
+    plan_from: HashMap<u64, f32>,
     /// 每個會話所在的工作目錄相對 HEAD 的變更摘要（plumed 送來；不在倉庫裡的不在表上）。
     git_stats: HashMap<u64, plume_git::DiffStat>,
     /// 詳情欄的「變更」分頁：焦點終端的變更清單與打開的 diff。
@@ -464,6 +466,8 @@ pub struct Workbench {
     notify_mode: crate::notify::Mode,
     /// 設定監看計時器走了幾秒。
     seconds: u64,
+    /// 聲音（預設關）。
+    sounds: crate::sound::Sounds,
     /// 最後送給 plumed 的佈局（變了才再送）。
     #[cfg(unix)]
     layout_sent: Option<String>,
@@ -532,6 +536,7 @@ impl Workbench {
             local_reason: None,
             old_daemon: None,
             agents: HashMap::new(),
+            plan_from: HashMap::new(),
             git_stats: HashMap::new(),
             changes: Default::default(),
             show_diff: std::env::var("PLUME_SHOW_DIFF").ok(),
@@ -542,6 +547,7 @@ impl Workbench {
             #[cfg(unix)]
             notify_mode: crate::notify::Mode::from_env(),
             seconds: 0,
+            sounds: Default::default(),
             #[cfg(unix)]
             layout_sent: None,
             focus: cx.focus_handle(),
@@ -1002,6 +1008,7 @@ impl Workbench {
         match plume_config::write(&path, &[change]) {
             Ok(()) => {
                 self.config.ui.light = light;
+                self.config.ui.auto_light = false;
                 self.config_stamp = Self::config_stamp();
             }
             Err(e) => self.note_error(format!("光線沒有記進設定檔：{e}")),
@@ -1137,6 +1144,15 @@ impl Workbench {
             while let Ok(ev) = events.recv().await {
                 if let plume_ipc::Event::Handoff { handoff } = ev {
                     let alive = this.update(cx, |wb: &mut Workbench, cx| {
+                        // 交接做完：合上（看著它從進行中變成做完的才響，每個最多一次）。
+                        if handoff.state == plume_handoff::State::Done {
+                            match wb.handoffs.get(&handoff.id).map(|h| h.state) {
+                                Some(before) if before != plume_handoff::State::Done => {
+                                    wb.sounds.chime(handoff.id, Instant::now());
+                                }
+                                _ => wb.sounds.seen_done(handoff.id),
+                            }
+                        }
                         wb.handoffs.insert(handoff.id, *handoff);
                         cx.notify();
                     });
@@ -1186,6 +1202,13 @@ impl Workbench {
                     let alive = this.update_in(cx, |wb: &mut Workbench, window, cx| {
                         let done = status.state == AgentState::Done;
                         wb.notice(session, &status, window, cx);
+                        let before = wb.agents.get(&session).and_then(|a| plan_ratio(a.plan));
+                        if before != plan_ratio(status.plan) {
+                            match before {
+                                Some(r) => wb.plan_from.insert(session, r),
+                                None => wb.plan_from.remove(&session),
+                            };
+                        }
                         if status.is_unknown() {
                             wb.agents.remove(&session);
                         } else {
@@ -1267,6 +1290,7 @@ impl Workbench {
                             .iter()
                             .position(|p| p.read(cx).session_id().0 == session);
                         wb.agents.remove(&session);
+                        wb.plan_from.remove(&session);
                         wb.notices.forget(session);
                         crate::notify::badge(wb.notify_mode, wb.notices.waiting());
                         if let Some(i) = found {
@@ -1386,6 +1410,7 @@ impl Workbench {
             self.layout = Layout::auto(n);
         }
         for s in old {
+            self.plan_from.remove(&s);
             self.notices.forget(s);
         }
         self.agents.clear();
@@ -1425,6 +1450,7 @@ impl Workbench {
         warnings: &[String],
         cx: &mut Context<Self>,
     ) {
+        self.sounds.on = config.ui.sound;
         self.config = config;
         self.config_stamp = Self::config_stamp();
         self.set_config_note(warnings);
@@ -1441,6 +1467,13 @@ impl Workbench {
                     wb.sync_layout();
                     #[cfg(unix)]
                     wb.check_welcome(cx);
+                    // 自動光線：系統外觀或時間變了就換。
+                    if wb.config.ui.auto_light {
+                        let (dark, hour) = crate::light_inputs(cx);
+                        if wb.config.ui.resolve(dark, hour) {
+                            wb.set_light(wb.config.ui.light, cx);
+                        }
+                    }
                     // 活動軌跡跟著時間往左移、「N 分鐘前」要更新：有代理在跑時每 5 秒重畫側欄。
                     wb.seconds += 1;
                     if wb
@@ -1479,7 +1512,10 @@ impl Workbench {
     /// 套用新的設定：光線、終端主題、字體、鍵位。scrollback 只影響之後新開的終端。
     fn reload_config(&mut self, cx: &mut Context<Self>) {
         let loaded = plume_config::load();
-        let new = loaded.config;
+        let mut new = loaded.config;
+        let (dark, hour) = crate::light_inputs(cx);
+        new.ui.resolve(dark, hour);
+        self.sounds.on = new.ui.sound;
         let mut warnings = loaded.warnings;
         if new.keys != self.config.keys {
             cx.clear_key_bindings();
@@ -1589,7 +1625,12 @@ impl Workbench {
         let away = !window.is_window_active();
         match next {
             Next::Nothing => {}
-            Next::Now(n) => crate::notify::post(self.notify_mode, &n, away),
+            Next::Now(n) => {
+                if n.urgent {
+                    self.sounds.tap(Instant::now());
+                }
+                crate::notify::post(self.notify_mode, &n, away)
+            }
             Next::FlushAt(at) => {
                 let wait = Duration::from_millis(at.saturating_sub(now));
                 cx.spawn_in(window, async move |this, cx| {
@@ -2362,7 +2403,7 @@ impl Workbench {
             } else {
                 v.title.clone()
             };
-            let s = pane_status(v, self.agents.get(&v.session_id().0));
+            let s = pane_status(v, self.agents.get(&v.session_id().0), true);
             let name = match s.agent {
                 Some(a) => format!("{a} · {name}").into(),
                 None => name,
@@ -2450,7 +2491,8 @@ impl Workbench {
             (_, Some(c)) => Some((format!("已結束 {c}{hint}"), Tone::Error)),
             // 有代理時：狀態詞與一行說明（等你時是請求的內容）。
             (_, None) => agent.filter(|a| a.state != AgentState::Unknown).map(|_| {
-                let s = pane_status(v, agent);
+                // 計劃進度畫在底部的雙線，這裡不重複。
+                let s = pane_status(v, agent, false);
                 match s.meta {
                     Some(m) => (format!("{} · {m}", s.word), s.tone),
                     None => (s.word, s.tone),
@@ -2458,6 +2500,42 @@ impl Workbench {
             }),
         };
         let term_bg = v.theme().background;
+        // 有已知計劃時，底部畫雙線。
+        let session = v.session_id().0;
+        let plan = agent
+            .filter(|_| v.exit_code.is_none() && !v.pending)
+            .and_then(|a| Some((a.plan?, plan_ratio(a.plan)?)));
+        let footer = plan.map(|(p, to)| {
+            let from = self.plan_from.get(&session).copied().unwrap_or(to);
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(12.0))
+                .px(px(14.0))
+                .pt(px(7.0))
+                .pb(px(9.0))
+                .border_t_1()
+                .border_color(hair(t))
+                .child(
+                    plume_kit::two_lines(
+                        t,
+                        SharedString::from(format!("two-{session}-{}-{}", p.done, p.total)),
+                        from,
+                        to,
+                    )
+                    .flex_1()
+                    .min_w(px(110.0))
+                    .max_w(px(300.0)),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(color(t.color.ink_muted))
+                        .whitespace_nowrap()
+                        .child(format!("計劃 {} / {}", p.done, p.total)),
+                )
+        });
         plume_kit::card(t, focused)
             .flex()
             .flex_col()
@@ -2519,6 +2597,7 @@ impl Workbench {
                     .bg(term_bg)
                     .child(pane.cached(StyleRefinement::default().size_full())),
             )
+            .children(footer)
     }
 
     /// 佈局存在 plumed（JSON）：daemon 重啟或 Plume 重開後恢復。
@@ -3067,17 +3146,9 @@ impl Workbench {
 
     #[cfg(unix)]
     fn settings_overlay(&self) -> Option<gpui::AnyElement> {
-        self.settings.as_ref().map(|(s, _)| {
-            div()
-                .absolute()
-                .top(px(60.0))
-                .left_0()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(s.clone())
-                .into_any_element()
-        })
+        self.settings
+            .as_ref()
+            .map(|(s, _)| overlay("overlay-settings", s.clone()).into_any_element())
     }
 
     #[cfg(not(unix))]
@@ -3407,38 +3478,38 @@ impl Render for Workbench {
             )
             .children(self.render_prompt(cx))
             .child(self.render_status(cx))
-            .children(self.sheet.as_ref().map(|(s, _)| {
-                div()
-                    .absolute()
-                    .top(px(60.0))
-                    .left_0()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(s.clone())
-            }))
-            .children(self.tutti.as_ref().map(|(s, _)| {
-                div()
-                    .absolute()
-                    .top(px(60.0))
-                    .left_0()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(s.clone())
-            }))
+            .children(
+                self.sheet
+                    .as_ref()
+                    .map(|(s, _)| overlay("overlay-sheet", s.clone())),
+            )
+            .children(
+                self.tutti
+                    .as_ref()
+                    .map(|(s, _)| overlay("overlay-tutti", s.clone())),
+            )
             .children(self.settings_overlay())
-            .children(self.palette.as_ref().map(|(p, _)| {
-                div()
-                    .absolute()
-                    .top(px(60.0))
-                    .left_0()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(p.clone())
-            }))
+            .children(
+                self.palette
+                    .as_ref()
+                    .map(|(p, _)| overlay("overlay-palette", p.clone())),
+            )
     }
+}
+
+/// 浮在上面的面板（命令面板、交接單、廣播確認、設定）：不取代下面，從下面 4px 淡入。
+fn overlay(id: &'static str, child: impl IntoElement) -> impl IntoElement {
+    plume_kit::rise(
+        id,
+        60.0,
+        div()
+            .absolute()
+            .left_0()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(child),
+    )
 }
 
 /// 家目錄換成 `~`（標題列不顯示使用者名稱）。
@@ -3502,8 +3573,14 @@ struct PaneStatus {
     agent: Option<String>,
 }
 
+/// 計劃完成的比例（沒有計劃、或計劃是空的就沒有）。
+fn plan_ratio(p: Option<plume_agents::Progress>) -> Option<f32> {
+    p.filter(|p| p.total > 0)
+        .map(|p| (p.done as f32 / p.total as f32).min(1.0))
+}
+
 /// 代理狀態優先；沒有代理時看程式本身（待續、執行中、已結束）。
-fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>) -> PaneStatus {
+fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>, with_plan: bool) -> PaneStatus {
     let plain = |word: String, tone| PaneStatus {
         word,
         tone,
@@ -3555,7 +3632,7 @@ fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>) -> PaneStatus {
         AgentState::Unknown => ("執行中", Tone::Quiet, a.activity.clone()),
     };
     let mut parts: Vec<String> = lead.into_iter().collect();
-    if let Some(p) = a.plan {
+    if let Some(p) = a.plan.filter(|_| with_plan) {
         parts.push(format!("計劃 {p}"));
     }
     if let Some(t) = a.tests {

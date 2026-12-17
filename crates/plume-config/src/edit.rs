@@ -105,7 +105,9 @@ pub const TEMPLATE: &str = "\
 # 寫錯的項目會顯示在狀態列。
 #
 # [ui]
-# light = \"morning\"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）
+# light = \"morning\"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
+#                         # auto：系統深色時夜，淺色時中午前晨、之後午後
+# sound = false           # 聲音：等你輕叩、交接做完合上（每 10 秒最多兩聲）
 #
 # [font]
 # family = \"Menlo\"

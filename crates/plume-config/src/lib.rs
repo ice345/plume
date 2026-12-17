@@ -15,7 +15,9 @@
 //! ligatures = true        # 連字（例如 JetBrains Mono 的 ->、!=）
 //!
 //! [ui]
-//! light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）
+//! light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
+//!                         # auto：系統深色時夜，淺色時中午前晨、之後午後
+//! sound = false           # 聲音：等你輕叩、交接做完合上（每 10 秒最多兩聲）
 //!
 //! [terminal]
 //! theme = "auto"          # auto：跟著介面光線（只有夜用 plume-dark）；或 "plume-light"、"plume-dark"
@@ -46,7 +48,36 @@ pub struct Config {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UiConfig {
+    /// 介面光線。`auto` 時是現在算出來的（見 [`UiConfig::auto_light`]），載入時先當成晨。
     pub light: Light,
+    /// `light = "auto"`：跟著系統外觀與時間。
+    pub auto_light: bool,
+    /// 聲音（預設關）。
+    pub sound: bool,
+}
+
+impl UiConfig {
+    /// 自動的光線：系統是深色時用夜；淺色時中午前是晨、之後是午後。`hour` 是本地時間 0–23。
+    pub fn auto_light(dark: bool, hour: u32) -> Light {
+        if dark {
+            Light::Night
+        } else if hour < 12 {
+            Light::Morning
+        } else {
+            Light::Afternoon
+        }
+    }
+
+    /// `auto` 時照現在的外觀與時間決定 `light`；回傳變了沒有。
+    pub fn resolve(&mut self, dark: bool, hour: u32) -> bool {
+        if !self.auto_light {
+            return false;
+        }
+        let l = Self::auto_light(dark, hour);
+        let changed = l != self.light;
+        self.light = l;
+        changed
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -242,10 +273,16 @@ fn read_ui(ui: &mut UiConfig, value: toml::Value, warnings: &mut Vec<String>) {
                 if let Some(name) = get::<String>("ui", &key, value, warnings) {
                     match Light::from_name(&name) {
                         Some(l) => ui.light = l,
+                        None if name == "auto" => ui.auto_light = true,
                         None => warnings.push(format!(
-                            "ui.light = \"{name}\" 不存在（可用：morning、afternoon、night）"
+                            "ui.light = \"{name}\" 不存在（可用：morning、afternoon、night、auto）"
                         )),
                     }
+                }
+            }
+            "sound" => {
+                if let Some(v) = get::<bool>("ui", &key, value, warnings) {
+                    ui.sound = v;
                 }
             }
             other => warnings.push(format!("不認得的設定 ui.{other}")),
@@ -336,11 +373,26 @@ mod tests {
     }
 
     #[test]
+    fn auto_light_follows_the_system_and_the_clock() {
+        let mut c = parse("[ui]\nlight = \"auto\"\n").config;
+        assert!(c.ui.auto_light && !c.ui.sound);
+        assert!(!c.ui.resolve(false, 9) && c.ui.light == Light::Morning);
+        assert!(c.ui.resolve(false, 14) && c.ui.light == Light::Afternoon);
+        assert_eq!(c.terminal_theme(), ThemeName::PlumeLight);
+        assert!(c.ui.resolve(true, 14) && c.ui.light == Light::Night);
+        assert_eq!(c.terminal_theme(), ThemeName::PlumeDark);
+        // 指定了光線就不跟著變。
+        let mut c = parse("[ui]\nlight = \"afternoon\"\n").config;
+        assert!(!c.ui.resolve(true, 9) && c.ui.light == Light::Afternoon);
+    }
+
+    #[test]
     fn reads_every_section() {
         let l = parse(
             r#"
             [ui]
             light = "afternoon"
+            sound = true
 
             [font]
             family = "JetBrains Mono"
@@ -366,6 +418,7 @@ mod tests {
         assert_eq!(c.font.fallback, ["PingFang TC"]);
         assert!(!c.font.ligatures);
         assert_eq!(c.ui.light, Light::Afternoon);
+        assert!(c.ui.sound && !c.ui.auto_light);
         assert_eq!(c.terminal.theme, Some(ThemeName::PlumeDark));
         assert_eq!(c.terminal_theme(), ThemeName::PlumeDark, "explicit wins");
         assert_eq!(c.terminal.scrollback, 50_000);
