@@ -802,11 +802,12 @@ mod unix {
             }),
             ended: p.has("--end"),
             message: p.value("--message").map(str::to_owned),
+            prompt: None,
         };
         let mut c = connect()?;
         find(&mut c, id)?;
         c.call(Request::Report {
-            session: id,
+            session: Some(id),
             source: Source::Protocol,
             report,
         })?;
@@ -1748,7 +1749,7 @@ mod unix {
             }
             Agent::Codex => println!(
                 "Codex 只執行信任過的 hook：下次啟動 Codex 時選「Trust all and continue」（或在 Codex 裡輸入 /hooks），信任這 {} 個 hook。\n\
-                 在 Plume 以外的終端裡，這些 hook 什麼都不做。",
+                 不在 Plume 裡的 Codex 也會跑這些 hook（Codex 在共用的背景服務裡跑 hook），plume 找不到它的終端就什麼都不記。",
                 o.hooks
             ),
         }
@@ -1765,8 +1766,15 @@ mod unix {
         else {
             return Err(usage("plume hook claude|codex"));
         };
-        let Some(id) = own_terminal() else {
-            return Ok(code::OK);
+        // Claude Code 在自己的程序裡跑 hook：環境裡的 PLUME_TERMINAL 就是它的終端（不在 Plume 裡
+        // 就什麼都不做）。Codex 在共用的背景服務裡跑 hook，環境是服務啟動時的（可能是別的終端，
+        // 也可能沒有）：不指名，由 plumed 依代理的會話 ID、工作目錄與畫面上的指示找。
+        let session = match agent {
+            plume_agents::hooks::Agent::Claude => match own_terminal() {
+                Some(id) => Some(id),
+                None => return Ok(code::OK),
+            },
+            plume_agents::hooks::Agent::Codex => None,
         };
         let mut input = Vec::new();
         if std::io::stdin()
@@ -1780,16 +1788,24 @@ mod unix {
             return Ok(code::OK);
         };
         let report = plume_agents::hooks::report(agent, &payload);
-        let Ok(mut c) =
-            plume_ipc::connect_timeout(&plume_ipc::socket_path(), "hook", Duration::from_secs(2))
-        else {
+        // 背景服務環境裡的 PLUME_SOCKET 可能是已經不在的 plumed：連不上就試預設的位置。
+        let timeout = Duration::from_secs(2);
+        let socket = plume_ipc::socket_path();
+        let fallback = plume_ipc::default_socket_path();
+        let Ok(mut c) = plume_ipc::connect_timeout(&socket, "hook", timeout).or_else(|e| {
+            if socket == fallback {
+                Err(e)
+            } else {
+                plume_ipc::connect_timeout(&fallback, "hook", timeout)
+            }
+        }) else {
             return Ok(code::OK);
         };
         // 不等回覆：daemon 會照順序處理同一條連線上的訊息，關閉連線前送出的也一樣。
         let _ = c.send(&Envelope::control(&Call {
             id: 1_000_000,
             request: Request::Report {
-                session: id,
+                session,
                 source: Source::Hook,
                 report,
             },

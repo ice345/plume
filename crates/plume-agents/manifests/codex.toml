@@ -7,6 +7,8 @@ resume = ["codex", "resume", "{session}"]
 # 交接給新的 Codex：全文是第一個指示。唯讀交接用唯讀沙盒（要改檔案時它會請求提升權限）。
 start = ["codex", "{prompt}"]
 readonly = ["--sandbox", "read-only"]
+# 錯誤印在畫面上的樣子（只看最後 30 行）：「■ The 'x' model is not supported …」。
+error = '(?m)^■ (?P<detail>\S.*)$'
 
 [[rules]]
 state = "blocked"

@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::field::{Field, FieldEvent};
-use crate::{SHAPE, color, fonts, panel_shadows, tint, tokens};
+use crate::{SHAPE, color, fonts, panel_shadows, tokens};
 
 /// 一條命令。
 #[derive(Debug, Clone)]
@@ -219,7 +219,8 @@ impl Render for Palette {
                     .on_click(cx.listener(move |this, _, _, cx| this.run(row, cx))),
             );
         }
-        let bg = tint(c.surface_card.alpha(0.98));
+        // 浮層用不透明的底：GPUI 裡半透明的底（即使 0.98）會讓後面終端的字明顯透出來。
+        let bg = color(c.surface_card);
         div()
             .w(px(580.0))
             .p(px(10.0))

@@ -210,7 +210,7 @@ pub enum SessionEvent {
     /// 程式用 OSC 7501 上報的代理狀態（只有交給 daemon 的會話才看）。
     Report {
         session: SessionId,
-        report: plume_agents::Report,
+        report: Box<plume_agents::Report>,
     },
     Exited {
         session: SessionId,
@@ -580,7 +580,7 @@ impl Run {
                         if o.code == OSC_PLUME {
                             let _ = ev.try_send(SessionEvent::Report {
                                 session: self.id,
-                                report: plume_agents::protocol::parse(&o.data),
+                                report: Box::new(plume_agents::protocol::parse(&o.data)),
                             });
                         }
                     }
@@ -911,9 +911,11 @@ fn run(
                     .as_ref()
                     .filter(|_| !r.closed)
                     .and_then(|p| p.foreground());
-                if fg != s.foreground {
+                // 名字也每次重讀：shell 先 fork 再 exec，同一個 pid 一開始是 shell、之後才是程式。
+                let name = fg.and_then(plume_pty::process_name);
+                if fg != s.foreground || name != s.foreground_name {
                     s.foreground = fg;
-                    s.foreground_name = fg.and_then(plume_pty::process_name);
+                    s.foreground_name = name;
                 }
             }
             if let Ok(t) = r.engine.terminal().title()

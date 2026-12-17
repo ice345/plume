@@ -9,6 +9,10 @@
 //! 每個事件加一組不帶 matcher 的 hook，命令是
 //! `[ -z "$PLUME_TERMINAL" ] || '<plume>' hook claude 2>/dev/null || true #plume-hook`：
 //! 不在 Plume 的終端裡就什麼都不做（連 plume 都不啟動）；plume 不在了也不會讓代理報錯。
+//! Codex 不加 `PLUME_TERMINAL` 的判斷：它在共用的背景服務（app-server）裡跑 hook，環境是服務
+//! 啟動時的，和終端無關。`plume hook codex` 連不上 plumed 就直接結束，plumed 再用代理的會話 ID
+//! 與工作目錄找終端（不在 Plume 裡的 Codex 找不到，不記）。
+//! Codex 的 Interrupt、SessionEnd 最多等 3 秒（寫更長它會截短並警告），其他給 10 秒。
 //! 結尾的 `#plume-hook` 是記號：卸載只拿掉帶記號的 hook，使用者自己的 hook 原封不動。
 //! 一律加在最後面、不重排，Codex 用位置辨認信任過的 hook。
 //!
@@ -61,10 +65,20 @@ pub fn events(agent: Agent) -> &'static [&'static str] {
 /// 掛到每個事件上的命令。
 pub fn command(plume: &Path, agent: Agent) -> String {
     let path = plume.to_string_lossy().replace('\'', r"'\''");
-    format!(
-        "[ -z \"$PLUME_TERMINAL\" ] || '{path}' hook {} 2>/dev/null || true {MARKER}",
-        agent.name()
-    )
+    match agent {
+        Agent::Claude => format!(
+            "[ -z \"$PLUME_TERMINAL\" ] || '{path}' hook claude 2>/dev/null || true {MARKER}"
+        ),
+        Agent::Codex => format!("'{path}' hook codex 2>/dev/null || true {MARKER}"),
+    }
+}
+
+/// hook 最多跑幾秒。
+pub fn timeout(agent: Agent, event: &str) -> u64 {
+    match (agent, event) {
+        (Agent::Codex, "Interrupt" | "SessionEnd") => 3,
+        _ => 10,
+    }
 }
 
 fn is_ours(handler: &Value) -> bool {
@@ -107,7 +121,12 @@ pub fn uninstall(settings: &mut Value) -> usize {
 }
 
 /// 裝上（先拿掉舊的，所以重複執行不會變多，plume 搬家後也會更新路徑）。回傳裝了幾個。
-pub fn install(settings: &mut Value, command: &str, events: &[&str]) -> anyhow_lite::Result<usize> {
+pub fn install(
+    settings: &mut Value,
+    agent: Agent,
+    command: &str,
+    events: &[&str],
+) -> anyhow_lite::Result<usize> {
     uninstall(settings);
     let obj = settings
         .as_object_mut()
@@ -126,7 +145,7 @@ pub fn install(settings: &mut Value, command: &str, events: &[&str]) -> anyhow_l
             .as_array_mut()
             .ok_or_else(|| anyhow_lite::Error(format!("設定檔的 hooks.{ev} 不是陣列")))?;
         groups.push(json!({
-            "hooks": [{ "type": "command", "command": command, "timeout": 10 }]
+            "hooks": [{ "type": "command", "command": command, "timeout": timeout(agent, ev) }]
         }));
     }
     Ok(events.len())
@@ -269,7 +288,7 @@ pub fn install_files(
 ) -> Result<(Outcome, String)> {
     let original = read_json(&paths.hooks)?;
     let mut settings = original.clone().unwrap_or_else(|| json!({}));
-    let n = install(&mut settings, &command(plume, agent), events(agent))?;
+    let n = install(&mut settings, agent, &command(plume, agent), events(agent))?;
     let text = to_text(&settings);
     let mut backup = None;
     if !dry_run {
@@ -373,12 +392,22 @@ mod tests {
     }
 
     #[test]
-    fn command_is_guarded_and_quoted() {
+    fn commands_are_quoted_and_claude_is_guarded() {
         let c = command(&plume(), Agent::Claude);
         assert_eq!(
             c,
             r#"[ -z "$PLUME_TERMINAL" ] || '/Applications/Plume'\''s.app/Contents/MacOS/plume' hook claude 2>/dev/null || true #plume-hook"#
         );
+        // Codex 在背景服務裡跑 hook：環境和終端無關，不看 PLUME_TERMINAL。
+        assert_eq!(
+            command(&plume(), Agent::Codex),
+            r#"'/Applications/Plume'\''s.app/Contents/MacOS/plume' hook codex 2>/dev/null || true #plume-hook"#
+        );
+        let mut s = json!({});
+        install(&mut s, Agent::Codex, "x #plume-hook", events(Agent::Codex)).unwrap();
+        assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["timeout"], 10);
+        assert_eq!(s["hooks"]["Interrupt"][0]["hooks"][0]["timeout"], 3);
+        assert_eq!(s["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 3);
     }
 
     #[test]
@@ -390,7 +419,10 @@ mod tests {
             }
         });
         let cmd = command(&plume(), Agent::Claude);
-        assert_eq!(install(&mut s, &cmd, events(Agent::Claude)).unwrap(), 13);
+        assert_eq!(
+            install(&mut s, Agent::Claude, &cmd, events(Agent::Claude)).unwrap(),
+            13
+        );
         assert_eq!(installed(&s), 13);
         // 使用者的 hook 在前面、原封不動；我們的加在後面。
         assert_eq!(
@@ -401,7 +433,7 @@ mod tests {
         assert!(s["hooks"]["PreToolUse"][1].get("matcher").is_none());
         // 再裝一次（例如 plume 搬家了）：不會變多，路徑更新。
         let moved = command(Path::new("/opt/plume"), Agent::Claude);
-        install(&mut s, &moved, events(Agent::Claude)).unwrap();
+        install(&mut s, Agent::Claude, &moved, events(Agent::Claude)).unwrap();
         assert_eq!(installed(&s), 13);
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
         assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], moved);
@@ -417,7 +449,7 @@ mod tests {
             })
         );
         let mut empty = json!({"model": "x"});
-        install(&mut empty, &cmd, events(Agent::Codex)).unwrap();
+        install(&mut empty, Agent::Codex, &cmd, events(Agent::Codex)).unwrap();
         uninstall(&mut empty);
         assert_eq!(empty, json!({"model": "x"}));
     }
@@ -425,9 +457,17 @@ mod tests {
     #[test]
     fn refuses_settings_it_cannot_understand() {
         let cmd = command(&plume(), Agent::Claude);
-        assert!(install(&mut json!([]), &cmd, &["Stop"]).is_err());
-        assert!(install(&mut json!({"hooks": []}), &cmd, &["Stop"]).is_err());
-        assert!(install(&mut json!({"hooks": {"Stop": {}}}), &cmd, &["Stop"]).is_err());
+        assert!(install(&mut json!([]), Agent::Claude, &cmd, &["Stop"]).is_err());
+        assert!(install(&mut json!({"hooks": []}), Agent::Claude, &cmd, &["Stop"]).is_err());
+        assert!(
+            install(
+                &mut json!({"hooks": {"Stop": {}}}),
+                Agent::Claude,
+                &cmd,
+                &["Stop"]
+            )
+            .is_err()
+        );
     }
 
     #[test]

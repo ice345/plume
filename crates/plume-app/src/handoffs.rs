@@ -19,7 +19,7 @@ use gpui::{
 use plume_handoff::{DiffMode, Handoff, Permission, Spec, State, Target};
 use plume_kit::field::{Field, FieldEvent};
 use plume_kit::plume_theme::{SHAPE, UiTokens, fonts};
-use plume_kit::{QuietButton, Segmented, Tone, color, hair, heading, panel_shadows, tint};
+use plume_kit::{QuietButton, Segmented, Tone, color, hair, heading, panel_shadows};
 
 actions!(handoff, [Send, Dismiss]);
 
@@ -393,7 +393,8 @@ impl Render for Sheet {
             .border_1()
             .border_color(color(c.line_control))
             .rounded(px(SHAPE.radius_panel))
-            .bg(tint(c.surface_card.alpha(0.98)))
+            // 不透明的底：GPUI 裡半透明的底（即使 0.98）會讓後面終端的字明顯透出來。
+            .bg(color(c.surface_card))
             .shadow(panel_shadows(t))
             .flex()
             .flex_col()

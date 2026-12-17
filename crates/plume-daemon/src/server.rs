@@ -86,6 +86,7 @@ pub struct Daemon {
     save_every: Duration,
     record: Option<PathBuf>,
     agent_commands: HashMap<String, String>,
+    stall: Duration,
 }
 
 struct State {
@@ -111,6 +112,8 @@ struct State {
     record: Option<PathBuf>,
     /// 接回代理時用的執行檔（測試用；預設是清單裡的名字，經登入 shell 的 PATH 找）。
     agent_commands: HashMap<String, String>,
+    /// 只看得到畫面的接手者，畫面空閒多久還沒回報結果，交接就算失敗。
+    stall: Duration,
     /// 目錄 → git 工作目錄的快取。
     repos: crate::gitwatch::Repos,
     /// 交接單（M4-03）。
@@ -178,6 +181,12 @@ fn sh_quote(s: &str) -> String {
 /// 代理狀態仲裁多久重新跑一次（過時、前景改變）。
 const AGENT_TICK: Duration = Duration::from_secs(1);
 
+/// 只看得到畫面（沒有 hook）的接手者，畫面空閒多久還沒回報結果，交接就算失敗。
+const STALL: Duration = Duration::from_secs(20);
+
+/// 找 hook 來自哪個終端時，畫面多久以內動過才算（見 [`State::reporter_by_screen`]）。
+const REPORTER_RECENT_MS: u64 = 10_000;
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -239,6 +248,8 @@ struct Entry {
     screen_seq: AtomicU64,
     /// 正在看畫面（同一個終端不同時看兩次）。
     detecting: AtomicBool,
+    /// 畫面最後一次變化的時間（Unix 毫秒；找 hook 來自哪個終端時用）。
+    screen_at: AtomicU64,
     /// 終端所在的 git 工作目錄與變更摘要。
     git: Mutex<crate::gitwatch::Watch>,
 }
@@ -255,6 +266,7 @@ impl Entry {
             agent_record: Mutex::default(),
             screen_seq: AtomicU64::new(u64::MAX),
             detecting: AtomicBool::new(false),
+            screen_at: AtomicU64::new(0),
             git: Mutex::default(),
         }
     }
@@ -514,6 +526,103 @@ impl State {
         }
     }
 
+    /// 沒有指名終端的上報（hook、終端裡的 `plume report`）來自哪個終端（不阻塞的部分）：
+    /// 1. 上報的程序是哪個終端的子孫（Claude Code 的 hook、終端裡跑的命令）；
+    /// 2. 不在任何終端裡（Codex 在共用的背景服務裡跑 hook，環境是服務啟動時的）：
+    ///    代理的會話 ID 已經對上某個終端就是它。
+    ///
+    /// 還沒對上的會話見 [`State::reporter_by_screen`]。
+    fn reporter(&self, peer: Option<u32>, report: &Report) -> Option<u64> {
+        let entries = self.entries();
+        if let Some(pid) = peer {
+            let roots: HashMap<u32, u64> = entries
+                .iter()
+                .filter_map(|(id, e)| Some((e.session.status().pid?, *id)))
+                .collect();
+            let mut p = pid;
+            for _ in 0..64 {
+                if let Some(&id) = roots.get(&p) {
+                    return Some(id);
+                }
+                match plume_pty::process_parent(p) {
+                    Some(up) if up > 1 && up != p => p = up,
+                    _ => break,
+                }
+            }
+        }
+        let agent_session = report.agent_session.as_deref()?;
+        entries
+            .iter()
+            .find(|(_, e)| {
+                e.agent
+                    .lock()
+                    .unwrap()
+                    .arbiter
+                    .status()
+                    .agent_session
+                    .as_deref()
+                    == Some(agent_session)
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// 還沒對上終端的代理會話送出了指示（阻塞：要看畫面）：前景是這個代理、工作目錄相同、
+    /// 畫面剛動過、而且畫面上看得到這段指示的終端，只有一個時就是它。
+    /// 寧可漏掉一次狀態，也不要記到別的終端上（同一個目錄裡可能還有不在 Plume 裡的同一種代理）。
+    fn reporter_by_screen(&self, report: &Report) -> Option<u64> {
+        let snippets: Vec<String> = report
+            .prompt
+            .as_deref()?
+            .lines()
+            .map(|l| l.trim().chars().take(12).collect::<String>())
+            .filter(|l| l.chars().count() >= 4)
+            .collect();
+        if snippets.is_empty() {
+            return None;
+        }
+        let manifest = self.detector.manifest(report.agent.as_deref()?)?;
+        let cwd = std::fs::canonicalize(report.cwd.as_deref()?).ok()?;
+        let now = now_ms();
+        let found: Vec<u64> = self
+            .entries()
+            .into_iter()
+            .filter(|(_, e)| {
+                let st = e.session.status();
+                !st.pending
+                    && st.exit_code.is_none()
+                    && now.saturating_sub(e.screen_at.load(Ordering::Relaxed)) <= REPORTER_RECENT_MS
+                    && st
+                        .foreground_name
+                        .as_deref()
+                        .is_some_and(|n| manifest.is_process(n))
+                    && st
+                        .foreground
+                        .and_then(plume_pty::process_cwd)
+                        .and_then(|d| std::fs::canonicalize(d).ok())
+                        .is_some_and(|d| d == cwd)
+            })
+            .filter(|(_, e)| {
+                e.session
+                    .screen_text(Duration::from_millis(500))
+                    .is_some_and(|(text, _)| snippets.iter().any(|s| text.contains(s.as_str())))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        match found.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn entries(&self) -> Vec<(u64, Arc<Entry>)> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(&id, e)| (id, e.clone()))
+            .collect()
+    }
+
     /// 套用一則代理狀態的上報。
     fn report(self: &Arc<Self>, id: u64, source: Source, report: &Report) -> Result<()> {
         let e = self.entry(id)?;
@@ -533,6 +642,17 @@ impl State {
             let changed = a.arbiter.apply(source, report, now_ms(), &self.request_ids);
             (changed, before, a.arbiter.status().clone())
         };
+        // 畫面每變一次都判定一次：只記它改變了結果的那幾次。
+        if (report.state.is_some() || report.ended)
+            && (source != Source::Screen || after.state != before.0)
+        {
+            log::debug!(
+                "終端 {id}：{source:?} 報 {:?}{} → {:?}",
+                report.state,
+                if report.ended { "（結束）" } else { "" },
+                after.state
+            );
+        }
         if changed {
             self.publish(id, &e);
         }
@@ -557,7 +677,11 @@ impl State {
             return;
         }
         let st = e.session.status();
-        if force || st.seq != e.screen_seq.load(Ordering::Relaxed) {
+        let changed = st.seq != e.screen_seq.load(Ordering::Relaxed);
+        if changed {
+            e.screen_at.store(now_ms(), Ordering::Relaxed);
+        }
+        if force || changed {
             let (agent, screen) = {
                 let a = e.agent.lock().unwrap();
                 (
@@ -950,6 +1074,12 @@ impl State {
             if self.handoffs.lock().unwrap().has_queued() {
                 self.kick();
             }
+            // 進行中的交接：接手者只看得到畫面、停了很久卻沒回報結果，就算失敗。
+            let stalled = self.stalled_handoffs();
+            if !stalled.is_empty() {
+                let state = self.clone();
+                tokio::task::spawn_blocking(move || state.fail_stalled(stalled));
+            }
             // 並行執行：結束了的 lane 量它的變更。
             if self.runs.lock().unwrap().needs_measure() {
                 let state = self.clone();
@@ -1105,6 +1235,7 @@ impl Daemon {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             agent_commands: HashMap::new(),
+            stall: STALL,
         })
     }
 
@@ -1127,6 +1258,12 @@ impl Daemon {
     /// 接回或交接給新的某個代理時改用這個執行檔（測試用：不要真的執行代理）。
     pub fn agent_command(mut self, agent: &str, program: &str) -> Self {
         self.agent_commands.insert(agent.into(), program.into());
+        self
+    }
+
+    /// 只看得到畫面的接手者停多久算交接失敗（測試用；預設 20 秒）。
+    pub fn handoff_stall(mut self, after: Duration) -> Self {
+        self.stall = after;
         self
     }
 
@@ -1177,6 +1314,7 @@ impl Daemon {
             detector: Detector::builtin(),
             record: self.record.clone(),
             agent_commands: self.agent_commands.clone(),
+            stall: self.stall,
             repos: Default::default(),
             handoffs: Mutex::default(),
             dispatching: AtomicBool::new(false),
@@ -1250,6 +1388,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
     if cred.uid() != state.uid {
         bail!("拒絕 uid {} 的連線", cred.uid());
     }
+    let peer = cred.pid().and_then(|p| u32::try_from(p).ok());
     let (mut rd, mut wr) = stream.into_split();
     // 控制訊息優先、不限量；終端幀有上限：socket 寫不動時，壓力一路傳回會話，
     // 讓這個客戶端的佇列溢位、改收快照，而不是在 daemon 裡無限堆積。
@@ -1383,7 +1522,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     });
                     continue;
                 }
-                (Some(_), request) => handle(&state, &mut attached, &frames_tx, request),
+                (Some(_), request) => handle(&state, &mut attached, &frames_tx, peer, request),
             };
             let result = match result {
                 Ok(r) => Reply::Ok(r),
@@ -1410,6 +1549,7 @@ fn handle(
     state: &Arc<State>,
     attached: &mut HashMap<u64, Attached>,
     frames: &mpsc::Sender<Vec<u8>>,
+    peer: Option<u32>,
     request: Request,
 ) -> Result<Response> {
     Ok(match request {
@@ -1483,6 +1623,37 @@ fn handle(
             if source == Source::Screen {
                 bail!("畫面判定只由 plumed 自己做");
             }
+            let session = match session {
+                Some(id) => id,
+                None => match state.reporter(peer, &report) {
+                    Some(id) => id,
+                    // 還沒對上終端的代理會話送出了指示：看畫面找（阻塞，另外跑；hook 不等回覆）。
+                    None if report.prompt.is_some() => {
+                        let state = state.clone();
+                        tokio::task::spawn_blocking(move || {
+                            match state.reporter_by_screen(&report) {
+                                Some(id) => {
+                                    let _ = state.report(id, source, &report);
+                                }
+                                None => log::debug!(
+                                    "畫面上找不到 {:?} 的會話 {:?} 的指示",
+                                    report.agent,
+                                    report.agent_session
+                                ),
+                            }
+                        });
+                        return Ok(Response::Done);
+                    }
+                    None => {
+                        log::debug!(
+                            "找不到上報者（pid {peer:?}，{:?} 的會話 {:?}）所在的終端",
+                            report.agent,
+                            report.agent_session
+                        );
+                        bail!("找不到上報者所在的終端");
+                    }
+                },
+            };
             state.report(session, source, &report)?;
             Response::Done
         }

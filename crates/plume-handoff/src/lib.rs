@@ -228,8 +228,14 @@ pub enum Seen {
     Done {
         message: Option<String>,
     },
-    /// 空閒：被中斷（拒絕即停、Esc）或還沒開始。
+    /// 空閒，但不是停下了這一輪：剛開的會話（Codex 的 SessionStart 在第一個指示送出後才到，
+    /// 那時畫面早就在動了）、閒置通知。不改交接。
     Idle,
+    /// 這一輪停下來了、沒有完成：被中斷（Esc、拒絕即停），或只看得到畫面、代理停了很久卻沒有
+    /// 回報結果（沒有 hook）。`detail` 是原因。
+    Stopped {
+        detail: Option<String>,
+    },
     Error {
         detail: Option<String>,
     },
@@ -406,9 +412,13 @@ impl Handoff {
                 self.state = State::Failed;
                 self.error = Some(detail.clone().unwrap_or_else(|| "接手的代理出錯了".into()));
             }
-            (State::Running, Seen::Idle) => {
+            (State::Running, Seen::Stopped { detail }) => {
                 self.state = State::Failed;
-                self.error = Some("接手的代理被中斷了".into());
+                self.error = Some(
+                    detail
+                        .clone()
+                        .unwrap_or_else(|| "接手的代理被中斷了".into()),
+                );
             }
             (State::Running, Seen::Gone) => {
                 self.state = State::Failed;
@@ -643,7 +653,10 @@ mod tests {
         let mut h = handoff(1, false);
         h.sent(9, 200).unwrap();
         h.observe(&Seen::Working, 210, 210);
-        assert!(h.observe(&Seen::Idle, 220, 220));
+        // 進行中的空閒（新會話的 SessionStart 晚到、閒置通知）不是中斷。
+        assert!(!h.observe(&Seen::Idle, 215, 215));
+        assert_eq!(h.state, State::Running);
+        assert!(h.observe(&Seen::Stopped { detail: None }, 220, 220));
         assert_eq!(h.state, State::Failed);
         assert_eq!(h.error.as_deref(), Some("接手的代理被中斷了"));
 

@@ -94,7 +94,7 @@ fn hook(
     msg: Option<&str>,
 ) {
     c.call(Request::Report {
-        session,
+        session: Some(session),
         source: Source::Hook,
         report: Report {
             agent: Some(agent.into()),
@@ -371,12 +371,24 @@ fn busy_agents_queue_new_agents_start_and_handoffs_can_be_cancelled_and_retried(
     };
     let info = sessions.iter().find(|s| s.id == new).unwrap();
     assert_eq!(info.program, "/bin/sh");
-    // 接手者開始工作以後被中斷：失敗。
+    // 接手者開始工作以後，新會話的 SessionStart（空閒、沒有原因）晚到：不算中斷。
     hook(&mut c, new, "codex", AgentState::Working, None);
     wait_handoff(&mut c, draft.id, "running", |h| h.state == State::Running);
     hook(&mut c, new, "codex", AgentState::Idle, None);
+    // 被中斷（Interrupt hook 帶著原因）：失敗，原因寫在交接單上。
+    c.call(Request::Report {
+        session: Some(new),
+        source: Source::Hook,
+        report: Report {
+            agent: Some("codex".into()),
+            state: Some(AgentState::Idle),
+            detail: Some("中斷了，等你的新指示".into()),
+            ..Report::default()
+        },
+    })
+    .unwrap();
     let failed = wait_handoff(&mut c, draft.id, "failed", |h| h.state == State::Failed);
-    assert_eq!(failed.error.as_deref(), Some("接手的代理被中斷了"));
+    assert_eq!(failed.error.as_deref(), Some("中斷了，等你的新指示"));
     assert!(
         act(&mut c, draft.id, HandoffAction::Cancel).is_err(),
         "已經結束"
@@ -435,4 +447,83 @@ fn handoffs_survive_a_restart_as_failed_or_draft() {
     c.call(Request::Shutdown).unwrap();
     server.join().unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 接手者只看得到畫面（沒有 hook）：開始工作、印出錯誤、停在輸入框，交接過一陣子失敗，
+/// 原因是畫面上的錯誤（像 Codex 遇到帳號不支援的模型）。
+#[test]
+fn a_receiver_without_hooks_that_stops_fails_with_its_screen_error() {
+    let dir = temp_dir();
+    let repo = repo(&dir);
+    // 假的 codex：這支測試程式的拷貝（前景程序名就是 codex，plumed 才會看它的畫面；
+    // 系統程式的拷貝 macOS 不讓跑），跑 zz_codex_screen。
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let codex = bin.join("codex");
+    std::fs::copy(std::env::current_exe().unwrap(), &codex).unwrap();
+    let fake = dir.join("fake-codex");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nPLUME_FAKE_CODEX_SCREEN=1 exec '{}' --exact zz_codex_screen --nocapture\n",
+            codex.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let sock = dir.join("s.sock");
+    let server = start(
+        Daemon::bind(&sock)
+            .unwrap()
+            .store(None)
+            .agent_command("codex", fake.to_str().unwrap())
+            .handoff_stall(Duration::from_millis(1500)),
+    );
+    let mut c = plume_ipc::connect(&sock, "test").unwrap();
+    let from = spawn(&mut c, "sleep 60", &repo);
+    let (h, _) = create(
+        &mut c,
+        spec(
+            from,
+            Target::New {
+                agent: "codex".into(),
+            },
+        ),
+    );
+    wait_handoff(&mut c, h.id, "running", |h| h.state == State::Running);
+    let failed = wait_handoff(&mut c, h.id, "failed", |h| h.state == State::Failed);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(
+            "接手的代理停下來了：The 'gpt-x' model is not supported when using Codex with a ChatGPT account."
+        )
+    );
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 假 codex 的畫面：工作中，然後錯誤、停在輸入框。只在上面的測試把它開在終端裡時做事。
+#[test]
+fn zz_codex_screen() {
+    use std::io::Write;
+    if std::env::var_os("PLUME_FAKE_CODEX_SCREEN").is_none() {
+        return;
+    }
+    let mut out = std::io::stdout();
+    // 工作中：像 Codex 一樣一直更新計時（plumed 在終端有輸出時才更新前景程序、看畫面）。
+    for i in 0..20 {
+        write!(out, "\r• Working ({}s • esc to interrupt)", i / 5).unwrap();
+        out.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    write!(
+        out,
+        "\x1b[2J\x1b[H■ The 'gpt-x' model is not supported when using Codex with a ChatGPT account.\r\n\
+         › Ask Codex to do anything\r\n  ? for shortcuts\r\n"
+    )
+    .unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(Duration::from_secs(60));
 }

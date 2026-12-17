@@ -28,6 +28,8 @@ struct ManifestToml {
     start: Vec<String>,
     #[serde(default)]
     readonly: Vec<String>,
+    /// 代理把錯誤印在畫面上的樣子（擷取群組 `detail` 是錯誤內容）。
+    error: Option<String>,
     #[serde(default)]
     rules: Vec<RuleToml>,
 }
@@ -73,6 +75,7 @@ pub struct Manifest {
     resume: Vec<String>,
     start: Vec<String>,
     readonly: Vec<String>,
+    error: Option<Regex>,
     rules: Vec<Rule>,
 }
 
@@ -161,6 +164,16 @@ impl Manifest {
             resume: m.resume,
             start: m.start,
             readonly: m.readonly,
+            error: match &m.error {
+                Some(e) => {
+                    let re = Regex::new(e).map_err(|e| format!("{} 的 error：{e}", m.name))?;
+                    if !re.capture_names().any(|n| n == Some("detail")) {
+                        return Err(format!("{} 的 error 沒有 detail 擷取群組", m.name));
+                    }
+                    Some(re)
+                }
+                None => None,
+            },
             signature: match &m.signature {
                 Some(s) => {
                     Some(Regex::new(s).map_err(|e| format!("{} 的 signature：{e}", m.name))?)
@@ -207,6 +220,20 @@ impl Manifest {
             argv.extend(self.readonly.iter().cloned());
         }
         Some(argv)
+    }
+
+    /// 畫面最後 30 行裡最後一個錯誤訊息（清單的 `error`；截成一行、最多 200 字）。
+    pub fn error_in(&self, screen: &str) -> Option<String> {
+        let re = self.error.as_ref()?;
+        let lines: Vec<&str> = screen.lines().collect();
+        let tail = lines[lines.len().saturating_sub(30)..].join("\n");
+        let last = re.captures_iter(&tail).last()?;
+        let text = last.name("detail")?.as_str().trim();
+        let mut out: String = text.chars().take(200).collect();
+        if text.chars().count() > 200 {
+            out.push('…');
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     /// 前景程序名是不是這個代理。
@@ -364,6 +391,37 @@ all = ['busy']
             Manifest::parse("name = \"x\"\n[[rules]]\nstate = \"idle\"\nall = ['(']\n").is_err()
         );
         assert!(Manifest::parse("name = \"x\"\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn errors_on_screen_become_the_reason() {
+        let d = Detector::builtin();
+        let codex = d.manifest("codex").unwrap();
+        let screen = "  完成時用幾句話總結結果。\n\
+                      ■ The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account.\n\
+                      › Ask Codex to do anything\n\
+                      ? for shortcuts\n";
+        assert_eq!(
+            codex.error_in(screen).as_deref(),
+            Some(
+                "The 'gpt-6-astra' model is not supported when using Codex with a ChatGPT account."
+            )
+        );
+        assert_eq!(codex.error_in("• 沒有發現錯誤。\n› Ask Codex\n"), None);
+        let claude = d.manifest("claude").unwrap();
+        assert_eq!(
+            claude
+                .error_in("⏺ 看一下\n  ⎿  API Error: 529 Overloaded\n❯ \n")
+                .as_deref(),
+            Some("API Error: 529 Overloaded")
+        );
+        // 太早的錯誤（30 行以前）不算。
+        let old = format!("■ old\n{}", "x\n".repeat(40));
+        assert_eq!(codex.error_in(&old), None);
+        assert!(
+            Manifest::parse("name = 'x'\nerror = '■ (.+)'\n").is_err(),
+            "要有 detail"
+        );
     }
 
     #[test]

@@ -31,7 +31,7 @@ mod client;
 pub use client::{Client, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -212,7 +212,10 @@ pub enum Request {
     },
     /// 代理狀態的上報：`plume report`（協議）或 `plume hook`（hook）。
     Report {
-        session: u64,
+        /// 指名的終端（`plume report`、Claude Code 的 hook：環境裡的 `PLUME_TERMINAL`）。
+        /// None（Codex 的 hook）：由 plumed 找——Codex 在共用的背景服務裡跑 hook，服務的環境是
+        /// 它啟動時的、可能是別的終端；依呼叫者的祖先程序、代理的會話 ID、工作目錄與畫面上的指示找。
+        session: Option<u64>,
         source: Source,
         report: Report,
     },
@@ -504,6 +507,11 @@ pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("PLUME_SOCKET") {
         return PathBuf::from(p);
     }
+    default_socket_path()
+}
+
+/// 不看 `PLUME_SOCKET` 的預設位置。
+pub fn default_socket_path() -> PathBuf {
     runtime_dir().join("plumed.sock")
 }
 

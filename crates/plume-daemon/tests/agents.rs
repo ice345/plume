@@ -87,7 +87,7 @@ fn report(
     r: Report,
 ) -> anyhow::Result<Response> {
     c.call(Request::Report {
-        session,
+        session: Some(session),
         source,
         report: r,
     })

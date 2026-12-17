@@ -112,7 +112,7 @@ fn wait_run(c: &mut plume_ipc::Client, what: &str, pred: impl Fn(&Run) -> bool) 
 
 fn report(c: &mut plume_ipc::Client, session: u64, agent: &str, report: Report) {
     c.call(Request::Report {
-        session,
+        session: Some(session),
         source: Source::Hook,
         report: Report {
             agent: Some(agent.into()),

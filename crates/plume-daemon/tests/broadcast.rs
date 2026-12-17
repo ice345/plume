@@ -56,7 +56,7 @@ fn terminal(c: &mut plume_ipc::Client, dir: &Path, n: u32) -> u64 {
 
 fn hook(c: &mut plume_ipc::Client, session: u64, agent: &str, state: AgentState) {
     c.call(Request::Report {
-        session,
+        session: Some(session),
         source: Source::Hook,
         report: Report {
             agent: Some(agent.into()),

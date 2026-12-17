@@ -6,6 +6,8 @@
 //!   經登入 shell 啟動它（代理結束後回到 shell），全文是第一個指示。
 //! - 接手者的狀態（仲裁後）推進交接單：開始工作 → 進行中；完成 → 完成，它最後的回覆
 //!   （Stop hook 的 `last_assistant_message`）是結果；出錯、被中斷、結束 → 失敗。
+//!   代理上報的「空閒」不算中斷（Codex 的 SessionStart 在第一個指示之後才到）；只看得到畫面
+//!   （沒有 hook）時，畫面空閒一陣子（預設 20 秒）還沒回報結果才算失敗，原因用畫面上的錯誤訊息。
 //! - daemon 重新啟動時，沒結束的交接標成失敗（會話換了，可以重試）；草稿留著。
 
 use std::collections::BTreeMap;
@@ -14,7 +16,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use plume_agents::{AgentState, AgentStatus};
+use plume_agents::{AgentState, AgentStatus, Source};
 use plume_handoff::{DiffMode, Handoff, Permission, Seen, Sender, Spec, State as Step, Target};
 use plume_ipc::{Event, HandoffAction, Response, SpawnRequest};
 
@@ -467,6 +469,15 @@ impl State {
         let seen = match status.state {
             AgentState::Unknown if status.agent.is_none() => Seen::Gone,
             AgentState::Unknown => return,
+            // 代理自己說停下了這一輪（Interrupt hook 帶著原因）。
+            AgentState::Idle
+                if matches!(status.source, Some(Source::Hook | Source::Protocol))
+                    && status.detail.is_some() =>
+            {
+                Seen::Stopped {
+                    detail: status.detail.clone(),
+                }
+            }
             AgentState::Idle => Seen::Idle,
             AgentState::Working => Seen::Working,
             AgentState::Blocked => Seen::Waiting,
@@ -490,6 +501,58 @@ impl State {
         };
         for h in changed {
             self.announce(&h);
+        }
+    }
+
+    /// 進行中、接手者只看得到畫面而且畫面空閒了一陣子的交接（交接 ID、接手的終端）。
+    pub(super) fn stalled_handoffs(&self) -> Vec<(u64, u64)> {
+        let running: Vec<(u64, u64)> = self
+            .handoffs
+            .lock()
+            .unwrap()
+            .map
+            .values()
+            .filter(|h| h.state == Step::Running)
+            .filter_map(|h| Some((h.id, h.to_session?)))
+            .collect();
+        let now = now_ms();
+        let stall = self.stall.as_millis() as u64;
+        running
+            .into_iter()
+            .filter(|&(_, session)| {
+                self.entry(session).is_ok_and(|e| {
+                    let a = e.agent.lock().unwrap();
+                    let st = a.arbiter.status();
+                    st.state == AgentState::Idle
+                        && st.source == Some(Source::Screen)
+                        && now.saturating_sub(st.since) >= stall
+                })
+            })
+            .collect()
+    }
+
+    /// 停住的交接失敗，原因是畫面上最後的錯誤訊息（阻塞：要看畫面）。
+    pub(super) fn fail_stalled(&self, stalled: Vec<(u64, u64)>) {
+        for (id, session) in stalled {
+            let Ok(e) = self.entry(session) else { continue };
+            let agent = e.agent.lock().unwrap().arbiter.status().agent.clone();
+            let error = agent
+                .as_deref()
+                .and_then(|a| self.detector.manifest(a))
+                .and_then(|m| {
+                    let (text, _) = e.session.screen_text(Duration::from_millis(500))?;
+                    m.error_in(&text)
+                });
+            let message = match (error, agent) {
+                (Some(err), _) => format!("接手的代理停下來了：{err}"),
+                (None, Some(a)) => format!(
+                    "接手的代理停下來了，但沒有回報結果（Plume 收不到它的 hook？plume integrate {a}）"
+                ),
+                (None, None) => "接手的代理停下來了，但沒有回報結果".into(),
+            };
+            self.update_handoff(id, |h| {
+                h.state == Step::Running && h.fail(message, now_ms())
+            });
         }
     }
 

@@ -113,6 +113,11 @@ Claude Code 與 Codex 不用改：`plume integrate claude`（或 `codex`）裝�
 hook 加在使用者自己的 hook 後面，原檔備份成 `.before-plume`；`--dry-run` 先看會改成什麼，`--uninstall` 拿掉。
 Codex 只執行信任過的 hook：裝好後第一次啟動 Codex 會出現「Hooks need review」，選「Trust all and continue」（或用 `/hooks`）；
 信任紀錄由 Codex 寫在 `~/.codex/config.toml`，`--uninstall` 不會動它。
+Codex CLI 在共用的背景服務（`codex app-server`）裡執行 hook，hook 拿到的是服務啟動時的環境，不是終端的：
+所以 Codex 的 hook 不指名終端，由 plumed 認出它來自哪裡——hook 程序的祖先是哪個終端、代理的會話已經對上哪個終端，
+都不是的話，看哪個終端的前景是 Codex、工作目錄相同、剛剛畫面上出現了這個指示。不在 Plume 裡的 Codex 也會跑這些 hook，
+plumed 對不上就什麼都不記。2026-12-17 以前裝過的，重新執行 `plume integrate codex` 並在 Codex 裡重新信任 hook。
+接手交接的代理沒有 hook、只靠畫面判斷時，閒下來超過 20 秒就當作停了：交接標成失敗，原因是畫面上的錯誤（如果有）。
 沒有 hook 時，plumed 看終端畫面（`crates/plume-agents/manifests/*.toml` 的檢測清單）判斷代理是不是在等你；hook 與協議優先。
 `PLUME_RECORD=<目錄> plumed` 會在 hook 改變狀態時錄下當時的畫面，標註成黃金測試的樣本（放進 `manifests/samples/<代理>/`，
 `cargo test -p plume-agents --test golden -- --nocapture` 印出精確率與召回率）。樣本就是你的畫面，分享前自己看過。

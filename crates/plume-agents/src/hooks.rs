@@ -73,6 +73,9 @@ pub fn report(agent: Agent, input: &Value) -> Report {
         "UserPromptSubmit" => {
             r.state = Some(AgentState::Working);
             r.activity = Some("收到新指示".into());
+            r.prompt = s(input, "prompt")
+                .map(prompt_ends)
+                .filter(|p| !p.is_empty());
         }
         "PreToolUse" => {
             if is_question_tool(tool) {
@@ -157,6 +160,23 @@ pub fn report(agent: Agent, input: &Value) -> Report {
         _ => {}
     }
     r
+}
+
+/// 指示的頭三行與尾三行（非空白行，各截到 80 個字元）：夠用來在畫面上認出它。
+fn prompt_ends(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut keep: Vec<&str> = lines.iter().take(3).copied().collect();
+    for l in lines.iter().skip(3.max(lines.len().saturating_sub(3))) {
+        keep.push(l);
+    }
+    keep.iter()
+        .map(|l| l.chars().take(80).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn is_question_tool(tool: &str) -> bool {
@@ -622,5 +642,28 @@ mod tests {
             Some("1/2")
         );
         assert_eq!(p("Compiling foo\nFinished"), None);
+    }
+
+    #[test]
+    fn prompts_keep_their_first_and_last_lines() {
+        let long: String = (1..=10).map(|i| format!("第 {i} 行\n\n")).collect();
+        let r = report(
+            Agent::Codex,
+            &json!({"hook_event_name": "UserPromptSubmit", "prompt": long}),
+        );
+        assert_eq!(
+            r.prompt.as_deref(),
+            Some("第 1 行\n第 2 行\n第 3 行\n第 8 行\n第 9 行\n第 10 行")
+        );
+        let short = report(
+            Agent::Codex,
+            &json!({"hook_event_name": "UserPromptSubmit", "prompt": "  只回答 OK  "}),
+        );
+        assert_eq!(short.prompt.as_deref(), Some("只回答 OK"));
+        let blank = report(
+            Agent::Codex,
+            &json!({"hook_event_name": "UserPromptSubmit", "prompt": " \n "}),
+        );
+        assert_eq!(blank.prompt, None);
     }
 }

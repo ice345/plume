@@ -168,6 +168,10 @@ pub struct Report {
     /// 這一輪最後的回覆（Stop hook 的 `last_assistant_message`）：交接的結果、交出者的摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// 使用者剛送出的指示（UserPromptSubmit hook 的 `prompt`，只留頭尾幾行）。不記下來，
+    /// 只用來找 hook 來自哪個終端：指示會出現在那個終端的畫面上。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 /// 一次工具呼叫的結果。

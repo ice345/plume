@@ -18,6 +18,8 @@ resume = ["claude", "--resume", "{session}"]
 # 全文放在選項前面：--disallowedTools 會把後面的參數都當成工具名。
 start = ["claude", "{prompt}"]
 readonly = ["--permission-mode", "default", "--disallowedTools", "Edit,Write,NotebookEdit"]
+# 錯誤印在畫面上的樣子（只看最後 30 行）：「  ⎿  API Error: 529 …」。
+error = '(?m)^\s*⎿\s+(?P<detail>API Error\b.*)$'
 
 [[rules]]
 state = "blocked"

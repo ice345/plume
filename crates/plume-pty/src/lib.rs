@@ -290,6 +290,39 @@ pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     }
 }
 
+/// 程序的父程序（macOS：`proc_pidinfo` 的 BSD 資訊；Linux：`/proc/PID/stat` 第 4 欄）。
+/// 拿不到（程序不在、不是自己的）是 None。
+pub fn process_parent(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY：info 可寫、大小正確；成功時回傳寫入的位元組數。
+        let n = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                size,
+            )
+        };
+        (n == size).then_some(info.pbi_ppid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // 「pid (comm) state ppid …」：comm 可能有空白與括號，從最後一個「)」之後數。
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = &stat[stat.rfind(')')? + 1..];
+        rest.split_whitespace().nth(1)?.parse().ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// 程序的名字（macOS：核心記的執行檔名，最多 32 個位元組；Linux：`/proc/PID/comm`）。
 pub fn process_name(pid: u32) -> Option<String> {
     #[cfg(target_os = "macos")]
@@ -484,6 +517,23 @@ mod tests {
             .unwrap();
         assert_eq!(got, here);
         assert_eq!(process_cwd(u32::MAX - 1), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn reads_the_parent_of_a_process() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        assert_eq!(process_parent(child.id()), Some(std::process::id()));
+        assert_eq!(
+            process_parent(std::process::id()),
+            Some(std::os::unix::process::parent_id())
+        );
+        assert_eq!(process_parent(u32::MAX - 1), None);
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[cfg(unix)]
