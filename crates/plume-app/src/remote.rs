@@ -235,6 +235,42 @@ impl Remote {
         }
     }
 
+    /// 並行執行（plumed 啟動以來與資料庫裡的）。
+    pub fn runs(&self) -> Result<Vec<plume_handoff::run::Run>> {
+        match self.call(Request::Runs)? {
+            Response::Runs { runs } => Ok(runs),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
+    /// 開始一次並行執行（要開 worktree：不要在 UI 執行緒呼叫）。
+    pub fn parallel(&self, spec: plume_handoff::run::RunSpec) -> Result<plume_handoff::run::Run> {
+        match self.call_within(Request::Parallel(spec), Duration::from_secs(120))? {
+            Response::Run { run } => Ok(*run),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
+    /// 採用一個 lane、清掉 worktree（要跑 git：不要在 UI 執行緒呼叫）。
+    pub fn run_act(
+        &self,
+        run: u64,
+        action: plume_ipc::RunAction,
+    ) -> Result<plume_handoff::run::Run> {
+        match self.call_within(Request::RunAct { run, action }, Duration::from_secs(120))? {
+            Response::Run { run } => Ok(*run),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
+    /// 廣播；`dry_run` 只列出收件者（真的送時要等貼上後按 Enter：不要在 UI 執行緒呼叫）。
+    pub fn broadcast(&self, spec: plume_ipc::BroadcastSpec) -> Result<Vec<plume_ipc::Delivery>> {
+        match self.call_within(Request::Broadcast(spec), Duration::from_secs(30))? {
+            Response::Broadcast { deliveries } => Ok(deliveries),
+            other => bail!("意外的回覆：{other:?}"),
+        }
+    }
+
     /// 使用者看過這個終端了（代理的「已完成」變成「空閒」）。
     pub fn seen(&self, session: u64) {
         self.send_only(Request::Seen { session });

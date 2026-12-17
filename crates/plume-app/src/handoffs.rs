@@ -4,8 +4,11 @@
 //! 任務、驗收條件、帶上什麼、權限。「預覽全文」向 plumed 要接手者會收到的全文；「送出」開單，
 //! 接手者空下來時 plumed 才送。⌘↵ 送出，Esc 關閉。交接單不取代下面的終端，也不搶走它的輸出。
 //!
-//! 「交接」分頁：新的在上面；每張寫出狀態、任務、從誰到誰、結果（粉色的引文線）或錯誤，
-//! 依狀態可以前往接手的終端、取消、重試、送出草稿。
+//! 同一張單也用來開始並行執行（M4-06）：勾選幾個代理，每個在自己的 worktree 做同一個任務。
+//!
+//! 「交接」分頁：新的在上面。並行執行在最上面，每個 lane 一列（狀態、測試、變更、用時），
+//! 可以前往、採用一個、清掉 worktree；lane 的交接不再另外列出。其餘每張交接寫出狀態、任務、
+//! 從誰到誰、結果（粉色的引文線）或錯誤，依狀態可以前往接手的終端、取消、重試、送出草稿。
 //!
 //! 交接經 plumed：Windows 的 daemon 在 M2-07，在那之前這裡用不到。
 #![cfg_attr(not(unix), allow(dead_code))]
@@ -16,7 +19,7 @@ use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
-use plume_handoff::{DiffMode, Handoff, Permission, Spec, State, Target};
+use plume_handoff::{DiffMode, Handoff, Permission, Run, RunSpec, Spec, State, Target};
 use plume_kit::field::{Field, FieldEvent};
 use plume_kit::plume_theme::{SHAPE, UiTokens, fonts};
 use plume_kit::{QuietButton, Segmented, Tone, color, hair, heading, panel_shadows};
@@ -36,8 +39,13 @@ pub struct Choice {
 pub enum SheetEvent {
     Preview(Spec),
     Send(Spec),
+    /// 並行執行模式的「開始」。
+    Parallel(RunSpec),
     Dismiss,
 }
+
+/// 並行執行能選的代理：（顯示的名字、檢測清單的名稱）。
+pub const PARALLEL_AGENTS: [(&str, &str); 2] = [("Claude Code", "claude"), ("Codex", "codex")];
 
 pub struct Sheet {
     focus: FocusHandle,
@@ -46,6 +54,10 @@ pub struct Sheet {
     from_label: SharedString,
     choices: Vec<Choice>,
     choice: usize,
+    /// 並行執行模式：勾選了哪幾個代理（[`PARALLEL_AGENTS`] 的順序）。None 是交接。
+    parallel: Option<Vec<bool>>,
+    /// 交出者的工作目錄有沒提交的變更（並行執行的 worktree 不會包含它們）。
+    pub dirty: bool,
     task: Entity<Field>,
     accept: Entity<Field>,
     permission: Permission,
@@ -72,6 +84,8 @@ pub struct Prefill {
     pub task: String,
     pub accept: String,
     pub permission: Permission,
+    /// 並行執行（不是交接）。
+    pub parallel: bool,
 }
 
 impl Prefill {
@@ -81,6 +95,7 @@ impl Prefill {
             task: "審閱這個工作目錄相對基準提交的變更".into(),
             accept: "列出錯誤、遺漏的測試與風險，各附檔案與行號；沒有問題就說沒有".into(),
             permission: Permission::ReadOnly,
+            parallel: false,
         }
     }
 
@@ -89,6 +104,17 @@ impl Prefill {
             task: String::new(),
             accept: String::new(),
             permission: Permission::ReadOnly,
+            parallel: false,
+        }
+    }
+
+    /// 並行執行：預設兩個代理都選。
+    pub fn parallel() -> Self {
+        Self {
+            task: String::new(),
+            accept: String::new(),
+            permission: Permission::Write,
+            parallel: true,
         }
     }
 }
@@ -103,8 +129,13 @@ impl Sheet {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hint = if prefill.parallel {
+            "要每個代理做什麼"
+        } else {
+            "要接手者做什麼"
+        };
         let task = cx.new(|cx| {
-            let mut f = Field::new("要接手者做什麼", cx);
+            let mut f = Field::new(hint, cx);
             if !prefill.task.is_empty() {
                 f.set_text(prefill.task.clone(), cx);
             }
@@ -144,6 +175,8 @@ impl Sheet {
             from_label: from_label.into(),
             choices,
             choice,
+            parallel: prefill.parallel.then(|| vec![true; PARALLEL_AGENTS.len()]),
+            dirty: false,
             task,
             accept,
             permission: prefill.permission,
@@ -188,8 +221,39 @@ impl Sheet {
         }
     }
 
+    /// 並行執行模式時的內容：至少一個代理、要寫任務。
+    pub fn run_spec(&self, cx: &App) -> Option<RunSpec> {
+        let picked = self.parallel.as_ref()?;
+        Some(RunSpec {
+            from: self.from,
+            agents: PARALLEL_AGENTS
+                .iter()
+                .zip(picked)
+                .filter(|(_, on)| **on)
+                .map(|((_, name), _)| (*name).to_owned())
+                .collect(),
+            task: self.task.read(cx).text().trim().to_owned(),
+            acceptance: self.accept.read(cx).text().trim().to_owned(),
+        })
+    }
+
     fn send(&mut self, cx: &mut Context<Self>) {
         if self.sending {
+            return;
+        }
+        if let Some(spec) = self.run_spec(cx) {
+            self.error = if spec.agents.is_empty() {
+                Some("至少選一個代理".into())
+            } else if spec.task.is_empty() {
+                Some("要寫任務".into())
+            } else {
+                None
+            };
+            if self.error.is_none() {
+                self.sending = true;
+                cx.emit(SheetEvent::Parallel(spec));
+            }
+            cx.notify();
             return;
         }
         if let Some(spec) = self.valid(cx) {
@@ -226,7 +290,11 @@ impl Sheet {
         cx.notify();
     }
 
-    fn row(t: &UiTokens, label: &'static str, body: impl IntoElement) -> impl IntoElement {
+    pub(crate) fn row(
+        t: &UiTokens,
+        label: &'static str,
+        body: impl IntoElement,
+    ) -> impl IntoElement {
         div()
             .flex()
             .items_center()
@@ -267,6 +335,27 @@ impl Render for Sheet {
             self.choice,
         )
         .on_select(set(Rc::new(|s, i| s.choice = i)));
+        let parallel = self.parallel.is_some();
+        // 並行執行：代理可以選好幾個，點一下切換。
+        let lanes = self.parallel.as_ref().map(|picked| {
+            Segmented::new(
+                "parallel-agents",
+                PARALLEL_AGENTS.map(|(label, _)| label),
+                0,
+            )
+            .chosen(
+                picked
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, on)| **on)
+                    .map(|(i, _)| i),
+            )
+            .on_select(set(Rc::new(|s, i| {
+                if let Some(on) = s.parallel.as_mut().and_then(|p| p.get_mut(i)) {
+                    *on = !*on;
+                }
+            })))
+        });
         let diff = Segmented::new(
             "handoff-diff",
             ["不帶變更", "檔案清單", "完整 diff"],
@@ -341,23 +430,29 @@ impl Render for Sheet {
                     })
                     .when(self.error.is_none(), |d| {
                         d.text_color(color(c.ink_soft))
-                            .child("接手者空下來時才送；做完時它的回覆寫回交接單")
+                            .child(match (parallel, self.dirty) {
+                                (true, true) => "沒提交的變更不會帶進 worktree（從目前的提交開出）",
+                                (true, false) => "各自一個 worktree；做完在「交接」分頁比較、採用",
+                                _ => "接手者空下來時才送；做完時它的回覆寫回交接單",
+                            })
                     }),
             )
-            .child(
-                QuietButton::new(
-                    "handoff-preview-btn",
-                    if self.previewing {
-                        "預覽中…"
-                    } else {
-                        "預覽全文"
-                    },
+            .when(!parallel, |d| {
+                d.child(
+                    QuietButton::new(
+                        "handoff-preview-btn",
+                        if self.previewing {
+                            "預覽中…"
+                        } else {
+                            "預覽全文"
+                        },
+                    )
+                    .ghost()
+                    .on_click(move |_, _, cx| {
+                        p_this.update(cx, |s, cx| s.preview(cx)).ok();
+                    }),
                 )
-                .ghost()
-                .on_click(move |_, _, cx| {
-                    p_this.update(cx, |s, cx| s.preview(cx)).ok();
-                }),
-            )
+            })
             .child(
                 QuietButton::new("handoff-cancel", "取消")
                     .ghost()
@@ -369,10 +464,11 @@ impl Render for Sheet {
             .child(
                 QuietButton::new(
                     "handoff-send",
-                    if self.sending {
-                        "送出中…"
-                    } else {
-                        "送出"
+                    match (self.sending, parallel) {
+                        (true, true) => "開 worktree 中…",
+                        (true, false) => "送出中…",
+                        (false, true) => "開始",
+                        (false, false) => "送出",
                     },
                 )
                 .keys("⌘↵")
@@ -405,12 +501,24 @@ impl Render for Sheet {
                     .items_baseline()
                     .justify_between()
                     .mb(px(8.0))
-                    .child(heading(t, "交接單", 18.0))
+                    .child(heading(
+                        t,
+                        if parallel {
+                            "並行執行"
+                        } else {
+                            "交接單"
+                        },
+                        18.0,
+                    ))
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(color(c.ink_soft))
-                            .child("交給另一個代理，不用複製貼上"),
+                            .child(if parallel {
+                                "同一個任務交給幾個代理，做完比較"
+                            } else {
+                                "交給另一個代理，不用複製貼上"
+                            }),
                     ),
             )
             .child(Self::row(
@@ -424,15 +532,20 @@ impl Render for Sheet {
                     .text_ellipsis()
                     .child(self.from_label.clone()),
             ))
-            .child(Self::row(t, "交給", to))
+            .map(|d| match lanes {
+                Some(lanes) => d.child(Self::row(t, "代理", lanes)),
+                None => d.child(Self::row(t, "交給", to)),
+            })
             .child(Self::row(t, "任務", field(&self.task)))
             .child(Self::row(t, "驗收", field(&self.accept)))
-            .child(Self::row(
-                t,
-                "帶上",
-                div().flex().gap(px(8.0)).child(diff).child(summary),
-            ))
-            .child(Self::row(t, "權限", permission))
+            .when(!parallel, |d| {
+                d.child(Self::row(
+                    t,
+                    "帶上",
+                    div().flex().gap(px(8.0)).child(diff).child(summary),
+                ))
+                .child(Self::row(t, "權限", permission))
+            })
             .children(preview)
             .child(footer)
     }
@@ -482,18 +595,290 @@ pub enum CardAction {
     Retry,
 }
 
+/// 並行執行卡片上的動作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunCardAction {
+    /// 前往這個 lane 的終端。
+    Go(usize),
+    /// 採用這個 lane。
+    Adopt(usize),
+    /// 清掉 worktree 與分支（還沒採用任何一個時先問一次）。
+    Clean,
+    /// 確定清掉（還沒採用）。
+    ConfirmClean,
+    /// 不清了。
+    KeepClean,
+}
+
 type OnAction = Rc<dyn Fn(u64, CardAction, &mut Window, &mut App)>;
+type OnRun = Rc<dyn Fn(u64, RunCardAction, &mut Window, &mut App)>;
 pub type OnNew = Rc<dyn Fn(&mut Window, &mut App)>;
 type Setter = Rc<dyn Fn(&mut Sheet, usize)>;
 
-/// 「交接」分頁：新的在上面。
+/// 並行執行的狀態：清掉了、採用了哪個、還在做、做完了。
+fn run_status(r: &Run) -> (String, Tone) {
+    if r.cleaned {
+        ("已清掉".into(), Tone::Quiet)
+    } else if let Some(l) = r.adopted.and_then(|i| r.lanes.get(i)) {
+        (format!("採用了 {}", l.name), Tone::Quiet)
+    } else if r.lanes.iter().any(|l| l.state.active()) {
+        ("進行中".into(), Tone::Now)
+    } else {
+        ("做完了，選一個採用".into(), Tone::Now)
+    }
+}
+
+/// lane 的測試、變更、用時：「測試 3/3 · 2 個檔案 · +13 −3 · 6 分 12 秒」。
+pub fn lane_meta(l: &plume_handoff::Lane) -> String {
+    let mut parts = Vec::new();
+    if let Some(t) = l.tests {
+        parts.push(format!("測試 {}/{}", t.passed, t.total));
+    }
+    parts.push(match &l.stat {
+        Some(s) if s.files == 0 => "沒有變更".into(),
+        Some(s) => s.to_string(),
+        None if l.state.finished() => "變更不明".into(),
+        None => "還在做".into(),
+    });
+    if let Some(ms) = l.took {
+        parts.push(plume_handoff::run::duration(ms));
+    }
+    parts.join(" · ")
+}
+
+/// 一次並行執行：每個 lane 一列，可以前往、採用；做完後清掉 worktree。
+fn render_run(
+    r: &Run,
+    handoffs: &[&Handoff],
+    confirm_clean: bool,
+    t: &UiTokens,
+    on_run: &OnRun,
+) -> impl IntoElement {
+    let c = t.color;
+    let id = r.id;
+    let button = |a: RunCardAction, key: String, label: &'static str, primary: bool| {
+        let on_run = on_run.clone();
+        let b = QuietButton::new(SharedString::from(format!("run-{id}-{key}")), label);
+        let b = if primary { b } else { b.ghost() };
+        b.on_click(move |_, w, cx| on_run(id, a, w, cx))
+    };
+    let (status, status_tone) = run_status(r);
+    let base = &r.base[..r.base.len().min(7)];
+    let mut meta = format!("終端 {} · 基準 {base}", r.from.session);
+    if let Some(b) = &r.branch {
+        meta.push_str(&format!("（{b}）"));
+    }
+    let lanes = r.lanes.iter().enumerate().map(|(i, l)| {
+        let to_session = handoffs
+            .iter()
+            .find(|h| h.id == l.handoff)
+            .and_then(|h| h.to_session);
+        let adopted = r.adopted == Some(i);
+        let can_adopt = r.adopted.is_none()
+            && !r.cleaned
+            && l.state.finished()
+            && l.stat.as_ref().is_none_or(|s| s.files > 0);
+        let mut actions = Vec::new();
+        if to_session.is_some() && !matches!(l.state, State::Queued) {
+            actions.push(button(
+                RunCardAction::Go(i),
+                format!("go-{i}"),
+                "前往",
+                false,
+            ));
+        }
+        if can_adopt {
+            actions.push(button(
+                RunCardAction::Adopt(i),
+                format!("adopt-{i}"),
+                "採用",
+                true,
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .when(i > 0, |d| d.pt(px(8.0)).border_t_1().border_color(hair(t)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_h(px(30.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(color(if adopted { c.voice_a } else { c.ink_body }))
+                            .child(if adopted {
+                                format!("✓ {}", l.name)
+                            } else {
+                                l.name.clone()
+                            }),
+                    )
+                    .child(plume_kit::status_text(t, l.state.name(), tone(l.state)))
+                    .child(div().flex_1())
+                    .children(actions),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(color(c.ink_soft))
+                    .child(lane_meta(l)),
+            )
+            .children(l.error.clone().map(|e| {
+                div()
+                    .text_size(px(12.0))
+                    .line_height(px(18.0))
+                    .text_color(color(c.state_error))
+                    .child(e)
+            }))
+            .children(l.result.clone().map(|res| {
+                div()
+                    .mt(px(4.0))
+                    .pl(px(8.0))
+                    .border_l_2()
+                    .border_color(color(c.voice_b))
+                    .text_size(px(12.0))
+                    .line_height(px(18.0))
+                    .text_color(color(c.ink_body))
+                    .child(clip_lines(&res, 3))
+            }))
+    });
+    let footer = if r.cleaned || !r.finished() {
+        None
+    } else if confirm_clean {
+        Some(
+            div()
+                .mt(px(10.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .line_height(px(18.0))
+                        .text_color(color(c.state_error))
+                        .child("還沒採用任何一個：清掉會丟掉每個 lane 的變更與分支。"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(button(
+                            RunCardAction::ConfirmClean,
+                            "confirm".into(),
+                            "確定清掉",
+                            true,
+                        ))
+                        .child(button(
+                            RunCardAction::KeepClean,
+                            "keep".into(),
+                            "算了",
+                            false,
+                        )),
+                ),
+        )
+    } else {
+        Some(div().mt(px(10.0)).flex().child(button(
+            RunCardAction::Clean,
+            "clean".into(),
+            "清掉 worktree",
+            false,
+        )))
+    };
+    div()
+        .id(("run-card", id))
+        .px(px(16.0))
+        .py(px(12.0))
+        .border_b_1()
+        .border_color(hair(t))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .font_family(fonts::MONO)
+                        .text_size(px(12.0))
+                        .text_color(color(c.ink_soft))
+                        .child(r.label()),
+                )
+                .child(plume_kit::status_text(t, status, status_tone))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(color(c.ink_soft))
+                        .child("並行執行"),
+                ),
+        )
+        .child(
+            div()
+                .mt(px(4.0))
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color(c.ink_body))
+                .child(r.task.lines().next().unwrap_or("").to_owned()),
+        )
+        .child(
+            div()
+                .mt(px(2.0))
+                .text_size(px(12.0))
+                .text_color(color(c.ink_soft))
+                .child(meta),
+        )
+        // 「原本的工作目錄有沒提交的變更」：採用或清掉之後就不用再提醒。
+        .children(
+            r.note
+                .clone()
+                .filter(|_| r.adopted.is_none() && !r.cleaned)
+                .map(|n| {
+                    div()
+                        .mt(px(2.0))
+                        .text_size(px(12.0))
+                        .line_height(px(18.0))
+                        .text_color(color(c.ink_soft))
+                        .child(format!("注意：{n}"))
+                }),
+        )
+        .child(
+            div()
+                .mt(px(8.0))
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(SHAPE.radius_control))
+                .bg(color(c.surface_glass))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .children(lanes),
+        )
+        .children(footer)
+}
+
+/// 「交接」分頁：並行執行在上面，其餘的交接新的在上面（lane 的交接只在並行執行裡出現）。
+#[allow(clippy::too_many_arguments)]
 pub fn render_list(
-    list: &[&Handoff],
+    all: &[&Handoff],
+    runs: &[&Run],
+    confirm_clean: Option<u64>,
     t: &UiTokens,
     on_new: OnNew,
     on_action: OnAction,
+    on_run: OnRun,
 ) -> AnyElement {
     let c = t.color;
+    let list: Vec<&Handoff> = all.iter().copied().filter(|h| h.run.is_none()).collect();
+    let mut summary = Vec::new();
+    if !list.is_empty() {
+        summary.push(format!("{} 張交接單", list.len()));
+    }
+    if !runs.is_empty() {
+        summary.push(format!("{} 次並行執行", runs.len()));
+    }
+    let empty = summary.is_empty();
     let head = div()
         .flex()
         .items_center()
@@ -506,10 +891,10 @@ pub fn render_list(
             div()
                 .text_size(px(13.0))
                 .text_color(color(c.ink_soft))
-                .child(if list.is_empty() {
+                .child(if empty {
                     "還沒有交接".to_string()
                 } else {
-                    format!("{} 張交接單", list.len())
+                    summary.join(" · ")
                 }),
         )
         .child(
@@ -616,8 +1001,12 @@ pub fn render_list(
                 .flex_col()
                 .flex_1()
                 .overflow_y_scroll()
+                .children(
+                    runs.iter()
+                        .map(|r| render_run(r, all, confirm_clean == Some(r.id), t, &on_run)),
+                )
                 .children(cards)
-                .when(list.is_empty(), |d| {
+                .when(empty, |d| {
                     d.child(
                         div()
                             .p(px(16.0))
@@ -664,5 +1053,40 @@ mod tests {
         );
         assert_eq!(clip_lines("a\nb\nc", 2), "a\nb\n…");
         assert_eq!(clip_lines("a\nb", 2), "a\nb");
+    }
+
+    #[test]
+    fn runs_say_what_to_do_next() {
+        let mut r: Run = serde_json::from_value(serde_json::json!({
+            "id": 2,
+            "from": {"session": 1},
+            "task": "實作分頁 API",
+            "root": "/r",
+            "base": "1a2b3c4d5e",
+            "lanes": [
+                {"name": "claude", "agent": "claude", "handoff": 5, "worktree": "/w/a",
+                 "branch": "plume/p-2-claude", "state": "done",
+                 "stat": {"files": 2, "insertions": 13, "deletions": 3},
+                 "tests": {"passed": 3, "total": 3}, "took": 372000},
+                {"name": "codex", "agent": "codex", "handoff": 6, "worktree": "/w/b",
+                 "branch": "plume/p-2-codex", "state": "running"}
+            ],
+            "created": 0,
+            "updated": 0
+        }))
+        .unwrap();
+        assert_eq!(
+            lane_meta(&r.lanes[0]),
+            "測試 3/3 · 2 個檔案 · +13 −3 · 6 分 12 秒"
+        );
+        assert_eq!(lane_meta(&r.lanes[1]), "還在做");
+        assert_eq!(run_status(&r).0, "進行中");
+        r.lanes[1].state = State::Failed;
+        assert_eq!(lane_meta(&r.lanes[1]), "變更不明");
+        assert_eq!(run_status(&r).0, "做完了，選一個採用");
+        r.adopted = Some(0);
+        assert_eq!(run_status(&r).0, "採用了 claude");
+        r.cleaned = true;
+        assert_eq!(run_status(&r).0, "已清掉");
     }
 }

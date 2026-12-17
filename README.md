@@ -99,12 +99,17 @@ plume parallel adopt p-1 codex                               # 把 codex 的變�
 plume parallel clean p-1                                     # 拿掉 worktree 與分支
 ```
 
+在 Plume 裡：命令面板的「並行執行…」勾選代理、寫任務；「交接」分頁最上面每個代理一列（狀態、測試、變更、用時、它的回覆），
+可以前往它的終端、採用一個、清掉 worktree（還沒採用就清掉會再問一次）。
+
 廣播：同一句話貼給每個有代理的終端（先列出收件者確認；不送給 shell 與在等你回答的代理；記進審計日誌）。
 
 ```sh
 plume tutti 等 main rebase 完再繼續           # 列出收件者，確認後送出
 plume broadcast --agent codex --yes 先停下來  # 代理或腳本呼叫時加 --yes
 ```
+
+在 Plume 裡：命令面板的「廣播…」，寫內容、選所有代理或只給 Claude Code / Codex，下面列出誰會收到、誰不送與原因，⌘↵ 送出。
 `PLUME_NOTIFY=dock` 只用 Dock、`off` 都不要。
 daemon 重啟前還在跑的代理：終端待續時寫著「Enter 接回 claude」，重新開始時在代理的工作目錄執行 `claude --resume <會話>`
 （Codex 是 `codex resume <會話>`），代理結束後回到原來的 shell。代理正常結束的終端照原樣重新開始。打包成 .app 之前，橫幅經 `osascript` 送出（通知中心記在「工序指令編寫程式」名下）。

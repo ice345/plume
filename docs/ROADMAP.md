@@ -7,8 +7,8 @@
 
 | | |
 |---|---|
-| 目前階段 | **M4 交接、Worktree、Diff** |
-| 下一個關卡 | M4 收尾：並行執行的比較與廣播確認放進 GUI；之後 M5 |
+| 目前階段 | **M5 打磨與打包** |
+| 下一個關卡 | M5 驗收：新使用者 5 分鐘內跑起兩個代理並完成一次交接 |
 | 平臺 | macOS 先發佈；Windows 從第一週起編譯與無頭測試 |
 | 授權 | 免費、閉源；所有 crate `publish = false` |
 
@@ -184,13 +184,13 @@ M3-04：計劃來自 TodoWrite 的 todos 與 Codex 的 update_plan（完成幾�
 | M4-03 | 交接領域模型與狀態機：Draft → Queued → Sent → Running → Done / Failed / Cancelled | [x] |
 | M4-04 | 交接單 UI：預覽、排隊、取消、重試、去重（同 `from` + 同 `head`）、結果寫回 | [x] |
 | M4-05 | 唯讀交接：以接手代理的唯讀模式啟動 | [x] |
-| M4-06 | 並行執行：多代理、各自 worktree；完成後比較測試、變更、用時；採用一個 | [x] CLI；GUI 待補 |
+| M4-06 | 並行執行：多代理、各自 worktree；完成後比較測試、變更、用時；採用一個 | [x] |
 | M4-07 | 廣播：收件者確認；審計日誌 | [x] |
 | M4-08 | CLI：`handoff` / `parallel` / `broadcast`（別名 `cue` / `divisi` / `tutti`） | [x] |
 
 **驗收**：一條 Claude Code → Codex 審閱鏈不靠複製貼上就能跑完；並行執行後能比較並採用一個結果。
 
-M4 驗收：審閱鏈 ✓（2026-12-17，真的 Claude Code 與 Codex，見下面）；並行執行後比較並採用 ✓（CLI，假的代理端到端與整合測試）。GUI 還缺並行執行的比較與廣播的確認。
+M4 驗收：審閱鏈 ✓（2026-12-17，真的 Claude Code 與 Codex，見下面）；並行執行後比較並採用 ✓（CLI 與 GUI，假的代理端到端與整合測試）。M4 完成。
 
 M4-01：新 crate `plume-git`，經 git 命令列（不連結 libgit2：使用者的 git 設定、hook、大檔案外掛都照常）。每次都帶 `--no-optional-locks`（不和使用者自己的 git 搶 index 鎖）、`core.quotepath=off`、關掉顏色與會改變輸出格式的設定，環境 `LC_ALL=C`、`GIT_TERMINAL_PROMPT=0`，不繼承 `GIT_DIR` 之類。「變更」是工作目錄相對 HEAD（還沒有提交時相對空的樹）：已追蹤的用 `diff --name-status` 與 `--numstat`（偵測改名），加上沒被忽略的未追蹤檔案（自己數行數；超過 4 MiB 或前 8000 位元組有 NUL 當成二進位）。diff 解析成區塊與行（舊、新行號），超過 2 萬行截斷。worktree：列出（`--porcelain -z`）、建立（分支名先用 `check-ref-format` 檢查、不接受 `-` 開頭）、移除。plumed：每個終端的目錄是 代理報的工作目錄 > 前景程序的工作目錄 > shell 的 > 開終端時的（`plume_pty::process_cwd`：macOS `proc_pidinfo`、Linux `/proc`）；目錄 → 倉庫快取 10 秒。輸出停下來、代理做完一步或狀態變了就標成該算，每秒的 ticker 隔至少 1.5 秒才算一次（代理連續改檔案時不會一直跑 git），在倉庫裡的終端每 30 秒也算一次；摘要（工作目錄、分支、檔案數、增刪行數）或指紋（每個變更檔案的修改時間與大小，行數沒變、內容變了也算）變了就發 `Event::Git`。協議版本 5：`Changes`、`Diff`（路徑必須是工作目錄裡的相對路徑），兩者在 spawn_blocking 裡跑、不擋住連線；`plume ls --json` 帶摘要。CLI：`plume changes [ID] [--json]`、`plume diff [ID] PATH [--json]`（在 Plume 的終端裡可以省略 ID）。
 
@@ -206,9 +206,9 @@ M4-05 與審閱鏈（2026-12-17，使用者同意，用暫存的示範倉庫；C
 - 終端的前景程序名只在 pid 改變時讀一次：shell fork 之後、exec 代理之前讀到的還是 shell 名字，之後一直認不出代理。改為每次輪詢都重讀。
 另外 Codex 把 `Interrupt`、`SessionEnd` 的 hook 逾時截短成 3 秒並在啟動時警告，`integrate codex` 寫的逾時照它的上限。
 
-M4-06：並行執行 `p-N`：同一個任務交給幾個代理（最多 6 個，同一個代理可以出現兩次：`claude`、`claude-2`）。在來源終端的倉庫裡，從目前的提交為每個代理開一個 worktree（`<倉庫>/.plume/worktrees/p-N-<名稱>`，分支 `plume/p-N-<名稱>`；`/.plume/` 加進倉庫本機的 `info/exclude`，不出現在變更裡；終端在子目錄時 lane 也從同一個子目錄開始），每個是一張交給新代理、可以修改檔案的交接——送出、推進、結果、重試都沿用交接；lane 之間不去重。全文說明這是並行執行、還交給了誰、分支只給它用、不要切換分支或 push、可以提交也可以不提交。原本的工作目錄有沒提交的變更時開始就說：worktree 不包含它們。lane 結束後量它相對基準提交的所有變更（代理自己提交了也算），記下代理回報的測試與用時；比較表一列一個 lane。採用：把那個 worktree 相對基準提交的變更（含新檔案、二進位）先 `git apply --check`，套得上才套到原本的工作目錄（只改檔案，不動 index）；套不上就什麼都不改，說出分支與位置讓人自己合併。清掉：拿掉 worktree 與分支（還沒採用任何一個時要 `--force`；還有 lane 在進行時不清）。存在資料庫第 4 版的 `runs`；協議版本 7：`Parallel`、`Runs`、`RunAct`、`Event::Run`。CLI：`plume parallel`（別名 `divisi`）`[ID] TASK... [--agents claude,codex] [--accept] [--wait]`、`plume parallel ls | show p-N | adopt p-N LANE | clean p-N [--force]`。測試：假的代理在各自的 worktree 改檔案，量到的變更與測試正確；原本的工作目錄改了同一個檔案時採用被拒絕、什麼都沒改；放掉之後採用成功；清掉後 `.plume` 與分支都不在；daemon 重啟後還在。CLI 端到端用假的 claude / codex（PATH 最前面、非登入 shell，不會開到真的代理）跑過。GUI 還沒有並行執行的比較（lane 以交接出現在「交接」分頁）。
+M4-06：並行執行 `p-N`：同一個任務交給幾個代理（最多 6 個，同一個代理可以出現兩次：`claude`、`claude-2`）。在來源終端的倉庫裡，從目前的提交為每個代理開一個 worktree（`<倉庫>/.plume/worktrees/p-N-<名稱>`，分支 `plume/p-N-<名稱>`；`/.plume/` 加進倉庫本機的 `info/exclude`，不出現在變更裡；終端在子目錄時 lane 也從同一個子目錄開始），每個是一張交給新代理、可以修改檔案的交接——送出、推進、結果、重試都沿用交接；lane 之間不去重。全文說明這是並行執行、還交給了誰、分支只給它用、不要切換分支或 push、可以提交也可以不提交。原本的工作目錄有沒提交的變更時開始就說：worktree 不包含它們。lane 結束後量它相對基準提交的所有變更（代理自己提交了也算），記下代理回報的測試與用時；比較表一列一個 lane。採用：把那個 worktree 相對基準提交的變更（含新檔案、二進位）先 `git apply --check`，套得上才套到原本的工作目錄（只改檔案，不動 index）；套不上就什麼都不改，說出分支與位置讓人自己合併。清掉：拿掉 worktree 與分支（還沒採用任何一個時要 `--force`；還有 lane 在進行時不清）。存在資料庫第 4 版的 `runs`；協議版本 7：`Parallel`、`Runs`、`RunAct`、`Event::Run`。CLI：`plume parallel`（別名 `divisi`）`[ID] TASK... [--agents claude,codex] [--accept] [--wait]`、`plume parallel ls | show p-N | adopt p-N LANE | clean p-N [--force]`。測試：假的代理在各自的 worktree 改檔案，量到的變更與測試正確；原本的工作目錄改了同一個檔案時採用被拒絕、什麼都沒改；放掉之後採用成功；清掉後 `.plume` 與分支都不在；daemon 重啟後還在。CLI 端到端用假的 claude / codex（PATH 最前面、非登入 shell，不會開到真的代理）跑過。GUI（2026-12-17）：命令面板的「並行執行…」用同一張交接單（勾選代理，沒有帶上與權限：lane 一定可以修改；交出者有沒提交的變更時先提醒 worktree 不包含它們）；「交接」分頁最上面是並行執行，每個 lane 一列：狀態、測試、變更、用時、回覆的前三行、錯誤，可以前往、採用（做完、有變更、還沒採用時），做完後「清掉 worktree」（還沒採用時先在卡片上確認一次）；lane 的交接不再另外列出，分頁標題的數字把一次並行執行算一個。plumed 的 `Event::Run` 即時更新（CLI 採用或清掉時 GUI 跟著變）。截圖確認：比較、採用後、清掉後、並行執行單。
 
-M4-07：廣播：同一句話貼給幾個終端裡的代理並按 Enter（bracketed paste，和交接一樣拿掉控制字元），開頭寫明 `[Plume 廣播 · 終端 N 的 claude]`。收件者是指名的終端，或所有有代理的終端（可以只限某個代理），不含發的人自己。不送：沒有代理的終端（貼進 shell 會被當成命令執行）、在等你回答的代理（貼上會回答對話框）、待續或已經結束的終端；在工作的代理照送（Claude Code 與 Codex 會排在這一輪之後）。`dry_run` 只列出收件者與會不會送。CLI 先列出確認（`送出？[y/N]`）；不在終端機裡（代理、腳本）時不問，要加 `--yes`，沒加就列出收件者、以用法錯誤結束。每次真的送出都在審計日誌（socket 旁的 `audit.log`）記一筆：誰發的、內容（前 2000 字）、送了誰、沒送誰與原因。協議版本 8：`Broadcast`。CLI：`plume broadcast`（別名 `tutti`）`[--to ID,ID] [--agent NAME] [--yes] [--dry-run] [--json] TEXT...`。GUI 的廣播確認（浮在上面）還沒有。
+M4-07：廣播：同一句話貼給幾個終端裡的代理並按 Enter（bracketed paste，和交接一樣拿掉控制字元），開頭寫明 `[Plume 廣播 · 終端 N 的 claude]`。收件者是指名的終端，或所有有代理的終端（可以只限某個代理），不含發的人自己。不送：沒有代理的終端（貼進 shell 會被當成命令執行）、在等你回答的代理（貼上會回答對話框）、待續或已經結束的終端；在工作的代理照送（Claude Code 與 Codex 會排在這一輪之後）。`dry_run` 只列出收件者與會不會送。CLI 先列出確認（`送出？[y/N]`）；不在終端機裡（代理、腳本）時不問，要加 `--yes`，沒加就列出收件者、以用法錯誤結束。每次真的送出都在審計日誌（socket 旁的 `audit.log`）記一筆：誰發的、內容（前 2000 字）、送了誰、沒送誰與原因。協議版本 8：`Broadcast`。CLI：`plume broadcast`（別名 `tutti`）`[--to ID,ID] [--agent NAME] [--yes] [--dry-run] [--json] TEXT...`。GUI（2026-12-17）：命令面板的「廣播…」浮在終端區上面（和交接單一樣 ⌘↵ 送出、Esc 關閉）：內容、收件（所有代理 / Claude Code / Codex），打開時與換收件時用 `dry_run` 列出誰會收到、誰不送與原因，送出鈕寫明送給幾個；送完提示列寫出送給了誰。只看收件者時可以還沒有內容（plumed 只在真的送時要求內容）。
 
 
 ---
@@ -284,4 +284,5 @@ M4-07：廣播：同一句話貼給幾個終端裡的代理並按 Enter（bracke
 - 實測找到三個問題並修正（都有回歸測試）：Codex 在共用背景服務裡跑 hook，環境不是終端的——改由 plumed 認出回報來自哪個終端（協議版本 9）；只靠畫面時「工作中 → 閒著」的閃動讓交接失敗——改成閒著超過 20 秒才失敗、原因取畫面上的錯誤；前景程序名在 exec 之前讀到 shell 之後就不再更新。
 - `plume integrate codex` 的命令與逾時變了：之前裝過的要重新執行並在 Codex 裡重新信任 hook。
 - 交接單與命令面板的底改為不透明（98% 時後面的字會透出來）。
+- M4-06、M4-07 的 GUI：並行執行（命令面板「並行執行…」、「交接」分頁的比較、採用、清掉）與廣播的確認（命令面板「廣播…」）。M4 完成，進入 M5。
 - 已知、還沒修：Codex 的 shell 工具裡執行的 `plume` 也拿到背景服務的舊 `PLUME_TERMINAL`（例如不給 ID 的 `plume cue`）；在終端裡的 tmux 跑 Codex 時只能靠會話 ID 與畫面對上；Codex 啟動時的更新、資料夾信任、hook 審查對話框會卡住「交給新的 Codex」。

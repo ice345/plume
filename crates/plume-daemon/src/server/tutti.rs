@@ -21,7 +21,8 @@ impl State {
     /// 廣播（阻塞：貼上後等一下再按 Enter）。
     pub(super) fn broadcast(self: &Arc<Self>, spec: BroadcastSpec) -> Result<Response> {
         let text = spec.text.trim();
-        if text.is_empty() {
+        // 只看收件者（GUI 在寫內容之前就列出來）時可以還沒有內容。
+        if text.is_empty() && !spec.dry_run {
             bail!("廣播要寫內容");
         }
         if text.chars().count() > MAX_TEXT {

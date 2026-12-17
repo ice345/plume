@@ -56,7 +56,9 @@ actions!(
         OpenPalette,
         GoToRequest,
         OpenHandoff,
-        ReviewHandoff
+        ReviewHandoff,
+        StartParallel,
+        OpenBroadcast
     ]
 );
 
@@ -142,6 +144,18 @@ fn commands(cx: &App) -> Vec<Command> {
             "代理",
             "交給另一個代理審閱",
             "review handoff cue codex claude 審閱 唯讀",
+        ),
+        c(
+            "plume::StartParallel",
+            "代理",
+            "並行執行…",
+            "parallel divisi worktree 並行 比較 採用",
+        ),
+        c(
+            "plume::OpenBroadcast",
+            "代理",
+            "廣播…",
+            "broadcast tutti 廣播 所有代理 告訴",
         ),
         c(
             "plume::GoToRequest",
@@ -358,10 +372,16 @@ pub struct Workbench {
     palette: Option<(Entity<Palette>, Subscription)>,
     /// 打開的交接單（M4-04）。
     sheet: Option<(Entity<crate::handoffs::Sheet>, Subscription)>,
+    /// 打開的廣播（M4-07）。
+    tutti: Option<(Entity<crate::tutti::Tutti>, Subscription)>,
     /// 交接單（plumed 送來的；依 ID）。
     handoffs: std::collections::BTreeMap<u64, plume_handoff::Handoff>,
-    /// `PLUME_SHOW=handoffs|sheet|review|preview`：打開時切到「交接」分頁、打開交接單、
-    /// 打開審閱的交接單並預覽全文（截圖用，不必送按鍵）。
+    /// 並行執行（plumed 送來的；依 ID）。
+    runs: std::collections::BTreeMap<u64, plume_handoff::Run>,
+    /// 等使用者確認清掉的並行執行（還沒採用任何一個）。
+    confirm_clean: Option<u64>,
+    /// `PLUME_SHOW=handoffs|sheet|review|preview|parallel|tutti`：打開時切到「交接」分頁、打開交接單、
+    /// 打開審閱的交接單並預覽全文、打開並行執行、打開廣播（截圖用，不必送按鍵）。
     #[cfg_attr(not(unix), allow(dead_code))]
     show: Option<String>,
     /// 目前套用的設定、設定檔的修改時間、寫錯的項目（顯示在狀態列）。
@@ -438,7 +458,10 @@ impl Workbench {
             row_weights: Vec::new(),
             palette: None,
             sheet: None,
+            tutti: None,
             handoffs: Default::default(),
+            runs: Default::default(),
+            confirm_clean: None,
             show: std::env::var("PLUME_SHOW").ok(),
             config: plume_config::Config::default(),
             config_stamp: None,
@@ -661,8 +684,15 @@ impl Workbench {
         {
             self.handoffs = list.into_iter().map(|h| (h.id, h)).collect();
         }
+        if let Backend::Daemon(r) = &self.spawner.backend
+            && let Ok(list) = r.runs()
+        {
+            self.runs = list.into_iter().map(|r| (r.id, r)).collect();
+        }
         match self.show.take().as_deref() {
             Some("handoffs") => self.inspector_tab = 1,
+            Some("parallel") => self.open_sheet(crate::handoffs::Prefill::parallel(), window, cx),
+            Some("tutti") => self.open_tutti(window, cx),
             Some("sheet") => self.open_sheet(crate::handoffs::Prefill::blank(), window, cx),
             Some("review") => self.open_sheet(crate::handoffs::Prefill::review(), window, cx),
             Some("preview") => {
@@ -678,6 +708,16 @@ impl Workbench {
                 if let plume_ipc::Event::Handoff { handoff } = ev {
                     let alive = this.update(cx, |wb: &mut Workbench, cx| {
                         wb.handoffs.insert(handoff.id, *handoff);
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                if let plume_ipc::Event::Run { run } = ev {
+                    let alive = this.update(cx, |wb: &mut Workbench, cx| {
+                        wb.runs.insert(run.id, *run);
                         cx.notify();
                     });
                     if alive.is_err() {
@@ -1034,6 +1074,7 @@ impl Workbench {
     ) {
         use crate::handoffs::{Choice, Sheet, SheetEvent};
         use plume_handoff::Target;
+        self.tutti = None;
         if !matches!(self.spawner.backend, Backend::Local(_))
             && let Some(from) = self.focused_session(cx)
         {
@@ -1072,8 +1113,12 @@ impl Workbench {
                 Target::New { agent } => from_agent.as_deref() != Some(agent.as_str()),
             };
             let choice = choices.iter().position(other).unwrap_or(0);
-            let sheet =
-                cx.new(|cx| Sheet::new(from, from_label, choices, choice, prefill, window, cx));
+            let dirty = self.git_stats.get(&from).is_some_and(|st| st.files > 0);
+            let sheet = cx.new(|cx| {
+                let mut s = Sheet::new(from, from_label, choices, choice, prefill, window, cx);
+                s.dirty = dirty;
+                s
+            });
             let sub = cx.subscribe_in(
                 &sheet,
                 window,
@@ -1083,6 +1128,9 @@ impl Workbench {
                         this.preview_handoff(sheet.clone(), spec.clone(), cx)
                     }
                     SheetEvent::Send(spec) => this.send_handoff(sheet.clone(), spec.clone(), cx),
+                    SheetEvent::Parallel(spec) => {
+                        this.start_parallel(sheet.clone(), spec.clone(), cx)
+                    }
                 },
             );
             window.focus(&sheet.focus_handle(cx), cx);
@@ -1091,8 +1139,116 @@ impl Workbench {
         }
     }
 
+    /// 打開廣播：從焦點的終端發（不送給它自己），先列出收件者。
+    fn open_tutti(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::tutti::{Tutti, TuttiEvent};
+        if matches!(self.spawner.backend, Backend::Local(_)) {
+            return;
+        }
+        self.sheet = None;
+        let from = self.focused_session(cx);
+        let mut from_label = format!("{} 終端", roman(self.focused + 1));
+        if let Some(a) = from
+            .and_then(|s| self.agents.get(&s))
+            .and_then(|a| a.agent.clone())
+        {
+            from_label.push_str(&format!(" · {a}"));
+        }
+        from_label.push_str("（不送給自己）");
+        let tutti = cx.new(|cx| Tutti::new(from, from_label, window, cx));
+        let sub = cx.subscribe_in(
+            &tutti,
+            window,
+            |this, tutti, ev: &TuttiEvent, window, cx| match ev {
+                TuttiEvent::Dismiss => this.close_sheet(window, cx),
+                TuttiEvent::Recipients(spec) => this.broadcast(tutti.clone(), spec.clone(), cx),
+                TuttiEvent::Send(spec) => this.broadcast(tutti.clone(), spec.clone(), cx),
+            },
+        );
+        tutti.update(cx, |t, cx| t.refresh(cx));
+        window.focus(&tutti.focus_handle(cx), cx);
+        self.tutti = Some((tutti, sub));
+        cx.notify();
+    }
+
+    /// 廣播（或只列出收件者）：交給 plumed。送出後關上、提示列說送給了幾個。
+    fn broadcast(
+        &mut self,
+        tutti: Entity<crate::tutti::Tutti>,
+        spec: plume_ipc::BroadcastSpec,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            let dry_run = spec.dry_run;
+            let task = cx.background_spawn(async move { r.broadcast(spec) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                    let list = result.map(|d| wb.recipients(&d, cx));
+                    match (dry_run, list) {
+                        (true, list) => {
+                            tutti.update(cx, |t, cx| {
+                                t.set_recipients(list.map_err(|e| format!("{e:#}")), cx)
+                            });
+                        }
+                        (false, Ok(list)) => {
+                            let sent: Vec<&str> = list
+                                .iter()
+                                .filter(|r| r.send)
+                                .map(|r| r.label.as_ref())
+                                .collect();
+                            let skipped = list.len() - sent.len();
+                            let mut note = if sent.is_empty() {
+                                "廣播沒有送出：沒有會收到的代理".to_string()
+                            } else {
+                                format!("廣播送給 {}", sent.join("、"))
+                            };
+                            if skipped > 0 && !sent.is_empty() {
+                                note.push_str(&format!("（{skipped} 個沒送）"));
+                            }
+                            wb.prompt_note = Some((note.into(), Instant::now()));
+                            wb.tutti = None;
+                            let h = wb.panes[wb.focused].read(cx).focus_handle(cx);
+                            cx.defer(move |cx| {
+                                if let Some(w) = cx.active_window() {
+                                    let _ = w.update(cx, |_, window, cx| window.focus(&h, cx));
+                                }
+                            });
+                        }
+                        (false, Err(e)) => tutti.update(cx, |t, cx| t.failed(format!("{e:#}"), cx)),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(unix))]
+        let _ = (tutti, spec, cx);
+    }
+
+    /// 收件者給人看：「II codex」（終端在這個工作區）或「終端 7 · codex」。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn recipients(&self, list: &[plume_ipc::Delivery], cx: &App) -> Vec<crate::tutti::Recipient> {
+        list.iter()
+            .map(|d| {
+                let agent = d.agent.as_deref().unwrap_or("終端");
+                let label = match self.pane_of(d.session, cx) {
+                    Some(i) => format!("{} {agent}", roman(i + 1)),
+                    None => format!("終端 {} · {agent}", d.session),
+                };
+                crate::tutti::Recipient {
+                    label: label.into(),
+                    send: d.send,
+                    reason: d.reason.clone().map(Into::into),
+                }
+            })
+            .collect()
+    }
+
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.take().is_some() {
+        if self.sheet.take().is_some() | self.tutti.take().is_some() {
             let h = self.panes[self.focused].read(cx).focus_handle(cx);
             window.focus(&h, cx);
             cx.notify();
@@ -1157,6 +1313,108 @@ impl Workbench {
         }
         #[cfg(not(unix))]
         let _ = (sheet, spec, cx);
+    }
+
+    /// 開始並行執行：成功就關上交接單、切到「交接」分頁；plumed 拒絕時留著它、寫出原因。
+    fn start_parallel(
+        &mut self,
+        sheet: Entity<crate::handoffs::Sheet>,
+        spec: plume_handoff::RunSpec,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            let task = cx.background_spawn(async move { r.parallel(spec) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |wb: &mut Workbench, cx| match result {
+                    Ok(run) => {
+                        wb.runs.insert(run.id, run);
+                        wb.inspector_tab = 1;
+                        wb.sheet = None;
+                        cx.notify();
+                    }
+                    Err(e) => sheet.update(cx, |s, cx| s.failed(format!("{e:#}"), cx)),
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(unix))]
+        let _ = (sheet, spec, cx);
+    }
+
+    /// 並行執行卡片上的按鈕：前往 lane 的終端、採用、清掉（還沒採用時先問一次）。
+    fn run_action(
+        &mut self,
+        id: u64,
+        action: crate::handoffs::RunCardAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::handoffs::RunCardAction;
+        let Some(run) = self.runs.get(&id) else {
+            return;
+        };
+        let act = match action {
+            RunCardAction::Go(i) => {
+                if let Some(p) = run
+                    .lanes
+                    .get(i)
+                    .and_then(|l| self.handoffs.get(&l.handoff))
+                    .and_then(|h| h.to_session)
+                    .and_then(|s| self.pane_of(s, cx))
+                {
+                    self.focus_pane(p, window, cx);
+                }
+                return;
+            }
+            RunCardAction::KeepClean => {
+                self.confirm_clean = None;
+                cx.notify();
+                return;
+            }
+            RunCardAction::Clean if run.adopted.is_none() => {
+                self.confirm_clean = Some(id);
+                cx.notify();
+                return;
+            }
+            RunCardAction::Clean => plume_ipc::RunAction::Clean { force: false },
+            RunCardAction::ConfirmClean => plume_ipc::RunAction::Clean { force: true },
+            RunCardAction::Adopt(i) => plume_ipc::RunAction::Adopt {
+                lane: (i + 1).to_string(),
+            },
+        };
+        self.confirm_clean = None;
+        #[cfg(not(unix))]
+        let _ = act;
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            let task = cx.background_spawn(async move { r.run_act(id, act) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                    match result {
+                        Ok(run) => {
+                            if let Some(l) = run.adopted.and_then(|i| run.lanes.get(i))
+                                && wb.runs.get(&id).is_some_and(|r| r.adopted.is_none())
+                            {
+                                wb.prompt_note = Some((
+                                    format!("{}：採用了 {} 的變更", run.label(), l.name).into(),
+                                    Instant::now(),
+                                ));
+                            }
+                            wb.runs.insert(run.id, run);
+                        }
+                        Err(e) => wb.prompt_note = Some((format!("{e:#}").into(), Instant::now())),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     /// 交接卡片上的按鈕。
@@ -2099,9 +2357,12 @@ impl Workbench {
         let body = if self.inspector_tab == 1 && daemon {
             let mut list: Vec<&plume_handoff::Handoff> = self.handoffs.values().collect();
             list.reverse();
-            let (wb_new, wb_act) = (wb.clone(), wb.clone());
+            let runs: Vec<&plume_handoff::Run> = self.runs.values().rev().collect();
+            let (wb_new, wb_act, wb_run) = (wb.clone(), wb.clone(), wb.clone());
             crate::handoffs::render_list(
                 &list,
+                &runs,
+                self.confirm_clean,
                 t,
                 std::rc::Rc::new(move |window, cx| {
                     wb_new
@@ -2113,6 +2374,11 @@ impl Workbench {
                 std::rc::Rc::new(move |id, action, window, cx| {
                     wb_act
                         .update(cx, |this, cx| this.handoff_action(id, action, window, cx))
+                        .ok();
+                }),
+                std::rc::Rc::new(move |id, action, window, cx| {
+                    wb_run
+                        .update(cx, |this, cx| this.run_action(id, action, window, cx))
                         .ok();
                 }),
             )
@@ -2169,8 +2435,19 @@ impl Workbench {
                     .tab("變更", count)
                     .tab(
                         "交接",
-                        Some(self.handoffs.values().filter(|h| h.state.active()).count())
-                            .filter(|n| *n > 0),
+                        // 進行中的交接與並行執行（lane 的交接算在它的並行執行裡）。
+                        Some(
+                            self.handoffs
+                                .values()
+                                .filter(|h| h.run.is_none() && h.state.active())
+                                .count()
+                                + self
+                                    .runs
+                                    .values()
+                                    .filter(|r| r.lanes.iter().any(|l| l.state.active()))
+                                    .count(),
+                        )
+                        .filter(|n| *n > 0),
                     )
                     .tab("筆記", None)
                     .on_select(move |i, _, cx| {
@@ -2391,6 +2668,10 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &ReviewHandoff, w, cx| {
                 this.open_sheet(crate::handoffs::Prefill::review(), w, cx)
             }))
+            .on_action(cx.listener(|this, _: &StartParallel, w, cx| {
+                this.open_sheet(crate::handoffs::Prefill::parallel(), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenBroadcast, w, cx| this.open_tutti(w, cx)))
             .on_action(cx.listener(Self::go_to_request))
             .child(plume_kit::paper(t, window.viewport_size()))
             .child(self.render_app_bar(cx))
@@ -2406,6 +2687,16 @@ impl Render for Workbench {
             .children(self.render_prompt(cx))
             .child(self.render_status(cx))
             .children(self.sheet.as_ref().map(|(s, _)| {
+                div()
+                    .absolute()
+                    .top(px(60.0))
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(s.clone())
+            }))
+            .children(self.tutti.as_ref().map(|(s, _)| {
                 div()
                     .absolute()
                     .top(px(60.0))

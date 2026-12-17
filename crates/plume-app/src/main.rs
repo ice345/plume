@@ -21,6 +21,7 @@ mod handoffs;
 mod notify;
 #[cfg(unix)]
 mod remote;
+mod tutti;
 mod workbench;
 
 use std::time::Duration;

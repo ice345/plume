@@ -318,12 +318,13 @@ impl RenderOnce for QuietButton {
     }
 }
 
-/// 分段選擇（原型的 `.seg`）：例如佈局的單欄、並排、網格。
+/// 分段選擇（原型的 `.seg`）：例如佈局的單欄、並排、網格。[`Segmented::chosen`] 可以選中好幾個
+/// （多選時點一下是切換，由 `on_select` 決定）。
 #[derive(IntoElement)]
 pub struct Segmented {
     id: SharedString,
     items: Vec<SharedString>,
-    selected: usize,
+    selected: Vec<usize>,
     on_select: Option<SelectHandler>,
 }
 
@@ -336,9 +337,15 @@ impl Segmented {
         Self {
             id: id.into(),
             items: items.into_iter().map(Into::into).collect(),
-            selected,
+            selected: vec![selected],
             on_select: None,
         }
+    }
+
+    /// 選中的（多選）。
+    pub fn chosen(mut self, selected: impl IntoIterator<Item = usize>) -> Self {
+        self.selected = selected.into_iter().collect();
+        self
     }
 
     pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -359,7 +366,7 @@ impl RenderOnce for Segmented {
             .rounded(px(SHAPE.radius_control))
             .overflow_hidden();
         for (i, label) in self.items.into_iter().enumerate() {
-            let on = i == self.selected;
+            let on = self.selected.contains(&i);
             let mut item = div()
                 .id(ElementId::NamedInteger(self.id.clone(), i as u64))
                 .flex()

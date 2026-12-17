@@ -151,8 +151,11 @@ fn a_broadcast_reaches_agents_that_can_take_it() {
         plan(&codex).iter().map(|(s, _, _)| *s).collect::<Vec<_>>(),
         [asking, idle]
     );
+    // 還沒寫內容：可以先看收件者，但不能送。
     let mut empty = spec(vec![], None, true);
     empty.text = "   ".into();
+    assert_eq!(plan(&send(&mut c, empty.clone()).unwrap()), plan(&all));
+    empty.dry_run = false;
     assert!(send(&mut c, empty).is_err());
     // 預演什麼都沒送、沒記。
     std::thread::sleep(Duration::from_millis(300));
