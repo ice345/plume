@@ -43,6 +43,27 @@ impl GridSize {
     }
 }
 
+/// 終端的配色（RGB）：預設前景、背景、游標與 ANSI 0–15。
+///
+/// 客戶端把自己畫的配色交給 daemon，權威引擎才能正確回答程式的查詢（OSC 10/11/12/4、
+/// `CSI ? 996 n`），並在深淺改變時通知訂閱的程式（mode 2031）。nvim 靠 OSC 11 決定
+/// `background` 是 light 還是 dark。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TermColors {
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    pub cursor: [u8; 3],
+    pub ansi: [[u8; 3]; 16],
+}
+
+impl TermColors {
+    /// 背景是深色（相對亮度低於 0.5 的感知亮度；和 Ghostty 的判斷相同）。
+    pub fn is_dark(&self) -> bool {
+        let [r, g, b] = self.background.map(|v| v as f64 / 255.0);
+        0.299 * r + 0.587 * g + 0.114 * b < 0.5
+    }
+}
+
 /// 客戶端送給 daemon 的訊息（M0 先在進程內傳遞；M2 起走 IPC 控制面）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientMessage {
@@ -52,6 +73,8 @@ pub enum ClientMessage {
     Resize(GridSize),
     /// 缺號或檢查點不一致：請 daemon 丟掉積壓、送新快照。
     Resync,
+    /// 這個客戶端畫的配色（見 [`TermColors`]）。
+    Colors(TermColors),
 }
 
 /// 一個終端資料幀。

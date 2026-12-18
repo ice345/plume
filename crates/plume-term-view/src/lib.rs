@@ -5,6 +5,7 @@
 //! 負責把 libghostty 的 render state 畫成網格。
 
 mod keys;
+mod sprite;
 mod theme;
 
 use std::ops::Range;
@@ -27,7 +28,7 @@ use plume_vt::libghostty_vt::{
     key, mouse,
     screen::CellWide,
     style::{StyleColor, Underline},
-    terminal::{ScrollViewport, Terminal},
+    terminal::{CursorStyle, ScrollViewport, Terminal},
 };
 use plume_vt::{FindStatus, GhosttyEngine, PasteOutcome, SelectUnit, VtEngine};
 
@@ -187,6 +188,8 @@ pub struct TerminalView {
     font_size: Pixels,
     /// 行高是字級的幾倍。
     line_height_ratio: f32,
+    /// 網格和面板邊緣的距離（左右、上下）。全螢幕的程式有自己的底色時，邊距延伸那個顏色。
+    padding: Size<Pixels>,
     scrollback: usize,
     requested: Option<GridSize>,
     marked: Option<String>,
@@ -255,7 +258,7 @@ impl TerminalView {
         })
         .detach();
 
-        Self {
+        let view = Self {
             session,
             engine: None,
             receiver: Receiver::new(),
@@ -267,6 +270,7 @@ impl TerminalView {
             font: style.font(),
             font_size: px(style.font_size),
             line_height_ratio: style.line_height,
+            padding: size(px(12.0), px(8.0)),
             scrollback: style.scrollback,
             requested: None,
             marked: None,
@@ -288,7 +292,10 @@ impl TerminalView {
             active: true,
             last_paint_request: Instant::now(),
             paint_scheduled: false,
-        }
+        };
+        // plumed 用這份配色回答程式的查詢（nvim 靠 OSC 11 決定 background）。
+        view.send(ClientMessage::Colors(view.theme.term_colors()));
+        view
     }
 
     /// 焦點面板每批輸出都重畫；其他面板合併成最多每 50ms 一次。
@@ -344,6 +351,12 @@ impl TerminalView {
 
     pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
         self.theme = theme;
+        let colors = self.theme.term_colors();
+        if let Some(e) = self.engine.as_mut() {
+            let _ = e.set_colors(&colors);
+            e.take_responses();
+        }
+        self.send(ClientMessage::Colors(colors));
         cx.notify();
     }
 
@@ -403,7 +416,9 @@ impl TerminalView {
                         continue;
                     };
                     match GhosttyEngine::restore(vt, self.scrollback) {
-                        Ok(e) => {
+                        Ok(mut e) => {
+                            let _ = e.set_colors(&self.theme.term_colors());
+                            e.take_responses();
                             self.engine = Some(e);
                             self.refind();
                             self.stats.resets += 1;
@@ -1120,10 +1135,20 @@ struct CellPaint {
     bg: Option<Hsla>,
     bold: bool,
     italic: bool,
-    underline: bool,
+    underline: Option<UnderlineStyle>,
     strike: bool,
     wide: bool,
     spacer: bool,
+    /// 自己畫（框線、方塊、Powerline），不交給字型。
+    sprite: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CursorShape {
+    Block,
+    Hollow,
+    Bar,
+    Underline,
 }
 
 pub struct TerminalElement {
@@ -1131,9 +1156,12 @@ pub struct TerminalElement {
 }
 
 pub struct Prepainted {
+    /// 終端的背景（程式可以用 OSC 11 換掉）。
+    background: Hsla,
     backgrounds: Vec<(Bounds<Pixels>, Hsla)>,
+    sprites: Vec<(sprite::Shape, Hsla)>,
     lines: Vec<(Point<Pixels>, ShapedLine)>,
-    cursor: Option<(Bounds<Pixels>, Hsla, bool)>,
+    cursor: Option<(Bounds<Pixels>, Hsla, CursorShape)>,
     marked: Option<(Point<Pixels>, ShapedLine, Bounds<Pixels>)>,
     line_height: Pixels,
     started: Instant,
@@ -1147,6 +1175,35 @@ fn rgb_to_hsla(c: Rgb) -> Hsla {
         a: 1.0,
     }
     .into()
+}
+
+/// 一列的邊緣：整列都有自己的底色（nvim 之類全螢幕的程式）時，邊距延伸這個顏色。
+struct RowEdge {
+    extend: bool,
+    first: Option<Hsla>,
+    last: Option<Hsla>,
+}
+
+impl RowEdge {
+    fn of(cells: &[CellPaint]) -> Self {
+        // 和 Ghostty 的 window-padding-color = extend 一樣：有一格是預設底色（例如 shell 提示列
+        // 後面的空白）、或有 Powerline 符號時不延伸。
+        let extend = !cells.is_empty()
+            && cells.iter().all(|c| c.bg.is_some())
+            && !cells
+                .iter()
+                .any(|c| c.text.chars().next().is_some_and(sprite::is_powerline));
+        Self {
+            extend,
+            first: cells.first().and_then(|c| c.bg),
+            last: cells.last().and_then(|c| c.bg),
+        }
+    }
+}
+
+/// 對齊裝置像素。
+fn device(v: Pixels, scale: f32) -> Pixels {
+    px((v.as_f32() * scale).round() / scale)
 }
 
 impl Element for TerminalElement {
@@ -1184,18 +1241,22 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let started = Instant::now();
-        let padding = px(8.0);
+        let scale = window.scale_factor();
         self.view.update(cx, |view, _cx| {
             let ts = window.text_system();
             let font_id = ts.resolve_font(&view.font);
-            let cell_w = ts
-                .advance(font_id, view.font_size, 'm')
-                .map(|s| s.width)
-                .unwrap_or(px(8.0));
+            // 格子對齊裝置像素：相鄰格子的底色、框線之間才不會有半透明的縫。
+            let cell_w = device(
+                ts.advance(font_id, view.font_size, 'm')
+                    .map(|s| s.width)
+                    .unwrap_or(px(8.0)),
+                scale,
+            );
             let line_height = view.line_height();
+            let padding = view.padding;
             let inner = Size {
-                width: bounds.size.width - padding * 2.0,
-                height: bounds.size.height - padding * 2.0,
+                width: bounds.size.width - padding.width * 2.0,
+                height: bounds.size.height - padding.height * 2.0,
             };
             let cols = ((inner.width / cell_w).floor() as u16).max(2);
             let rows = ((inner.height / line_height).floor() as u16).max(1);
@@ -1205,12 +1266,19 @@ impl Element for TerminalElement {
                 view.send(ClientMessage::Resize(want));
             }
 
-            let origin = point(bounds.origin.x + padding, bounds.origin.y + padding);
+            let origin = point(
+                device(bounds.origin.x + padding.width, scale),
+                device(bounds.origin.y + padding.height, scale),
+            );
             view.grid_origin = origin;
             view.cell_size = size(cell_w, line_height);
             let theme = view.theme.clone();
+            let metrics = sprite::Metrics::new(view.font_size.as_f32(), scale);
+            let focused = view.focus.is_focused(window);
             let mut out = Prepainted {
+                background: theme.background,
                 backgrounds: Vec::new(),
+                sprites: Vec::new(),
                 lines: Vec::new(),
                 cursor: None,
                 marked: None,
@@ -1228,28 +1296,54 @@ impl Element for TerminalElement {
             let Ok((snapshot, rows, cells)) = engine.render() else {
                 return out;
             };
-            let palette = snapshot.colors().map(|c| c.palette).ok();
-            let resolve = |c: StyleColor, default: Hsla| -> Hsla {
+            // 顏色都由引擎解析：調色盤、預設前景與背景是 Plume 的主題（set_colors），
+            // 程式用 OSC 4/10/11 改過的也算在內。
+            let colors = snapshot.colors().ok();
+            let default_fg = colors
+                .as_ref()
+                .map_or(theme.foreground, |c| rgb_to_hsla(c.foreground));
+            let default_bg = colors
+                .as_ref()
+                .map_or(theme.background, |c| rgb_to_hsla(c.background));
+            out.background = default_bg;
+            let cursor_color = colors
+                .as_ref()
+                .and_then(|c| c.cursor)
+                .map_or(theme.cursor, rgb_to_hsla);
+            let palette = colors.as_ref().map(|c| c.palette);
+            let resolve = |c: StyleColor| -> Option<Hsla> {
                 match c {
-                    StyleColor::None => default,
-                    StyleColor::Rgb(rgb) => rgb_to_hsla(rgb),
-                    StyleColor::Palette(i) => {
-                        let i = i.0 as usize;
-                        if i < 16 {
-                            theme.ansi[i]
-                        } else if let Some(p) = palette.as_ref() {
-                            rgb_to_hsla(p[i])
-                        } else {
-                            default
-                        }
-                    }
+                    StyleColor::None => None,
+                    StyleColor::Rgb(rgb) => Some(rgb_to_hsla(rgb)),
+                    StyleColor::Palette(i) => palette.map(|p| rgb_to_hsla(p[i.0 as usize])),
                 }
             };
+
+            // 游標：形狀照程式的要求（DECSCUSR：nvim 插入模式是直線），不是焦點時是空心框。
+            let cursor = snapshot
+                .cursor()
+                .ok()
+                .filter(|c| c.visible)
+                .and_then(|c| Some((c.viewport?, c.visual_style)));
+            let cursor_shape = cursor.map(|(_, style)| match (focused, style) {
+                (false, _) => CursorShape::Hollow,
+                (true, CursorStyle::Bar) => CursorShape::Bar,
+                (true, CursorStyle::Underline) => CursorShape::Underline,
+                (true, CursorStyle::BlockHollow) => CursorShape::Hollow,
+                (true, _) => CursorShape::Block,
+            });
+            let block_at = cursor
+                .filter(|_| cursor_shape == Some(CursorShape::Block))
+                .map(|(vp, _)| (vp.x as usize, vp.y as usize));
+            let mut cursor_wide = false;
 
             let Ok(mut row_iter) = rows.update(&snapshot) else {
                 return out;
             };
             let mut y = 0usize;
+            let mut edges: Vec<RowEdge> = Vec::with_capacity(want.rows as usize);
+            let mut first_runs: Vec<(Pixels, Pixels, Hsla)> = Vec::new();
+            let mut last_runs: Vec<(Pixels, Pixels, Hsla)> = Vec::new();
             let mut row_cells: Vec<CellPaint> = Vec::with_capacity(cols as usize);
             while let Some(row) = row_iter.next() {
                 row_cells.clear();
@@ -1258,13 +1352,15 @@ impl Element for TerminalElement {
                     while let Some(cell) = it.next() {
                         let style = cell.style().unwrap_or_default();
                         let wide = cell.raw_cell().and_then(|c| c.wide()).ok();
-                        let mut fg = resolve(style.fg_color, theme.foreground);
-                        let mut bg = match style.bg_color {
-                            StyleColor::None => None,
-                            c => Some(resolve(c, theme.background)),
-                        };
+                        let mut fg = cell
+                            .fg_color()
+                            .ok()
+                            .flatten()
+                            .map_or(default_fg, rgb_to_hsla);
+                        // 清除時帶的底色（BCE）也在這裡：nvim 清到行尾時靠它。
+                        let mut bg = cell.bg_color().ok().flatten().map(rgb_to_hsla);
                         if style.inverse {
-                            let b = bg.unwrap_or(theme.background);
+                            let b = bg.unwrap_or(default_bg);
                             bg = Some(fg);
                             fg = b;
                         }
@@ -1276,22 +1372,41 @@ impl Element for TerminalElement {
                         if style.invisible {
                             text.clear();
                         }
+                        let x = row_cells.len();
+                        let is_wide = matches!(wide, Some(CellWide::Wide));
+                        if block_at == Some((x, y)) {
+                            // 方塊游標底下的字用背景色，才看得見。
+                            fg = default_bg;
+                            cursor_wide = is_wide;
+                        }
+                        let underline = match style.underline {
+                            Underline::None => None,
+                            u => Some(UnderlineStyle {
+                                color: Some(resolve(style.underline_color).unwrap_or(fg)),
+                                thickness: px(1.0),
+                                wavy: u == Underline::Curly,
+                            }),
+                        };
+                        let mut chars = text.chars();
+                        let sprite = matches!((chars.next(), chars.next()), (Some(c), None) if sprite::is_sprite(c));
                         row_cells.push(CellPaint {
                             text,
                             fg,
                             bg,
                             bold: style.bold,
                             italic: style.italic,
-                            underline: style.underline != Underline::None,
+                            underline,
                             strike: style.strikethrough,
-                            wide: matches!(wide, Some(CellWide::Wide)),
+                            wide: is_wide,
                             spacer: matches!(
                                 wide,
                                 Some(CellWide::SpacerTail | CellWide::SpacerHead)
                             ),
+                            sprite,
                         });
                     }
                 }
+                edges.push(RowEdge::of(&row_cells));
                 for h in hits.iter().filter(|h| h.row as usize == y) {
                     let end = (h.end as usize).min(row_cells.len().saturating_sub(1));
                     for c in row_cells.iter_mut().take(end + 1).skip(h.start as usize) {
@@ -1309,6 +1424,7 @@ impl Element for TerminalElement {
                     }
                 }
                 let row_y = origin.y + line_height * y as f32;
+                let first_bg = out.backgrounds.len();
                 paint_row(
                     &row_cells,
                     origin.x,
@@ -1317,30 +1433,65 @@ impl Element for TerminalElement {
                     line_height,
                     view.font_size,
                     &view.font,
+                    metrics,
                     window,
                     &mut out,
                 );
+                // 第一列與最後一列的底色段落：上下邊距延伸時用。
+                let runs = out.backgrounds[first_bg..]
+                    .iter()
+                    .map(|(b, c)| (b.origin.x, b.origin.x + b.size.width, *c));
+                if y == 0 {
+                    first_runs = runs.collect();
+                } else {
+                    last_runs = runs.collect();
+                }
                 y += 1;
             }
+            if y == 1 {
+                last_runs = first_runs.clone();
+            }
+            // 全螢幕的程式（大部分的列都整列有底色）：它的主要底色當成整個面板的背景，
+            // 狀態列之類不延伸的列，邊距也是這個顏色，不會露出一截終端的預設底色。
+            if let Some(main) = screen_background(&edges) {
+                out.background = main;
+            }
+            extend_padding(
+                &edges,
+                &first_runs,
+                &last_runs,
+                bounds,
+                origin,
+                size(cell_w * cols as f32, line_height),
+                &mut out.backgrounds,
+            );
 
-            if let Ok(cursor) = snapshot.cursor()
-                && cursor.visible
-                && let Some(vp) = cursor.viewport
-            {
+            if let (Some((vp, _)), Some(shape)) = (cursor, cursor_shape) {
                 let x = origin.x + cell_w * vp.x as f32;
                 let yy = origin.y + line_height * vp.y as f32;
                 let cb = Bounds::new(point(x, yy), size(cell_w, line_height));
                 view.cursor_bounds = Some(cb);
-                let focused = view.focus.is_focused(window);
-                out.cursor = Some((cb, theme.cursor, focused));
+                let w = if cursor_wide { cell_w * 2.0 } else { cell_w };
+                let thin = px(metrics.light.max(1.0)) * 2.0;
+                let b = match shape {
+                    CursorShape::Bar => Bounds::new(point(x, yy), size(thin, line_height)),
+                    CursorShape::Underline => Bounds::new(
+                        point(x, yy + line_height - thin),
+                        size(w, thin),
+                    ),
+                    CursorShape::Block | CursorShape::Hollow => {
+                        Bounds::new(point(x, yy), size(w, line_height))
+                    }
+                };
+                out.cursor = Some((b, cursor_color, shape));
                 if let Some(m) = view.marked.as_ref() {
                     let run = TextRun {
                         len: m.len(),
                         font: view.font.clone(),
-                        color: theme.foreground,
+                        color: default_fg,
                         background_color: None,
                         underline: Some(UnderlineStyle {
-                            color: Some(theme.cursor),
+                            color: Some(cursor_color),
                             thickness: px(1.5),
                             wavy: false,
                         }),
@@ -1371,33 +1522,40 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus, theme) = {
-            let v = self.view.read(cx);
-            (v.focus.clone(), v.theme.clone())
-        };
+        let focus = self.view.read(cx).focus.clone();
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.view.clone()),
             cx,
         );
-        window.paint_quad(fill(bounds, theme.background));
+        window.paint_quad(fill(bounds, pre.background));
         for (b, c) in pre.backgrounds.drain(..) {
             window.paint_quad(fill(b, c));
         }
-        if let Some((b, color, focused)) = pre.cursor
-            && pre.marked.is_none()
-        {
-            if focused {
-                window.paint_quad(fill(b, color.opacity(0.85)));
-            } else {
-                window.paint_quad(gpui::outline(b, color, gpui::BorderStyle::Solid));
+        let cursor = pre.cursor.filter(|_| pre.marked.is_none());
+        if let Some((b, color, CursorShape::Block)) = cursor {
+            window.paint_quad(fill(b, color));
+        }
+        for (shape, color) in pre.sprites.drain(..) {
+            match shape {
+                sprite::Shape::Rect(b, alpha) => window.paint_quad(fill(b, color.opacity(alpha))),
+                sprite::Shape::Path(path) => window.paint_path(path, color),
             }
         }
         for (at, line) in pre.lines.drain(..) {
             let _ = line.paint(at, pre.line_height, gpui::TextAlign::Left, None, window, cx);
         }
+        match cursor {
+            Some((b, color, CursorShape::Hollow)) => {
+                window.paint_quad(gpui::outline(b, color, gpui::BorderStyle::Solid));
+            }
+            Some((b, color, CursorShape::Bar | CursorShape::Underline)) => {
+                window.paint_quad(fill(b, color));
+            }
+            _ => {}
+        }
         if let Some((at, line, bg)) = pre.marked.take() {
-            window.paint_quad(fill(bg, theme.background));
+            window.paint_quad(fill(bg, pre.background));
             let _ = line.paint(at, pre.line_height, gpui::TextAlign::Left, None, window, cx);
         }
         let spent = pre.started.elapsed();
@@ -1413,6 +1571,73 @@ impl Element for TerminalElement {
     }
 }
 
+/// 一半以上的列整列有底色時，最常見的那個（列頭的顏色）。
+fn screen_background(edges: &[RowEdge]) -> Option<Hsla> {
+    let mut counts: Vec<(Hsla, usize)> = Vec::new();
+    for c in edges.iter().filter(|e| e.extend).filter_map(|e| e.first) {
+        match counts.iter_mut().find(|(k, _)| *k == c) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((c, 1)),
+        }
+    }
+    let (color, n) = counts.into_iter().max_by_key(|(_, n)| *n)?;
+    (n * 2 >= edges.len()).then_some(color)
+}
+
+/// 網格外的邊距：整列都有自己底色的列（nvim、less 之類），左右邊距延伸那一列兩端的
+/// 顏色；第一列與最後一列也延伸到上下邊距。其他地方是終端的背景。
+fn extend_padding(
+    edges: &[RowEdge],
+    first_runs: &[(Pixels, Pixels, Hsla)],
+    last_runs: &[(Pixels, Pixels, Hsla)],
+    bounds: Bounds<Pixels>,
+    origin: Point<Pixels>,
+    cell_row: Size<Pixels>,
+    out: &mut Vec<(Bounds<Pixels>, Hsla)>,
+) {
+    let (left, right) = (bounds.origin.x, bounds.origin.x + bounds.size.width);
+    let grid_right = origin.x + cell_row.width;
+    let line_height = cell_row.height;
+    let mut push = |x0: Pixels, y0: Pixels, x1: Pixels, y1: Pixels, c: Hsla| {
+        if x1 > x0 && y1 > y0 {
+            out.push((Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0)), c));
+        }
+    };
+    for (y, e) in edges.iter().enumerate() {
+        if !e.extend {
+            continue;
+        }
+        let top = origin.y + line_height * y as f32;
+        let bottom = top + line_height;
+        if let Some(c) = e.first {
+            push(left, top, origin.x, bottom, c);
+        }
+        if let Some(c) = e.last {
+            push(grid_right, top, right, bottom, c);
+        }
+    }
+    let ends = [
+        (edges.first(), first_runs, bounds.origin.y, origin.y),
+        (
+            edges.last(),
+            last_runs,
+            origin.y + line_height * edges.len() as f32,
+            bounds.origin.y + bounds.size.height,
+        ),
+    ];
+    for (edge, runs, y0, y1) in ends {
+        if !edge.is_some_and(|e| e.extend) {
+            continue;
+        }
+        for &(x0, x1, c) in runs {
+            // 兩端的段落連到左右邊距。
+            let x0 = if x0 <= origin.x { left } else { x0 };
+            let x1 = if x1 >= grid_right { right } else { x1 };
+            push(x0, y0, x1, y1, c);
+        }
+    }
+}
+
 /// 把一列格子拆成「同樣式、同寬度」的段落，各自以固定字寬排版，保證對齊網格。
 #[allow(clippy::too_many_arguments)]
 fn paint_row(
@@ -1423,6 +1648,7 @@ fn paint_row(
     line_height: Pixels,
     font_size: Pixels,
     base_font: &Font,
+    metrics: sprite::Metrics,
     window: &mut Window,
     out: &mut Prepainted,
 ) {
@@ -1442,8 +1668,23 @@ fn paint_row(
         i += 1;
     }
 
+    // 自己畫的字元。
+    let mut shapes = Vec::new();
+    for (x, c) in cells.iter().enumerate().filter(|(_, c)| c.sprite) {
+        let Some(ch) = c.text.chars().next() else {
+            continue;
+        };
+        let cell = Bounds::new(point(x0 + cell_w * x as f32, y), size(cell_w, line_height));
+        shapes.clear();
+        if sprite::draw(ch, cell, metrics, &mut shapes) {
+            out.sprites.extend(shapes.drain(..).map(|s| (s, c.fg)));
+        }
+    }
+
     // 文字：去掉行尾空格。
-    let last = cells.iter().rposition(|c| !c.text.trim().is_empty());
+    let last = cells
+        .iter()
+        .rposition(|c| !c.sprite && (!c.text.trim().is_empty() || c.underline.is_some()));
     let Some(last) = last else { return };
     let mut i = 0;
     while i <= last {
@@ -1457,7 +1698,7 @@ fn paint_row(
         let mut runs: Vec<TextRun> = Vec::new();
         while i <= last && !cells[i].spacer && cells[i].wide == wide {
             let c = &cells[i];
-            let piece = if c.text.is_empty() {
+            let piece = if c.text.is_empty() || c.sprite {
                 " "
             } else {
                 c.text.as_str()
@@ -1475,11 +1716,6 @@ fn paint_row(
                 },
                 ..base_font.clone()
             };
-            let underline = c.underline.then_some(UnderlineStyle {
-                color: Some(c.fg),
-                thickness: px(1.0),
-                wavy: false,
-            });
             let strike = c.strike.then_some(StrikethroughStyle {
                 color: Some(c.fg),
                 thickness: px(1.0),
@@ -1488,7 +1724,7 @@ fn paint_row(
                 Some(r)
                     if r.font == font
                         && r.color == c.fg
-                        && r.underline == underline
+                        && r.underline == c.underline
                         && r.strikethrough == strike =>
                 {
                     r.len += piece.len();
@@ -1498,17 +1734,14 @@ fn paint_row(
                     font,
                     color: c.fg,
                     background_color: None,
-                    underline,
+                    underline: c.underline,
                     strikethrough: strike,
                 }),
             }
             text.push_str(piece);
             i += if wide { 2 } else { 1 };
-            if wide {
-                // 寬字元後面的 spacer 已被跳過。
-            }
         }
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && runs.iter().all(|r| r.underline.is_none()) {
             continue;
         }
         let force = if wide { cell_w * 2.0 } else { cell_w };

@@ -640,6 +640,18 @@ impl Run {
                     c.outbox.request_resync();
                 }
             }
+            Msg::Client(_, ClientMessage::Colors(colors)) => {
+                // 程式問顏色（OSC 10/11/4）或深淺（CSI ? 996 n）時由這個引擎回答；
+                // 深淺改變時通知訂閱了 mode 2031 的程式。
+                let _ = self.engine.set_colors(&colors);
+                let answers = self.engine.take_responses();
+                if !answers.is_empty()
+                    && !self.closed
+                    && let Some(p) = self.pty.as_mut()
+                {
+                    let _ = p.write_all(&answers);
+                }
+            }
             Msg::Kill => {}
             Msg::Resume { pty, reader, tx } => {
                 if !self.closed {

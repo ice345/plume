@@ -6,15 +6,18 @@ use std::hash::{Hash, Hasher};
 
 use anyhow::{Context, Result, anyhow, bail};
 use libghostty_vt::Terminal;
+use libghostty_vt::color::Rgb;
 use libghostty_vt::effect::{self, ClipboardMime};
 use libghostty_vt::fmt::{Format, Formatter};
+use libghostty_vt::mode::Mode;
 use libghostty_vt::paste;
 use libghostty_vt::point::{Coordinate, Point, Space};
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator, Snapshot};
+use libghostty_vt::report::ColorScheme;
 use libghostty_vt::screen::CellWide;
 use libghostty_vt::search::{MatchBuffer, Search, Status};
 use libghostty_vt::snapshot::Decoder;
-use plume_proto::GridSize;
+use plume_proto::{GridSize, TermColors};
 
 use crate::VtEngine;
 
@@ -85,12 +88,33 @@ pub enum PasteOutcome {
 #[derive(Default)]
 struct Effects {
     responses: Vec<u8>,
+    /// 配色的深淺（回答 `CSI ? 996 n`）。還不知道配色時不回答。
+    scheme: Option<ColorScheme>,
 }
 
 impl effect::OnPtyWrite for Effects {
     fn on_pty_write(&mut self, _terminal: &Terminal<'_>, data: &[u8]) {
         self.responses.extend_from_slice(data);
     }
+}
+
+impl effect::OnColorScheme for Effects {
+    fn on_color_scheme(&mut self, _terminal: &Terminal<'_>) -> Option<ColorScheme> {
+        self.scheme
+    }
+}
+
+/// XTVERSION（`CSI > q`）的回答。
+const XTVERSION: &str = concat!("Plume ", env!("CARGO_PKG_VERSION"));
+
+impl effect::OnXtversion for Effects {
+    fn on_xtversion<'t>(&mut self, _terminal: &'t Terminal<'_>) -> Option<&'t [u8]> {
+        Some(XTVERSION.as_bytes())
+    }
+}
+
+fn rgb([r, g, b]: [u8; 3]) -> Rgb {
+    Rgb { r, g, b }
 }
 
 fn gh<T, E: std::fmt::Debug>(r: std::result::Result<T, E>) -> Result<T> {
@@ -103,7 +127,11 @@ impl GhosttyEngine {
         // 預設的位元組上限只有 10KB（以約 400KB 的 page 取整），會把行數上限架空；只用行數控制。
         gh(term.set_scrollback_max_bytes(Some(usize::MAX)))?;
         gh(term.set_scrollback_max_lines(Some(scrollback_lines)))?;
-        gh(gh(term.register_effects(Effects::default()))?.with_on_pty_write())?;
+        gh(gh(
+            gh(gh(term.register_effects(Effects::default()))?.with_on_pty_write())?
+                .with_on_color_scheme(),
+        )?
+        .with_on_xtversion())?;
         let size = GridSize::new(gh(term.cols())?, gh(term.rows())?);
         Ok(Self {
             term,
@@ -113,6 +141,36 @@ impl GhosttyEngine {
             size,
             find: None,
         })
+    }
+
+    /// 換配色：預設前景、背景、游標與 ANSI 0–15（16–255 維持 xterm 的標準色）。
+    /// 程式用 OSC 4/10/11 改過的顏色照舊。深淺改變而程式訂閱了 mode 2031 時，
+    /// 回應裡會多一則通知（daemon 端寫回 PTY）。
+    pub fn set_colors(&mut self, colors: &TermColors) -> Result<()> {
+        let mut palette = gh(self.term.default_color_palette())?;
+        for (slot, c) in palette.0.iter_mut().zip(colors.ansi) {
+            *slot = rgb(c);
+        }
+        gh(self.term.set_default_color_palette(Some(palette)))?;
+        gh(self.term.set_default_fg_color(Some(rgb(colors.foreground))))?;
+        gh(self.term.set_default_bg_color(Some(rgb(colors.background))))?;
+        gh(self.term.set_default_cursor_color(Some(rgb(colors.cursor))))?;
+        let scheme = if colors.is_dark() {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        };
+        let subscribed = self.term.mode(Mode::COLOR_SCHEME_REPORT).unwrap_or(false);
+        if let Ok(e) = self.term.effect_handler_mut::<Effects>() {
+            let before = e.scheme.replace(scheme);
+            if subscribed && before.is_some_and(|b| b != scheme) {
+                let mut buf = [0u8; 16];
+                if let Ok(n) = scheme.encode(&mut buf) {
+                    e.responses.extend_from_slice(&buf[..n]);
+                }
+            }
+        }
+        Ok(())
     }
 
     // ---------- 搜尋 ----------

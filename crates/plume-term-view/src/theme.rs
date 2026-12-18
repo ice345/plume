@@ -31,7 +31,23 @@ fn h(v: u32) -> Hsla {
     hex(v).into()
 }
 
+/// Hsla → 8 位元 RGB。
+fn rgb8(c: Hsla) -> [u8; 3] {
+    let c = Rgba::from(c);
+    [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
 impl TerminalTheme {
+    /// 交給引擎的配色（plumed 用它回答程式的查詢）。
+    pub fn term_colors(&self) -> plume_proto::TermColors {
+        plume_proto::TermColors {
+            foreground: rgb8(self.foreground),
+            background: rgb8(self.background),
+            cursor: rgb8(self.cursor),
+            ansi: self.ansi.map(rgb8),
+        }
+    }
+
     pub fn plume_light() -> Self {
         let (ink, sub) = (0x223349, 0x536378);
         let (red, green, yellow, blue, magenta, cyan) =

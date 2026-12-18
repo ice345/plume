@@ -2587,13 +2587,12 @@ impl Workbench {
                         )
                     })),
             )
+            // 終端自己留邊距：全螢幕的程式（nvim）有自己的底色時，邊距延伸那個顏色，
+            // 不會在終端外面留一圈主題的底色。
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .px(px(10.0))
-                    .pt(px(8.0))
-                    .pb(px(8.0))
                     .bg(term_bg)
                     .child(pane.cached(StyleRefinement::default().size_full())),
             )

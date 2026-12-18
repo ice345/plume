@@ -338,6 +338,13 @@ impl RemoteControl for PaneLink {
                 rows: s.rows,
             }),
             ClientMessage::Resync => self.notify(Request::Resync { session }),
+            ClientMessage::Colors(c) => self.notify(Request::Colors {
+                session,
+                foreground: c.foreground,
+                background: c.background,
+                cursor: c.cursor,
+                ansi: c.ansi,
+            }),
         }
     }
 

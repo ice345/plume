@@ -1836,6 +1836,23 @@ fn handle(
                 .map_err(|_| anyhow!("會話 {session} 已經結束"))?;
             Response::Done
         }
+        Request::Colors {
+            session,
+            foreground,
+            background,
+            cursor,
+            ansi,
+        } => {
+            attached_control(attached, session)?
+                .send(ClientMessage::Colors(plume_proto::TermColors {
+                    foreground,
+                    background,
+                    cursor,
+                    ansi,
+                }))
+                .map_err(|_| anyhow!("會話 {session} 已經結束"))?;
+            Response::Done
+        }
         Request::Kill { session } => {
             state.entry(session)?.session.kill();
             Response::Done

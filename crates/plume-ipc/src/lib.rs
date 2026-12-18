@@ -31,7 +31,7 @@ mod client;
 pub use client::{Client, ProtocolMismatch, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 10;
+pub const PROTOCOL: u32 = 11;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -201,6 +201,14 @@ pub enum Request {
         session: u64,
         cols: u16,
         rows: u16,
+    },
+    /// 這個面板畫的配色：plumed 的引擎用它回答程式對顏色與深淺的查詢（nvim 靠它選淺色或深色）。
+    Colors {
+        session: u64,
+        foreground: [u8; 3],
+        background: [u8; 3],
+        cursor: [u8; 3],
+        ansi: [[u8; 3]; 16],
     },
     /// 缺號或檢查點不一致：請 daemon 送新快照。
     Resync {
@@ -563,6 +571,27 @@ pub fn sibling(socket: &std::path::Path, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_round_trip() {
+        let request = Request::Colors {
+            session: 3,
+            foreground: [1, 2, 3],
+            background: [250, 252, 255],
+            cursor: [22, 93, 173],
+            ansi: [[7, 8, 9]; 16],
+        };
+        let json = serde_json::to_string(&Call { id: 9, request }).unwrap();
+        let back: Call = serde_json::from_str(&json).unwrap();
+        assert!(matches!(
+            back.request,
+            Request::Colors {
+                session: 3,
+                background: [250, 252, 255],
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn envelopes_survive_arbitrary_splits() {

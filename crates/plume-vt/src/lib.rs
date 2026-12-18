@@ -11,7 +11,7 @@ mod ghostty;
 pub use ghostty::{FindHit, FindStatus, GhosttyEngine, LINK_SCHEMES, PasteOutcome, SelectUnit};
 /// 渲染器（plume-term-view）直接讀 libghostty 的 render state，故重新匯出。
 pub use libghostty_vt;
-pub use plume_proto::GridSize;
+pub use plume_proto::{GridSize, TermColors};
 
 /// 回滾上限的預設值（行）。
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
