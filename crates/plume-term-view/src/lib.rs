@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent,
-    ShapedLine, SharedString, Size, StrikethroughStyle, Style, Subscription, TextRun,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, FontStyle,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    ScrollEvent, ShapedLine, SharedString, Size, StrikethroughStyle, Style, Subscription, TextRun,
     UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
     size,
 };
@@ -784,6 +784,27 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let text = drop_text(paths.paths());
+        if text.is_empty() {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        // 路徑裡不會有換行（drop_text 跳脫掉了），不必確認。
+        if let Ok(PasteOutcome::Bytes(bytes)) = engine.paste(&text, true) {
+            let _ = engine
+                .terminal_mut()
+                .scroll_viewport(ScrollViewport::Bottom);
+            if !bytes.is_empty() {
+                self.send_input(bytes);
+            }
+        }
+        cx.notify();
+    }
+
     fn show_notice(&mut self, text: &'static str, cx: &mut Context<Self>) {
         let text = SharedString::from(text);
         self.notice = Some(text.clone());
@@ -985,6 +1006,27 @@ impl Focusable for TerminalView {
     }
 }
 
+/// 拖進來的路徑：shell 的特殊字元用反斜線跳脫，以空白隔開，最後留一個空白（接著打字）。
+fn drop_text(paths: &[std::path::PathBuf]) -> String {
+    let mut out = String::new();
+    for p in paths {
+        let s = p.to_string_lossy();
+        for ch in s.chars() {
+            match ch {
+                '\n' | '\r' => out.push('?'),
+                ' ' | '\t' | '\'' | '"' | '\\' | '$' | '`' | '!' | '*' | '?' | '#' | '&' | ';'
+                | '|' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | '~' | '^' => {
+                    out.push('\\');
+                    out.push(ch);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push(' ');
+    }
+    out
+}
+
 impl Render for TerminalView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -1006,6 +1048,10 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::open_find))
+            // 從 Finder 拖進來的檔案：插入跳脫過的路徑（代理會把圖片路徑當附件）。
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.drop_paths(paths, window, cx)
+            }))
             .child(TerminalElement { view: cx.entity() })
             .children(self.render_find_bar(cx))
             .children(self.notice.clone().map(|text| {
@@ -1752,6 +1798,26 @@ fn paint_row(
             Some(force),
         );
         out.lines.push((point(x0 + cell_w * start as f32, y), line));
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::drop_text;
+    use std::path::PathBuf;
+
+    #[test]
+    fn dropped_paths_are_escaped() {
+        let p = [
+            PathBuf::from("/tmp/a b/截圖 (1).png"),
+            PathBuf::from("/tmp/x'y$z"),
+        ];
+        assert_eq!(
+            drop_text(&p),
+            "/tmp/a\\ b/截圖\\ \\(1\\).png /tmp/x\\'y\\$z "
+        );
+        assert_eq!(drop_text(&[PathBuf::from("/tmp/a\nb")]), "/tmp/a?b ");
+        assert_eq!(drop_text(&[]), "");
     }
 }
 

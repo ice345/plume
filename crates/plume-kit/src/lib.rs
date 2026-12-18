@@ -224,13 +224,14 @@ pub fn paper(t: &UiTokens, size: Size<Pixels>) -> Div {
 pub fn card(t: &UiTokens, focused: bool) -> Div {
     let d = div()
         .border_1()
-        .border_color(color(t.color.line_hair))
         .rounded(px(SHAPE.radius_control + 4.0))
         .bg(color(t.color.surface_card));
+    // 焦點：淡藍的框加浮起的陰影；其他的只有髮絲框。
     if focused {
-        d.shadow(panel_shadows(t))
+        d.border_color(color(t.color.voice_a).opacity(0.45))
+            .shadow(panel_shadows(t))
     } else {
-        d
+        d.border_color(color(t.color.line_hair))
     }
 }
 

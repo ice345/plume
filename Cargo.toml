@@ -31,7 +31,8 @@ async-channel = "2"
 gpui = "=0.3.0"
 # font-kit：macOS 的文字系統（Core Text）。沒開這個 feature，GPUI 不會畫任何文字。
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
-# 執行時編譯 Metal shader：開發機不需要另外安裝 Xcode 的 Metal Toolchain。M5 發佈前改為預編譯。
+# 執行時編譯 Metal shader：每台 Mac 都有 Metal 的執行期編譯器，不必安裝 Xcode 的 Metal Toolchain；
+# 代價是啟動時多編譯一次（幾十毫秒）。預編譯要在有 Metal Toolchain 的機器上建置，留到 CI 有它時再改。
 gpui_platform_apple = { version = "=0.3.0", features = ["runtime_shaders"] }
 proptest = "1"
 anyhow = "1"
