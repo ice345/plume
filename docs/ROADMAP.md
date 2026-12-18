@@ -220,7 +220,8 @@ M4-07：廣播：同一句話貼給幾個終端裡的代理並按 Enter（bracke
 | M5-01 | 光線狀態與動效收尾；聲音（預設關） | [x] |
 | M5-02 | 設定介面；首次啟動引導（5 分鐘跑起兩個代理） | [x] 驗收待真人實測 |
 | M5-03 | 異常處理：daemon 不可達（含 daemon 重啟後開著的 Plume 自動重連）、代理崩潰、磁碟滿、權限不足 | [x] |
-| M5-04 | macOS：簽名、公證、dmg；自動更新（Sparkle 或自製） | [~] App、dmg、ad-hoc 簽名 |
+| M5-04 | macOS：簽名、公證、dmg；自動更新（Sparkle 或自製） | [~] App、dmg、ad-hoc 簽名、圖示、通知中心 |
+| M5-07 | 對照 Rex、Herdr、Termdock：終端顯示、介面外框、上線清單（`docs/COMPARE.md`） | [x] 驗收待真人 |
 | M5-05 | 第三方授權清單（libghostty MIT、GPUI Apache-2.0、字體 OFL 等）隨附於 App | [x] |
 | M5-06 | 使用文件；CLI `--help` 完整 | [x] |
 
@@ -260,7 +261,7 @@ M5-02（設定與首次啟動引導，2026-12-17）：
 
 M5-04（打包，2026-12-17；正式簽名、公證、自動更新等有 Apple Developer 帳號再做）：`scripts/package-macos.sh` 編 release、組 `target/package/Plume.app`（`plume` 是主程式、`plumed` 在旁邊、授權清單在 Resources）、簽名、做 dmg（拖進「應用程式」），11 MB。
 - 簽名預設 ad-hoc：自己測試不需要帳號，在編出它的 Mac 上直接打得開；從網路下載的第一次要在「系統設定 → 隱私權與安全性」按「強制打開」。`PLUME_SIGN_IDENTITY` 可以指定鑰匙圈裡的憑證（自建的程式碼簽署憑證讓身分固定，重新編譯後系統權限不必重給）。Developer ID、hardened runtime、公證、Sparkle 2 等有帳號再做。
-- 暫定：bundle ID `app.plume.Plume`（公開前定案，改了通知權限要重給）；圖示未定（PROPOSAL：暫緩），先用系統預設；只有 Apple silicon（Intel 要另外編 x86_64 的 libghostty）。
+- 暫定：bundle ID `app.plume.Plume`（公開前定案，改了通知權限要重給）；圖示在 2026-12-18 補上（「雙羽」，見 M5-07）；只有 Apple silicon（Intel 要另外編 x86_64 的 libghostty）。
 - 從 Finder 開的 App 才會遇到的（實測：`open -n --env` 經 LaunchServices 開）：工作目錄是 `/` → 改從家目錄開始；PATH 裡沒有 plume → plumed 給終端的 PATH 最後補上自己所在的資料夾（終端裡的 `plume`、代理的 hook 都找得到 App 裡的那個）；沒有 LANG → 見 M5-05 的順帶修正。
 - 更新之後舊版 plumed 還在跑：握手時協議版本不符。以前 `ensure_daemon` 會再啟動一個、白等 5 秒，GUI 默默改在程序內跑。現在客戶端從 socket 讀出舊 plumed 的 pid（`LOCAL_PEERPID`），回報 `ProtocolMismatch`：命令列寫出 `kill PID`、結束碼 3（`ls`、`handoffs` 以前把它說成「沒有會話」）；GUI 狀態列「plumed 是更新前的舊版 · 點這裡重新啟動它」，點了送 SIGTERM、等它存好放開 socket，再連上新版（終端從資料庫接回，之前在跑的是待續）。
 - 還沒做：通知改用通知中心（UNUserNotificationCenter，現在有 bundle 了）；Plume 外面的終端用 `plume` 要自己連結（M5-02 的設定裡提供「安裝命令列工具」）。
@@ -276,12 +277,30 @@ M5-06（文件與 `--help`，2026-12-17）：`docs/GUIDE.md` 是給使用者的�
 - 相同的全文合併，共 179 份、334 KB。`plume licenses` 印出（在終端機裡用 `$PAGER` 或 less 翻頁），命令面板的「第三方授權」開一個終端翻閱；打包 App（M5-04）時放進 `Contents/Resources`。CI 的 ubuntu 工作檢查清單跟相依一致（`--check`），升級相依後重新產生。
 - 順帶修正：從 Finder 或 Dock 開的 App 沒有 LANG，終端裡的程式會跑在 C locale、中文顯示成位元組碼（之前都從終端機啟動，沒遇到）。環境裡沒有 LANG、LC_CTYPE、LC_ALL 時，照系統的語言與地區補一個 UTF-8 的 LANG（和 Terminal.app、Ghostty 一樣），系統沒有那個 locale 就用 en_US.UTF-8。
 
+M5-07（對照競品打磨，2026-12-18；細節與驗收步驟在 `docs/COMPARE.md`）：
+- 終端顯示和真實終端一致：清除時帶的底色（BCE）照畫（nvim 清到行尾不再露出主題底色）；plumed 回答程式對前景、
+  背景、游標、調色盤與深淺的查詢（OSC 10/11/12/4、CSI ? 996 n），深淺改變時通知訂閱的程式（mode 2031），
+  nvim 自己選淺色或深色（協議 11）；框線、方塊、點字、Powerline 符號自己畫、填滿格子；游標照程式要求的形狀；
+  波浪底線；全螢幕程式有自己的底色時面板邊距延伸那個顏色；格子對齊裝置像素。
+- 終端配色：底色改成介面卡片色（面板和終端是同一張紙）；亮色與一般色分開，一般色對背景至少 6:1；
+  8 號是淡灰（自動建議、註解）。預設行高 1.35 → 1.2。數值在 PROPOSAL §3.9。
+- 介面外框：標題列與工具列合一（工作區、分支、路徑、佈局切換）；側欄是工作區摘要、終端清單與底部的新增；
+  面板標題寫出倉庫與分支，焦點面板有淡藍框；狀態列寫連線、終端與代理數。按鈕分主次（藍底只給此刻要做的
+  那一個）；分段控制與分頁改成 macOS 的樣式；標題一律系統字（明朝體和介面字混在一起顯得亂）。
+- 「開始」引導：圓圈序號與連線、進度條、完成的收成摘要；路徑用 ~；訊息不再用藍字（像連結）。
+- 拖檔案進終端：插入跳脫過的路徑。
+- App 圖示「雙羽」：晨空漸層上一白一粉兩根羽毛，羽尖相向（`scripts/icon.swift` 畫，打包時做成 icns）。
+- 通知：打包好的 App 用通知中心（第一次啟動問權限；點通知回到 Plume）；開發版沒有 bundle，照舊用 osascript。
+- Metal shader 維持執行時編譯：每台 Mac 都有執行期編譯器；預編譯要 Metal Toolchain，留到 CI 有它時再改。
+- 截圖驗證（假 shell、假代理、乾淨的設定）：提示列、nvim（淺、深）、habamax、並排兩個終端、引導、交接單、
+  設定、交接分頁。打包好的 App 從 `open` 啟動，接上自己的 plumed。
+- 還沒驗證：真的通知（權限詢問、點了回到 Plume）；真人走一次引導（M5 驗收）。
+
 ---
 
 ## Alpha 之後
 
 - Windows 發佈（M2-07 named pipe 與 daemon、MSIX、Authenticode 簽名、WinRT 通知、工作列徽章）
-- 圖標（「雙羽」方向）
 - 名稱的 crates.io、域名、商標檢索
 - 其他代理（OpenCode、Antigravity 等）、SSH / 遠程、手機端、排程、Linux GUI
 
@@ -328,6 +347,11 @@ M5-06（文件與 `--help`，2026-12-17）：`docs/GUIDE.md` 是給使用者的�
 - M4-07、M4-08 完成：廣播（收件者確認、不送給 shell 與在等你回答的代理、審計日誌）；`handoff` / `parallel` / `broadcast` 與別名 `cue` / `divisi` / `tutti` 都有了。
 - CI：Windows 上 `#[cfg(unix)]` 的區塊不見後，前面的 `return` 變成多餘的（clippy needless_return）；改成 if / else。
 - CI：Windows 上 worktree 的測試多出換行符號的變更——plume-git 讀系統設定（Git for Windows 有 `core.autocrlf=true`，取出時轉成 CRLF），測試自己的 git 不讀，提交時把 CRLF 當成修改。測試倉庫裡寫明 `core.autocrlf=false`；實際使用時代理和 Plume 讀同一份設定，不會這樣。
+
+### 2026-12-18
+- 照使用者的截圖修終端顏色：starship 的頭尾、nvim 的底色與深淺（細節在 M5-07）。
+- 對照 Rex、Herdr、Termdock 重新設計介面外框與「開始」引導；App 圖示、通知中心、拖檔案進終端。
+  對照表、上線清單與驗收步驟寫在 `docs/COMPARE.md`。
 
 ### 2026-12-17
 - M4-04、M4-05 完成，M4 驗收的審閱鏈用真的 Claude Code → Codex 跑通（細節在 M4-05）。並行執行與廣播的 GUI 還沒做。

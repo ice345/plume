@@ -3540,6 +3540,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "block2 0.6.2",
  "dirs",
  "gpui",
  "gpui_platform",
@@ -3550,6 +3551,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "plume-agents",
  "plume-config",
  "plume-daemon",

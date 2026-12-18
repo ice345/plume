@@ -42,7 +42,10 @@ libc.workspace = true
 gpui_platform_apple.workspace = true
 # Dock 徽章與跳動（已經在依賴樹裡的版本）。
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSBundle", "NSError"] }
+# 通知中心（打包成 .app 時；點通知回到 Plume）。
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger"] }
+block2 = "0.6"
 # NSWorkspace：系統的「減少動態效果」。
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace", "NSAccessibility"] }
 

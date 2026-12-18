@@ -8,7 +8,8 @@
 # PLUME_SIGN_IDENTITY 指定鑰匙圈裡的憑證：
 #   - 自己建的程式碼簽署憑證：身分固定，重新編譯後系統權限（例如存取「文件」）不必重給；
 #   - Developer ID Application：之後加上 hardened runtime 與公證（M5-04 的其餘部分）。
-# 圖示還沒定（PROPOSAL：暫緩），先用系統預設。bundle ID 是暫定的，公開發佈前要定案（改了通知權限要重給）。
+# 圖示：assets/icon-1024.png（scripts/icon.swift 畫的「雙羽」），這裡做成 icns。
+# bundle ID 是暫定的，公開發佈前要定案（改了通知權限要重給）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,6 +29,14 @@ rm -rf target/package/Plume.app target/package/dmg
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/plume target/release/plumed "$APP/Contents/MacOS/"
 cp THIRD_PARTY_LICENSES.txt "$APP/Contents/Resources/"
+ICONSET="$OUT/Plume.iconset"
+rm -rf "$ICONSET" && mkdir -p "$ICONSET"
+for s in 16 32 128 256 512; do
+  sips -z $s $s assets/icon-1024.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+  sips -z $((s * 2)) $((s * 2)) assets/icon-1024.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Plume.icns"
+rm -rf "$ICONSET"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -41,6 +50,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<string>$BUNDLE_ID</string>
 	<key>CFBundleExecutable</key>
 	<string>plume</string>
+	<key>CFBundleIconFile</key>
+	<string>Plume</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

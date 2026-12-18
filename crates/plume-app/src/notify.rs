@@ -8,8 +8,10 @@
 //! - `log`：不送，寫進 log（測試、量測用）。
 //! - `off`：都不送（徽章也不顯示）。
 //!
-//! 橫幅：通知中心（UNUserNotificationCenter）只給打包成 .app 的程式用；M5 打包前用
-//! `osascript` 的 `display notification`（通知中心把它記在「工序指令編寫程式」名下，點了不會回到 Plume）。
+//! 橫幅：在打包好的 Plume.app 裡用通知中心（UNUserNotificationCenter；點了回到 Plume，
+//! 「系統設定 → 通知」裡是 Plume 自己的一項）。第一次啟動時問一次權限。從終端機直接跑的開發版
+//! 沒有 bundle，通知中心不能用，改用 `osascript` 的 `display notification`（記在「工序指令編寫程式」
+//! 名下，點了不會回到 Plume）。
 
 use plume_agents::notify::Notice;
 
@@ -30,6 +32,16 @@ impl Mode {
             _ => Self::Banner,
         }
     }
+}
+
+/// 啟動時呼叫：打包好的 App 在橫幅模式下先問通知權限（之後的通知才送得出去）。
+pub fn init(mode: Mode) {
+    #[cfg(target_os = "macos")]
+    if mode == Mode::Banner && center::available() {
+        center::authorize();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = mode;
 }
 
 /// 送出一則通知。`urgent` 的（等你）也讓 Dock 圖示跳一下。
@@ -87,6 +99,10 @@ fn bounce() {
 
 #[cfg(target_os = "macos")]
 fn banner(title: &str, body: &str) {
+    if center::available() {
+        center::post(title, body);
+        return;
+    }
     // 文字經 argv 傳給腳本：不必跳脫，內容也不會被當成 AppleScript 執行。
     let spawned = std::process::Command::new("/usr/bin/osascript")
         .args([
@@ -142,5 +158,75 @@ mod mac {
         // 跳一下就好（Critical 會一直跳到使用者回來）。
         NSApplication::sharedApplication(mtm)
             .requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+    }
+}
+
+/// 通知中心。只有在 .app 裡（有 bundle ID）才能用：沒有 bundle 的程序一呼叫就會被系統中止。
+#[cfg(target_os = "macos")]
+mod center {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use block2::RcBlock;
+    use objc2::runtime::Bool;
+    use objc2_foundation::{NSBundle, NSError, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
+        UNUserNotificationCenter,
+    };
+
+    pub fn available() -> bool {
+        static OK: OnceLock<bool> = OnceLock::new();
+        *OK.get_or_init(|| {
+            let bundle = NSBundle::mainBundle();
+            bundle.bundleIdentifier().is_some() && bundle.bundlePath().to_string().ends_with(".app")
+        })
+    }
+
+    pub fn authorize() {
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let done = RcBlock::new(|granted: Bool, err: *mut NSError| {
+            if granted.as_bool() {
+                log::info!("通知中心：已允許");
+            } else if err.is_null() {
+                log::info!("通知中心：沒有允許（系統設定 → 通知 → Plume 可以打開）");
+            } else {
+                // SAFETY：系統給的錯誤物件在回呼期間有效。
+                let e = unsafe { &*err };
+                log::warn!("通知中心：問權限失敗：{}", e.localizedDescription());
+            }
+        });
+        center.requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert,
+            &done,
+        );
+    }
+
+    pub fn post(title: &str, body: &str) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        if !body.is_empty() {
+            content.setBody(&NSString::from_str(body));
+        }
+        let id = format!(
+            "plume-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str(&id),
+            &content,
+            None,
+        );
+        let done = RcBlock::new(|err: *mut NSError| {
+            if !err.is_null() {
+                // SAFETY：同上。
+                let e = unsafe { &*err };
+                log::warn!("送不出通知：{}", e.localizedDescription());
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .addNotificationRequest_withCompletionHandler(&request, Some(&done));
     }
 }

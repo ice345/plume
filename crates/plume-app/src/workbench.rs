@@ -548,7 +548,11 @@ impl Workbench {
             #[cfg(unix)]
             notices: plume_agents::notify::Policy::default(),
             #[cfg(unix)]
-            notify_mode: crate::notify::Mode::from_env(),
+            notify_mode: {
+                let mode = crate::notify::Mode::from_env();
+                crate::notify::init(mode);
+                mode
+            },
             seconds: 0,
             sounds: Default::default(),
             #[cfg(unix)]

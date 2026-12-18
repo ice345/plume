@@ -402,7 +402,7 @@ OpenCode、Antigravity 等放到 MVP 之後；若 Herdr 的檢測清單確認可
 ## 5. 命名與圖標
 
 - **名字：Plume**（已定）。守護進程 `plumed`。待做：crates.io、域名與商標檢索（有一個已歸檔的同名 ActivityPub 部落格引擎）。
-- **圖標：暫緩。** REVISE.md 提出「雙羽」（Twin Feather）新方向，並建議為 macOS、Windows、32 / 16px、選單列、README、官網分別製作版本；`design/prototype/icons.html` 保留為 v0.1 的探索。
+- **圖標：** 2026-12-18 依「雙羽」方向做了初版（晨空漸層、一白一粉兩根羽毛羽尖相向，`scripts/icon.swift` 用 CoreGraphics 畫，打包時做成 icns）。REVISE.md 提出「雙羽」（Twin Feather）新方向，並建議為 macOS、Windows、32 / 16px、選單列、README、官網分別製作版本；`design/prototype/icons.html` 保留為 v0.1 的探索。
 - **IP 邊界**：產品裡不出現京阿尼的角色、劇照、標準字，也不模仿片名字形；作品只透過**語法**進入產品：色彩、空間、節奏、光。
 
 ---
@@ -458,7 +458,7 @@ OpenCode、Antigravity 等放到 MVP 之後；若 Herdr 的檢測清單確認可
 | 平臺順序 | **macOS 先發佈**；Windows 從第一週起進 CI，隨後發佈 |
 | 授權策略 | **免費、閉源**（同 Rex、Termdock）；檢測清單與整合不以社區貢獻為前提 |
 | 名稱檢索 | crates.io、域名、商標檢索**之後再做** |
-| 圖標 | 暫緩（REVISE.md 的「雙羽」為候選） |
+| 圖標 | 「雙羽」初版（2026-12-18，`scripts/icon.swift`）；正式發佈前可再請設計師精修 |
 
 執行計劃見 `docs/ROADMAP.md`。
 
