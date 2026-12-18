@@ -2385,12 +2385,16 @@ impl Workbench {
             )
             .child(div().flex_1())
             .child(
-                Segmented::new("layout", Layout::ALL.map(Layout::label), selected).on_select(
-                    move |i, _, cx| {
-                        wb.update(cx, |this, cx| this.set_layout(Layout::ALL[i], cx))
-                            .ok();
-                    },
-                ),
+                // 按在佈局切換上不要變成拖動視窗（拖動一開始，放開滑鼠的事件就被系統拿走，點不到）。
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Segmented::new("layout", Layout::ALL.map(Layout::label), selected)
+                            .on_select(move |i, _, cx| {
+                                wb.update(cx, |this, cx| this.set_layout(Layout::ALL[i], cx))
+                                    .ok();
+                            }),
+                    ),
             )
     }
 
