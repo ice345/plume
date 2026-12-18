@@ -48,70 +48,70 @@ impl TerminalTheme {
         }
     }
 
+    /// 淺色：底色就是介面卡片的顏色（面板和終端是同一張紙）。一般色在底色上
+    /// 對比至少 4.5:1；亮色稍淺、稍艷，仍然看得清楚（3:1 以上）。8 號是自動建議、
+    /// 註解常用的淡灰。
     pub fn plume_light() -> Self {
-        let (ink, sub) = (0x223349, 0x536378);
-        let (red, green, yellow, blue, magenta, cyan) =
-            (0xa11a38, 0x075f42, 0x855000, 0x165dad, 0x824095, 0x006573);
+        let (ink, sub, faint) = (0x223349, 0x536378, 0x8593a5);
         Self {
             name: "Plume Light",
-            background: h(0xfafcff),
+            background: h(0xfdfefd),
             foreground: h(ink),
             secondary: h(sub),
-            cursor: h(blue),
-            selection: h(0xd6e6fa),
-            diff_add: h(0xddf6e9),
-            diff_del: h(0xffe5e9),
+            cursor: h(0x2a6fa8),
+            selection: h(0xd3e5f3),
+            diff_add: h(0xdcf3e6),
+            diff_del: h(0xfbe4e8),
             ansi: [
                 h(ink),
-                h(red),
-                h(green),
-                h(yellow),
-                h(blue),
-                h(magenta),
-                h(cyan),
+                h(0xa11a38),
+                h(0x075f42),
+                h(0x855000),
+                h(0x165dad),
+                h(0x824095),
+                h(0x006573),
                 h(sub),
-                h(sub),
-                h(red),
-                h(green),
-                h(yellow),
-                h(blue),
-                h(magenta),
-                h(cyan),
-                h(ink),
+                h(faint),
+                h(0xc2304f),
+                h(0x167a55),
+                h(0xa56800),
+                h(0x2f74c4),
+                h(0x9d58b4),
+                h(0x0b8090),
+                h(0x101b29),
             ],
         }
     }
 
+    /// 深色：底色是夜裡的卡片色。亮色是最亮的那一組，一般色稍暗，兩組分得出來。
     pub fn plume_dark() -> Self {
-        let (ink, sub) = (0xe3ebf6, 0xa0b2c9);
-        let (red, green, yellow, blue, magenta, cyan) =
-            (0xffa3b1, 0x82f4b9, 0xffd385, 0x89baff, 0xd8adff, 0x61d9ec);
+        let (ink, sub, faint) = (0xe3ebf6, 0xa0b2c9, 0x687b93);
         Self {
             name: "Plume Dark",
-            background: h(0x101925),
+            background: h(0x161f2b),
             foreground: h(ink),
             secondary: h(sub),
-            cursor: h(blue),
-            selection: h(0x24405f),
-            diff_add: h(0x123b32),
-            diff_del: h(0x49222f),
+            cursor: h(0x8fcff0),
+            selection: h(0x2a4664),
+            diff_add: h(0x16402f),
+            diff_del: h(0x4a2531),
             ansi: [
-                h(0x2a3a50),
-                h(red),
-                h(green),
-                h(yellow),
-                h(blue),
-                h(magenta),
-                h(cyan),
+                h(0x2c3c52),
+                h(0xf2899a),
+                h(0x6fdca5),
+                h(0xf0c070),
+                h(0x79aaf2),
+                h(0xc79cf0),
+                h(0x55c6d9),
                 h(sub),
-                h(sub),
-                h(red),
-                h(green),
-                h(yellow),
-                h(blue),
-                h(magenta),
-                h(cyan),
-                h(ink),
+                h(faint),
+                h(0xffa3b1),
+                h(0x82f4b9),
+                h(0xffd385),
+                h(0x89baff),
+                h(0xd8adff),
+                h(0x61d9ec),
+                h(0xf6f9fd),
             ],
         }
     }

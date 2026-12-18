@@ -91,7 +91,7 @@ impl Default for TerminalStyle {
         Self {
             font_family: "Menlo".into(),
             font_size: 13.0,
-            line_height: 1.35,
+            line_height: 1.2,
             fallback: [
                 "Symbols Nerd Font Mono",
                 "Hack Nerd Font Mono",

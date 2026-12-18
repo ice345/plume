@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, FontWeight, SharedString, Window, div, prelude::*, px};
 use plume_agents::hooks::Agent;
 use plume_kit::plume_theme::{UiTokens, fonts};
-use plume_kit::{QuietButton, color, heading, numeral};
+use plume_kit::{QuietButton, color};
 
 use crate::setup::Setup;
 
@@ -113,26 +113,76 @@ fn minutes(d: Duration) -> String {
     }
 }
 
-/// 一步：序號（完成時是勾）、標題、內容。
+/// 一步的狀態。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Done,
+    /// 第一個還沒完成的：現在要做的。
+    Current,
+    Later,
+}
+
+/// 一步：左邊是圓圈（完成時打勾）與連到下一步的細線，右邊是標題與內容。
+/// 完成的一步收成一行摘要。
 fn step(
     t: &UiTokens,
-    n: &'static str,
+    n: usize,
     title: &'static str,
-    done: bool,
-    body: impl IntoElement,
+    mark: Mark,
+    last: bool,
+    body: AnyElement,
 ) -> AnyElement {
     let c = t.color;
+    let circle = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(22.0))
+        .rounded_full()
+        .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .map(|d| match mark {
+            Mark::Done => d
+                .bg(color(c.voice_a))
+                .text_color(color(c.surface_card))
+                .child("✓"),
+            Mark::Current => d
+                .border_2()
+                .border_color(color(c.voice_a))
+                .text_color(color(c.voice_a))
+                .child(n.to_string()),
+            Mark::Later => d
+                .border_1()
+                .border_color(color(c.line_strong))
+                .text_color(color(c.ink_soft))
+                .child(n.to_string()),
+        });
     div()
         .flex()
-        .gap(px(10.0))
-        .child(div().w(px(22.0)).flex_none().pt(px(1.0)).child(if done {
+        .gap(px(12.0))
+        .child(
             div()
-                .text_size(px(15.0))
-                .text_color(color(c.voice_a))
-                .child("✓")
-        } else {
-            numeral(t, n, 15.0)
-        }))
+                .flex()
+                .flex_col()
+                .items_center()
+                .flex_none()
+                .child(circle)
+                .when(!last, |d| {
+                    d.child(
+                        div()
+                            .w(px(1.0))
+                            .flex_1()
+                            .min_h(px(12.0))
+                            .my(px(4.0))
+                            .bg(color(if mark == Mark::Done {
+                                c.voice_a_sky
+                            } else {
+                                c.line_hair
+                            })),
+                    )
+                }),
+        )
         .child(
             div()
                 .flex()
@@ -140,10 +190,21 @@ fn step(
                 .flex_1()
                 .min_w_0()
                 .gap(px(6.0))
+                .pt(px(2.0))
+                .pb(px(if last { 0.0 } else { 18.0 }))
                 .child(
                     div()
-                        .text_size(px(14.0))
-                        .text_color(color(if done { c.ink_soft } else { c.ink_body }))
+                        .text_size(px(13.0))
+                        .font_weight(if mark == Mark::Current {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(color(match mark {
+                            Mark::Done => c.ink_muted,
+                            Mark::Current => c.ink_body,
+                            Mark::Later => c.ink_muted,
+                        }))
                         .child(title),
                 )
                 .child(body),
@@ -153,10 +214,36 @@ fn step(
 
 fn text(t: &UiTokens, s: impl Into<SharedString>) -> gpui::Div {
     div()
-        .text_size(px(13.0))
-        .line_height(px(19.0))
+        .text_size(px(12.5))
+        .line_height(px(18.0))
         .text_color(color(t.color.ink_soft))
         .child(s.into())
+}
+
+/// 等寬的小塊：路徑、命令。
+fn chip(t: &UiTokens, s: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .flex_none()
+        .max_w_full()
+        .px(px(7.0))
+        .py(px(3.0))
+        .rounded(px(5.0))
+        .bg(color(t.color.surface_mist))
+        .font_family(fonts::MONO)
+        .text_size(px(11.0))
+        .text_color(color(t.color.ink_body))
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .child(s.into())
+}
+
+/// 把文字裡的家目錄換成 ~（引導的提示裡會出現設定檔的路徑）。
+fn tilde_in(s: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if home.len() > 1 => s.replace(&format!("{home}/"), "~/"),
+        _ => s.to_string(),
+    }
 }
 
 pub fn render(
@@ -167,11 +254,34 @@ pub fn render(
     on: OnAct,
 ) -> AnyElement {
     let c = t.color;
-    let button = |id: &'static str, label: &'static str, act: Act, enabled: bool| {
+    let done = [
+        g.agents_ready(),
+        g.git,
+        f.agents_running >= 2,
+        f.handoff_done,
+    ];
+    // 現在要做的：第一個沒完成的（第二步不是倉庫也能往下走，所以跳過它）。
+    let current = [0, 2, 3].into_iter().find(|&i| !done[i]);
+    let mark = |i: usize| {
+        if done[i] {
+            Mark::Done
+        } else if Some(i) == current {
+            Mark::Current
+        } else {
+            Mark::Later
+        }
+    };
+    let button = |id: &'static str, label: &'static str, act: Act, enabled: bool, i: usize| {
         let on = on.clone();
-        QuietButton::new(id, label)
+        let b = QuietButton::new(id, label)
+            .small()
             .disabled(!enabled || g.busy)
-            .on_click(move |_, w, cx| on(act, w, cx))
+            .on_click(move |_, w, cx| on(act, w, cx));
+        if Some(i) == current && enabled {
+            b.primary()
+        } else {
+            b
+        }
     };
 
     // 一、代理
@@ -180,29 +290,26 @@ pub fn render(
         Some(s) => div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .children(s.agents.iter().map(|a| {
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(color(c.line_hair))
+            .children(s.agents.iter().enumerate().map(|(k, a)| {
                 let state: AnyElement = match (&a.exe, &a.status) {
                     (None, _) => div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
-                        .child(text(t, "沒有找到。安裝："))
-                        .child(
-                            div()
-                                .font_family(fonts::MONO)
-                                .text_size(px(11.0))
-                                .text_color(color(c.ink_body))
-                                .child(a.install_hint()),
-                        )
+                        .items_end()
+                        .gap(px(3.0))
+                        .child(text(t, "沒有找到"))
                         .into_any_element(),
                     (Some(_), _) if a.ready() => div()
-                        .text_size(px(13.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(color(c.voice_a))
-                        .child("已認得")
+                        .child("✓ 已認得")
                         .into_any_element(),
                     (Some(_), Err(e)) => div()
-                        .text_size(px(13.0))
+                        .text_size(px(12.0))
                         .text_color(color(c.state_error))
                         .child(e.clone())
                         .into_any_element(),
@@ -211,62 +318,87 @@ pub fn render(
                             Agent::Claude => "welcome-claude",
                             Agent::Codex => "welcome-codex",
                         },
-                        "讓 Plume 認得它",
+                        "認得它",
                         Act::Integrate(a.agent),
                         true,
+                        0,
                     )
                     .into_any_element(),
                 };
                 div()
                     .flex()
-                    .items_start()
-                    .gap(px(8.0))
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .when(k > 0, |d| d.border_t_1().border_color(color(c.line_hair)))
                     .child(
                         div()
-                            .w(px(84.0))
-                            .flex_none()
-                            .pt(px(if a.exe.is_some() && !a.ready() {
-                                6.0
-                            } else {
-                                0.0
-                            }))
-                            .text_size(px(13.0))
-                            .text_color(color(c.ink_muted))
-                            .child(a.label),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .min_h(px(24.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(13.0))
+                                    .text_color(color(c.ink_body))
+                                    .child(a.label),
+                            )
+                            .child(state),
                     )
-                    .child(div().flex().flex_1().min_w_0().child(state))
+                    .when(a.exe.is_none(), |d| d.child(chip(t, a.install_hint())))
             }))
             .into_any_element(),
     };
     let s1 = step(
         t,
-        "I",
+        1,
         "讓 Plume 認得你的代理",
-        g.agents_ready(),
+        mark(0),
+        false,
         div()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(text(t, "認得之後，代理等你、做完、出錯時 Plume 立即知道。"))
-            .child(agents),
+            .when(!done[0], |d| {
+                d.child(text(t, "認得之後，代理等你、做完、出錯時 Plume 立即知道。"))
+            })
+            .child(agents)
+            .into_any_element(),
     );
 
     // 二、專案
     let s2 = step(
         t,
-        "II",
+        2,
         "選一個專案",
-        g.git,
+        if g.git { Mark::Done } else { Mark::Later },
+        false,
         div()
             .flex()
             .flex_col()
+            .items_start()
             .gap(px(6.0))
             .child(
                 div()
-                    .font_family(fonts::MONO)
-                    .text_size(px(12.0))
-                    .text_color(color(c.ink_body))
-                    .child(crate::workbench::tilde(&g.project)),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .max_w_full()
+                    .child(
+                        chip(t, crate::workbench::tilde(&g.project))
+                            .flex_shrink(1.0)
+                            .min_w_0(),
+                    )
+                    .child({
+                        let on = on.clone();
+                        QuietButton::new("welcome-folder", "換一個…")
+                            .small()
+                            .ghost()
+                            .disabled(g.busy)
+                            .on_click(move |_, w, cx| on(Act::Folder, w, cx))
+                    }),
             )
             .child(text(
                 t,
@@ -276,12 +408,7 @@ pub fn render(
                     "不是 git 倉庫：也能交接，但不會帶上變更。建議選一個倉庫。"
                 },
             ))
-            .child(div().flex().child(button(
-                "welcome-folder",
-                "換一個資料夾…",
-                Act::Folder,
-                true,
-            ))),
+            .into_any_element(),
     );
 
     // 三、兩個代理
@@ -293,57 +420,73 @@ pub fn render(
     };
     let s3 = step(
         t,
-        "III",
+        3,
         "並排打開兩個代理",
-        f.agents_running >= 2,
+        mark(2),
+        false,
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .items_start()
+            .gap(px(8.0))
             .child(text(
                 t,
-                format!("在這個專案開{names}，各在一個終端裡。一個寫，另一個審閱。"),
+                if done[2] {
+                    "兩個代理都在跑。".to_string()
+                } else {
+                    format!("在這個專案開{names}，各在一個終端裡：一個寫，一個審閱。")
+                },
             ))
             // 打開了就不再顯示（再按一次會多開兩個）。
             .when(f.agents_running < 2, |d| {
-                d.child(div().flex().child(button(
+                d.child(button(
                     "welcome-open",
                     "並排打開",
                     Act::OpenAgents,
                     !pair.is_empty(),
-                )))
-            }),
+                    2,
+                ))
+            })
+            .into_any_element(),
     );
 
     // 四、交接
     let s4 = step(
         t,
-        "IV",
+        4,
         "第一次交接",
-        f.handoff_done,
+        mark(3),
+        true,
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .items_start()
+            .gap(px(8.0))
             .child(text(
                 t,
-                "請第一個代理做一件小事，例如「在 README 加一段安裝說明」。它做完後，交給另一個代理審閱：",
+                if done[3] {
+                    "交接做完了，審閱結果已經貼回第一個代理。"
+                } else {
+                    "請第一個代理做一件小事，例如「在 README 加一段安裝說明」。做完後交給另一個代理審閱："
+                },
             ))
-            .when(!f.handoff_done, |d| {
-                d.child(div().flex().child(button(
+            .when(!done[3], |d| {
+                d.child(button(
                     "welcome-review",
                     "交給另一個代理審閱",
                     Act::Review,
                     f.agents_running >= 2,
-                )))
+                    3,
+                ))
+                .child(text(
+                    t,
+                    match &review_keys {
+                        Some(k) => format!("自己寫交接單：{k}，或命令面板的「交接…」。"),
+                        None => "自己寫交接單：命令面板的「交接…」。".into(),
+                    },
+                ))
             })
-            .child(text(
-                t,
-                match &review_keys {
-                    Some(k) => format!("自己寫交接單：{k}，或命令面板的「交接…」。審閱結果會貼回第一個代理。"),
-                    None => "自己寫交接單：命令面板的「交接…」。審閱結果會貼回第一個代理。".into(),
-                },
-            )),
+            .into_any_element(),
     );
 
     let finish: AnyElement = match g.finished {
@@ -356,7 +499,8 @@ pub fn render(
             .bg(color(c.voice_a_wash))
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(c.voice_a))
                     .child(format!("完成了，用了 {}", minutes(d))),
             )
@@ -367,17 +511,13 @@ pub fn render(
             .child(div().flex().child({
                 let on = on.clone();
                 QuietButton::new("welcome-close", "關掉引導")
+                    .small()
                     .on_click(move |_, w, cx| on(Act::Close, w, cx))
             }))
             .into_any_element(),
         None => div().into_any_element(),
     };
-    let footer = div().flex().child({
-        let on = on.clone();
-        QuietButton::new("welcome-skip", "略過引導")
-            .ghost()
-            .on_click(move |_, w, cx| on(Act::Close, w, cx))
-    });
+    let finished = done.iter().filter(|d| **d).count();
 
     div()
         .id("welcome")
@@ -386,30 +526,82 @@ pub fn render(
         .flex_1()
         .min_h_0()
         .gap(px(18.0))
-        .p(px(16.0))
+        .px(px(18.0))
+        .pt(px(18.0))
+        .pb(px(16.0))
         .overflow_y_scroll()
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
-                .child(heading(t, "開始使用", 17.0))
-                .child(text(t, "跑起兩個代理、完成第一次交接，大約 5 分鐘。")),
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .child(plume_kit::title(t, "開始使用", 15.0))
+                        .child(
+                            div()
+                                .ml_auto()
+                                .text_size(px(12.0))
+                                .text_color(color(c.ink_soft))
+                                .child(format!("{finished} / 4")),
+                        ),
+                )
+                .child(text(t, "跑起兩個代理、完成第一次交接，大約 5 分鐘。"))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.0))
+                        .mt(px(4.0))
+                        .children(done.iter().map(|d| {
+                            div().flex_1().h(px(3.0)).rounded(px(2.0)).bg(color(if *d {
+                                c.voice_a
+                            } else {
+                                c.surface_mist
+                            }))
+                        })),
+                ),
         )
         // 完成了：放在最上面（不必捲動就看得到）。
         .when(g.finished.is_some(), |d| d.child(finish))
-        .child(s1)
-        .child(s2)
-        .child(s3)
-        .child(s4)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(s1)
+                .child(s2)
+                .child(s3)
+                .child(s4),
+        )
         .children(g.note.clone().map(|(n, err)| {
             div()
-                .text_size(px(13.0))
-                .line_height(px(19.0))
-                .text_color(color(if err { c.state_error } else { c.voice_a }))
-                .child(n)
+                .flex()
+                .gap(px(8.0))
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .bg(color(c.surface_glass))
+                .text_size(px(12.0))
+                .line_height(px(17.0))
+                .text_color(color(if err { c.state_error } else { c.ink_muted }))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(color(if err { c.state_error } else { c.voice_a }))
+                        .child(if err { "!" } else { "✓" }),
+                )
+                .child(div().flex_1().min_w_0().child(tilde_in(&n)))
         }))
-        .when(g.finished.is_none(), |d| d.child(footer))
+        .when(g.finished.is_none(), |d| {
+            d.child(div().flex().child({
+                let on = on.clone();
+                QuietButton::new("welcome-skip", "略過引導")
+                    .small()
+                    .ghost()
+                    .on_click(move |_, w, cx| on(Act::Close, w, cx))
+            }))
+        })
         .into_any_element()
 }
 

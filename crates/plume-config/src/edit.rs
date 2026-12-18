@@ -112,7 +112,7 @@ pub const TEMPLATE: &str = "\
 # [font]
 # family = \"Menlo\"
 # size = 13
-# line_height = 1.35
+# line_height = 1.2
 # fallback = [\"Symbols Nerd Font Mono\", \"PingFang TC\"]
 # ligatures = true        # 連字（例如 JetBrains Mono 的 ->、!=）
 #

@@ -472,6 +472,7 @@ impl Render for Sheet {
                     },
                 )
                 .keys("⌘↵")
+                .primary()
                 .disabled(self.sending)
                 .on_click(move |_, _, cx| {
                     s_this.update(cx, |s, cx| s.send(cx)).ok();

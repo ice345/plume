@@ -251,6 +251,7 @@ impl Render for Tutti {
                     },
                 )
                 .keys("⌘↵")
+                .primary()
                 .disabled(self.sending || count == Some(0))
                 .on_click(move |_, _, cx| {
                     s_this.update(cx, |s, cx| s.send(cx)).ok();

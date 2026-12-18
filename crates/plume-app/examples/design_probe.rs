@@ -217,7 +217,7 @@ impl Render for Probe {
                             .text_size(px(13.0))
                             .p(px(14.0))
                             .rounded(px(8.0))
-                            .bg(rgb(0xfafcff))
+                            .bg(rgb(0xfdfefd))
                             .border_1()
                             .border_color(hair)
                             .text_color(rgb(0x223349))

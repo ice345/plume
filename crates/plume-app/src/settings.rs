@@ -600,6 +600,7 @@ impl Render for Settings {
                     .child(
                         QuietButton::new("settings-done", "完成")
                             .keys("Esc")
+                            .primary()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
                     ),
             )

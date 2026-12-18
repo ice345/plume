@@ -225,7 +225,7 @@ pub fn card(t: &UiTokens, focused: bool) -> Div {
     let d = div()
         .border_1()
         .border_color(color(t.color.line_hair))
-        .rounded(px(SHAPE.radius_card))
+        .rounded(px(SHAPE.radius_control + 4.0))
         .bg(color(t.color.surface_card));
     if focused {
         d.shadow(panel_shadows(t))
@@ -253,12 +253,8 @@ pub fn numeral(t: &UiTokens, text: impl Into<SharedString>, size: f32) -> Div {
 
 /// 區段標題：明朝體。
 pub fn heading(t: &UiTokens, text: impl Into<SharedString>, size: f32) -> Div {
-    div()
-        .font_family(fonts::DISPLAY)
-        .font_weight(FontWeight::MEDIUM)
-        .text_size(px(size))
-        .text_color(color(t.color.ink_muted))
-        .child(text.into())
+    // 系統字、半粗：和按鈕、分頁同一套字（明朝體和介面字混在一起顯得亂）。
+    title(t, text, (size - 2.0).max(13.0))
 }
 
 /// 等寬的小字：路徑、分支、指令。
@@ -306,13 +302,16 @@ pub fn hint_bar(t: &UiTokens) -> Div {
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// 安靜的按鈕：藍色細框、膠囊形；`ghost` 沒有框，用於次要動作。
+/// 按鈕。預設是安靜的次要按鈕（髮絲框、紙底）；`primary` 是此刻要做的那一個（藍底，
+/// 一個區塊最多一個）；`ghost` 沒有框，用於更次要的動作。
 #[derive(IntoElement)]
 pub struct QuietButton {
     id: ElementId,
     label: SharedString,
     keys: Option<SharedString>,
     ghost: bool,
+    primary: bool,
+    small: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
 }
@@ -324,6 +323,8 @@ impl QuietButton {
             label: label.into(),
             keys: None,
             ghost: false,
+            primary: false,
+            small: false,
             disabled: false,
             on_click: None,
         }
@@ -331,6 +332,18 @@ impl QuietButton {
 
     pub fn ghost(mut self) -> Self {
         self.ghost = true;
+        self
+    }
+
+    /// 此刻要做的動作：藍底白字。
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// 矮一點（列表裡、標題列上）。
+    pub fn small(mut self) -> Self {
+        self.small = true;
         self
     }
 
@@ -355,10 +368,19 @@ impl RenderOnce for QuietButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
         let c = t.color;
-        let (border, text) = match (self.disabled, self.ghost) {
-            (true, _) => (color(c.line_control), color(c.ink_soft)),
-            (false, true) => (transparent_black(), color(c.ink_soft)),
-            (false, false) => (color(c.voice_a), color(c.voice_a)),
+        let (bg, border, text) = match (self.disabled, self.primary, self.ghost) {
+            (true, _, _) => (
+                transparent_black(),
+                color(c.line_hair),
+                color(c.ink_soft).opacity(0.7),
+            ),
+            (false, true, _) => (color(c.voice_a), color(c.voice_a), color(c.surface_card)),
+            (false, false, true) => (transparent_black(), transparent_black(), color(c.ink_muted)),
+            (false, false, false) => (
+                color(c.surface_card),
+                color(c.line_strong),
+                color(c.ink_body),
+            ),
         };
         let mut d = div()
             .id(self.id)
@@ -366,29 +388,40 @@ impl RenderOnce for QuietButton {
             .flex_none()
             .items_center()
             .gap(px(6.0))
-            .h(px(30.0))
-            .px(px(13.0))
-            .rounded(px(SHAPE.radius_pill))
+            .h(px(if self.small { 24.0 } else { 28.0 }))
+            .px(px(if self.small { 9.0 } else { 12.0 }))
+            .rounded(px(SHAPE.radius_control - 1.0))
             .border_1()
             .border_color(border)
-            .text_size(px(13.0))
+            .bg(bg)
+            .text_size(px(if self.small { 12.0 } else { 13.0 }))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(text)
             .whitespace_nowrap()
+            .when(!self.ghost && !self.disabled && !self.primary, |d| {
+                d.shadow(vec![shadow(t.shadow_float)])
+            })
             .children(self.keys.map(|k| {
                 div()
                     .font_family(fonts::MONO)
-                    .text_size(px(12.0))
-                    .text_color(color(c.ink_muted))
+                    .text_size(px(11.0))
+                    .text_color(if self.primary {
+                        color(c.surface_card).opacity(0.8)
+                    } else {
+                        color(c.ink_soft)
+                    })
                     .child(k)
             }))
             .child(self.label);
         if !self.disabled {
-            let ghost = self.ghost;
+            let (ghost, primary) = (self.ghost, self.primary);
             d = d.cursor_pointer().hover(move |s| {
-                if ghost {
-                    s.bg(color(c.surface_glass)).text_color(color(c.voice_a))
+                if primary {
+                    s.bg(color(c.voice_a).opacity(0.88))
+                } else if ghost {
+                    s.bg(color(c.surface_glass)).text_color(color(c.ink_body))
                 } else {
-                    s.bg(color(c.voice_a_wash))
+                    s.bg(color(c.surface_glass))
                 }
             });
             if let Some(f) = self.on_click {
@@ -439,42 +472,44 @@ impl RenderOnce for Segmented {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
         let c = t.color;
+        // macOS 的分段控制：淺槽、選中的一格浮起來。
         let mut d = div()
             .flex()
             .flex_none()
-            .border_1()
-            .border_color(color(c.line_control))
+            .gap(px(2.0))
+            .p(px(2.0))
             .rounded(px(SHAPE.radius_control))
-            .overflow_hidden();
+            .bg(color(c.surface_mist));
         for (i, label) in self.items.into_iter().enumerate() {
             let on = self.selected.contains(&i);
             let mut item = div()
                 .id(ElementId::NamedInteger(self.id.clone(), i as u64))
                 .flex()
                 .items_center()
-                .h(px(30.0))
-                .px(px(12.0))
-                .text_size(px(13.0))
+                .h(px(22.0))
+                .px(px(11.0))
+                .rounded(px(SHAPE.radius_control - 2.0))
+                .text_size(px(12.0))
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .when(i > 0, |d| {
-                    d.border_l_1().border_color(color(c.line_control))
-                })
                 .child(label);
             item = if on {
-                item.bg(color(c.voice_a_wash))
-                    .text_color(color(c.voice_a))
-                    .font_weight(FontWeight::BOLD)
+                item.bg(color(c.surface_card))
+                    .shadow(vec![shadow(t.shadow_float)])
+                    .text_color(color(c.ink_body))
+                    .font_weight(FontWeight::SEMIBOLD)
             } else {
                 item.text_color(color(c.ink_muted))
-                    .hover(move |s| s.bg(color(c.surface_glass)))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(move |s| s.text_color(color(c.ink_body)))
             };
             if let Some(f) = self.on_select.clone() {
                 item = item.on_click(move |_, w, cx| f(i, w, cx));
             }
             d = d.child(item);
         }
-        d
+        // 外面再包一層 flex：放在一般的 div 裡也不會被拉滿整行。
+        div().flex().child(d)
     }
 }
 
@@ -514,9 +549,11 @@ impl RenderOnce for Tabs {
         let c = t.color;
         let mut d = div()
             .flex()
-            .gap(px(2.0))
-            .px(px(10.0))
-            .pt(px(6.0))
+            .flex_none()
+            .items_end()
+            .gap(px(14.0))
+            .h(px(40.0))
+            .px(px(16.0))
             .border_b_1()
             .border_color(hair(t));
         for (i, (label, count)) in self.items.into_iter().enumerate() {
@@ -524,16 +561,15 @@ impl RenderOnce for Tabs {
             let mut tab = div()
                 .id(ElementId::NamedInteger(self.id.clone(), i as u64))
                 .flex()
-                .items_baseline()
-                .px(px(10.0))
-                .pt(px(8.0))
-                .pb(px(7.0))
+                .items_center()
+                .gap(px(5.0))
+                .h(px(32.0))
                 .border_b_2()
-                .text_size(px(14.0))
+                .text_size(px(13.0))
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .child(label)
-                .children(count.map(|n| numeral(t, n.to_string(), 14.0).ml(px(5.0))));
+                .children(count.map(|n| badge(t, n, on)));
             tab = if on {
                 tab.border_color(color(c.voice_a))
                     .text_color(color(c.ink_body))
@@ -541,6 +577,7 @@ impl RenderOnce for Tabs {
             } else {
                 tab.border_color(transparent_black())
                     .text_color(color(c.ink_muted))
+                    .font_weight(FontWeight::MEDIUM)
                     .hover(move |s| s.text_color(color(c.ink_body)))
             };
             if let Some(f) = self.on_select.clone() {
@@ -550,6 +587,69 @@ impl RenderOnce for Tabs {
         }
         d
     }
+}
+
+/// 計數的小圓角標（分頁、列表）。`strong` 時用藍。
+pub fn badge(t: &UiTokens, n: usize, strong: bool) -> Div {
+    let c = t.color;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .min_w(px(18.0))
+        .h(px(16.0))
+        .px(px(5.0))
+        .rounded(px(8.0))
+        .bg(color(if strong {
+            c.voice_a_wash
+        } else {
+            c.surface_mist
+        }))
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(if strong { c.voice_a } else { c.ink_muted }))
+        .child(n.to_string())
+}
+
+/// 功能性的標題：系統字、半粗（明朝體只留給少數展示的地方）。
+pub fn title(t: &UiTokens, text: impl Into<SharedString>, size: f32) -> Div {
+    div()
+        .text_size(px(size))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(t.color.ink_body))
+        .child(text.into())
+}
+
+/// 小標籤：側欄區段的名稱（「終端」「代理」）。
+pub fn eyebrow(t: &UiTokens, text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(t.color.ink_soft))
+        .child(text.into())
+}
+
+/// 狀態的小圓點：等你（藍、外圈）、執行中（天藍）、出錯、待續（粉）、其他（灰）。
+pub fn status_dot(t: &UiTokens, tone: Tone, active: bool) -> Div {
+    let c = t.color;
+    let (fill, ring) = match (tone, active) {
+        (Tone::Now, _) => (c.voice_a, Some(c.voice_a_wash)),
+        (Tone::Error, _) => (c.state_error, None),
+        (Tone::Pending, _) => (c.voice_b, None),
+        (Tone::Quiet, true) => (c.voice_a_sky, None),
+        (Tone::Quiet, false) => (c.line_strong, None),
+    };
+    let dot = div().size(px(7.0)).rounded_full().bg(color(fill));
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(13.0))
+        .rounded_full()
+        .when_some(ring, |d, r| d.bg(color(r)))
+        .child(dot)
 }
 
 // ---------- 列表 ----------
@@ -670,31 +770,36 @@ impl RenderOnce for Row {
         let mut d = div()
             .id(self.id)
             .flex()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .w_full()
-            .pt(px(7.0))
-            .pb(px(8.0))
-            .pl(px(6.0))
-            .pr(px(8.0))
+            .py(px(7.0))
+            .pl(px(8.0))
+            .pr(px(10.0))
             .rounded(px(SHAPE.radius_control))
             .cursor_pointer()
-            .child(numeral(t, self.index, 14.0).w(px(18.0)).flex_none())
+            .child(
+                numeral(t, self.index, 13.0)
+                    .w(px(18.0))
+                    .flex_none()
+                    .pt(px(1.0)),
+            )
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .gap(px(2.0))
                     .flex_1()
                     .min_w_0()
                     .child(
                         div()
                             .flex()
                             .items_baseline()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(14.0))
+                                    .text_size(px(13.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(color(c.ink_body))
                                     .whitespace_nowrap()
@@ -702,11 +807,14 @@ impl RenderOnce for Row {
                                     .text_ellipsis()
                                     .child(self.name),
                             )
-                            .children(self.status.map(|(s, tone)| status_text(t, s, tone))),
+                            .children(
+                                self.status
+                                    .map(|(s, tone)| status_text(t, s, tone).text_size(px(12.0))),
+                            ),
                     )
                     .children(self.meta.map(|m| {
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(12.0))
                             .text_color(color(c.ink_soft))
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -717,7 +825,7 @@ impl RenderOnce for Row {
                         d.child(
                             div()
                                 .relative()
-                                .mt(px(5.0))
+                                .mt(px(4.0))
                                 .h(px(6.0))
                                 .w_full()
                                 .child(
@@ -748,7 +856,7 @@ impl RenderOnce for Row {
                     }),
             );
         d = if self.current {
-            d.bg(color(c.voice_a_wash))
+            d.bg(color(c.surface_mist))
         } else {
             d.hover(move |s| s.bg(color(c.surface_glass)))
         };
