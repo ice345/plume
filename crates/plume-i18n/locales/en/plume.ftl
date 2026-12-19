@@ -765,3 +765,22 @@ cmd-split-down = Split down
 cmd-zoom = Zoom or restore terminal
 cmd-arrange-row = Arrange side by side
 cmd-arrange-grid = Arrange in a grid
+
+## 選單列與主選單
+menubar-nobody = Nobody is waiting for you
+menubar-waiting = Waiting for you ({ $n })
+menubar-open = Open Plume
+menubar-just-now = just now
+menubar-waited = waiting { $min } min
+menu-shell = Shell
+menu-edit = Edit
+menu-view = View
+menu-agents = Agents
+menu-window = Window
+menu-help = Help
+cmd-hide = Hide Plume
+cmd-hide-others = Hide Others
+cmd-show-all = Show All
+row-menu-bar = Menu bar
+menu-bar-note = A feather: a pink dot when an agent needs you; click it for the inbox
+menubar-item = { $label } ({ $waited })

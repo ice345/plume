@@ -109,6 +109,7 @@ pub const TEMPLATE: &str = "\
 # light = \"morning\"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
 #                         # auto：系統深色時夜，淺色時中午前晨、之後午後
 # sound = false           # 聲音：等你輕叩、交接做完合上（每 10 秒最多兩聲）
+# menu_bar = true         # 選單列的羽毛：有人等你時加粉點，點開是收件匣（macOS）
 # language = \"auto\"       # 介面語言：auto（跟著系統）、zh-TW、en
 #
 # [font]
@@ -137,6 +138,7 @@ pub const TEMPLATE_EN: &str = "\
 # light = \"morning\"       # interface light: morning, afternoon, night;
 #                         # auto: night when the system is dark, otherwise morning before noon, afternoon after
 # sound = false           # sounds: a soft tap when an agent needs you, a close when a handoff is done (at most two per 10 s)
+# menu_bar = true         # the feather in the menu bar: a pink dot when an agent needs you; click for the inbox (macOS)
 # language = \"auto\"       # interface language: auto (follow the system), zh-TW, en
 #
 # [font]

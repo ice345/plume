@@ -558,6 +558,31 @@ impl Settings {
                 .child(seg(sounds))
                 .child(note(t, t!("sound-note"))),
         ));
+        #[cfg(target_os = "macos")]
+        {
+            let on = self.config.ui.menu_bar;
+            let bar = Segmented::new("settings-menu-bar", [t!("off"), t!("on")], usize::from(on))
+                .on_select(pick(cx, |i| {
+                    // 開是預設：拿掉這一項。
+                    let v = if i == 1 {
+                        Value::Remove
+                    } else {
+                        Value::Bool(false)
+                    };
+                    vec![Change::new("ui", "menu_bar", v)]
+                }));
+            items.push(Item::new(
+                Notifications,
+                t!("row-menu-bar"),
+                "menu bar status item feather tray 選單列 羽毛 狀態",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(seg(bar))
+                    .child(note(t, t!("menu-bar-note"))),
+            ));
+        }
         items.push(Item::new(
             Notifications,
             t!("row-system-notifications"),
@@ -960,6 +985,9 @@ fn action_label(action: &str) -> String {
         "plume::OpenBroadcast" => "cmd-broadcast",
         "plume::NewPane" => "cmd-new-pane",
         "plume::NewTab" => "cmd-new-tab",
+        "plume::Hide" => "cmd-hide",
+        "plume::HideOthers" => "cmd-hide-others",
+        "plume::ShowAll" => "cmd-show-all",
         "plume::NextTab" => "cmd-next-tab",
         "plume::PrevTab" => "cmd-prev-tab",
         "plume::MoveToNewTab" => "cmd-move-to-new-tab",

@@ -18,6 +18,7 @@
 //! light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
 //!                         # auto：系統深色時夜，淺色時中午前晨、之後午後
 //! sound = false           # 聲音：等你輕叩、交接做完合上（每 10 秒最多兩聲）
+//! menu_bar = true         # 選單列的羽毛：有人等你時加粉點，點開是收件匣（macOS）
 //! language = "auto"       # 介面語言：auto（跟著系統）、zh-TW、en
 //!
 //! [terminal]
@@ -112,7 +113,7 @@ impl Colors {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UiConfig {
     /// 介面光線。`auto` 時是現在算出來的（見 [`UiConfig::auto_light`]），載入時先當成晨。
     pub light: Light,
@@ -122,6 +123,20 @@ pub struct UiConfig {
     pub sound: bool,
     /// 介面語言；`None` 是 `auto`：跟著系統的偏好語言（見 [`Lang::pick`]）。
     pub language: Option<Lang>,
+    /// 選單列的羽毛（預設開；macOS）。
+    pub menu_bar: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            light: Light::default(),
+            auto_light: false,
+            sound: false,
+            language: None,
+            menu_bar: true,
+        }
+    }
 }
 
 impl UiConfig {
@@ -397,6 +412,11 @@ fn read_ui(ui: &mut UiConfig, value: toml::Value, warnings: &mut Vec<String>) {
                     ui.sound = v;
                 }
             }
+            "menu_bar" => {
+                if let Some(v) = get::<bool>("ui", &key, value, warnings) {
+                    ui.menu_bar = v;
+                }
+            }
             "language" => {
                 if let Some(code) = get::<String>("ui", &key, value, warnings) {
                     match Lang::from_code(&code) {
@@ -536,7 +556,7 @@ mod tests {
     #[test]
     fn auto_light_follows_the_system_and_the_clock() {
         let mut c = parse("[ui]\nlight = \"auto\"\n").config;
-        assert!(c.ui.auto_light && !c.ui.sound);
+        assert!(c.ui.auto_light && !c.ui.sound && c.ui.menu_bar);
         assert!(!c.ui.resolve(false, 9) && c.ui.light == Light::Morning);
         assert!(c.ui.resolve(false, 14) && c.ui.light == Light::Afternoon);
         assert_eq!(c.terminal_theme(), ThemeName::PlumeAfternoon);
@@ -557,6 +577,7 @@ mod tests {
             [ui]
             light = "afternoon"
             sound = true
+            menu_bar = false
 
             [font]
             family = "JetBrains Mono"
@@ -582,7 +603,7 @@ mod tests {
         assert_eq!(c.font.fallback, ["PingFang TC"]);
         assert!(!c.font.ligatures);
         assert_eq!(c.ui.light, Light::Afternoon);
-        assert!(c.ui.sound && !c.ui.auto_light);
+        assert!(c.ui.sound && !c.ui.auto_light && !c.ui.menu_bar);
         assert_eq!(c.terminal.theme, Some(ThemeName::PlumeDark));
         assert_eq!(c.terminal_theme(), ThemeName::PlumeDark, "explicit wins");
         assert_eq!(c.terminal.scrollback, 50_000);

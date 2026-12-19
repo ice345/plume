@@ -71,7 +71,10 @@ actions!(
         NewTab,
         NextTab,
         PrevTab,
-        MoveToNewTab
+        MoveToNewTab,
+        Hide,
+        HideOthers,
+        ShowAll
     ]
 );
 
@@ -578,6 +581,10 @@ pub struct Workbench {
     notices: plume_agents::notify::Policy,
     #[cfg(unix)]
     notify_mode: crate::notify::Mode,
+    /// 選單列的羽毛（B8）：放上去了就是上次送出的狀態；沒放是 None。
+    menubar: Option<crate::menubar::State>,
+    /// 主視窗（選單列的點擊在 GPUI 之外發生，經它回到視窗）。
+    window_handle: Option<gpui::AnyWindowHandle>,
     /// 設定監看計時器走了幾秒。
     seconds: u64,
     /// 聲音（預設關）。
@@ -670,6 +677,8 @@ impl Workbench {
                 }
                 mode
             },
+            menubar: None,
+            window_handle: None,
             seconds: 0,
             sounds: Default::default(),
             #[cfg(unix)]
@@ -838,6 +847,20 @@ impl Workbench {
             name
         } else {
             format!("{name} {}", same + 1)
+        }
+    }
+
+    /// 標題列與提示列寫的工作區：(名稱, 路徑)。終端所在的工作區，不知道時是視窗打開時的那個。
+    fn place_of(&self, session: Option<u64>) -> (SharedString, SharedString) {
+        match session.and_then(|s| self.workspace_of(s)) {
+            Some(p) => (
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.to_string_lossy().into_owned())
+                    .into(),
+                tilde(p).into(),
+            ),
+            None => (self.workspace.clone(), self.workspace_path.clone()),
         }
     }
 
@@ -1713,6 +1736,7 @@ impl Workbench {
                         } else {
                             wb.agents.insert(session, *status);
                         }
+                        wb.sync_menubar();
                         // 正看著的終端做完了：直接算看過。
                         let focused = wb.panes.get(wb.focused).map(|p| p.read(cx).session_id().0);
                         if done && focused == Some(session) && window.is_window_active() {
@@ -1789,6 +1813,7 @@ impl Workbench {
                         wb.plan_from.remove(&session);
                         wb.notices.forget(session);
                         crate::notify::badge(wb.notify_mode, wb.notices.waiting());
+                        wb.sync_menubar();
                         if let Some(i) = found {
                             wb.remove_pane(i, window, cx);
                         }
@@ -1937,6 +1962,87 @@ impl Workbench {
             .and_then(|m| m.modified().ok())
     }
 
+    /// 選單列的羽毛：照設定放上或拿掉（量測時不放）。
+    pub fn watch_menubar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_handle = Some(window.window_handle());
+        let on = self.config.ui.menu_bar;
+        self.set_menubar(on, cx);
+    }
+
+    fn set_menubar(&mut self, on: bool, cx: &mut Context<Self>) {
+        match (on && self.bench.is_none(), self.menubar.is_some()) {
+            (true, false) => {
+                let (Some(rx), Some(handle)) = (crate::menubar::install(), self.window_handle)
+                else {
+                    return;
+                };
+                self.menubar = Some(crate::menubar::State::default());
+                cx.spawn(async move |this, cx| {
+                    while let Ok(pick) = rx.recv().await {
+                        let alive = cx.update_window(handle, |_, window, cx| {
+                            this.update(cx, |wb, cx| wb.on_menubar_pick(pick, window, cx))
+                        });
+                        if !matches!(alive, Ok(Ok(()))) {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                cx.notify();
+            }
+            (false, true) => {
+                crate::menubar::hide();
+                self.menubar = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// 選單列上點了一項：Plume 拿到前面，回到那個終端。
+    fn on_menubar_pick(
+        &mut self,
+        pick: crate::menubar::Pick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.activate(true);
+        window.activate_window();
+        if let crate::menubar::Pick::Session(s) = pick
+            && let Some(i) = self.pane_of(s, cx)
+        {
+            self.focus_pane(i, window, cx);
+        }
+    }
+
+    /// 選單列跟著收件匣：等你的（等最久的在前）、有沒有出錯的。
+    /// 狀態一變就叫（Plume 隱藏或縮小時視窗不重畫，選單列也要跟著），畫之前也比對一次。
+    fn sync_menubar(&mut self) {
+        if self.menubar.is_none() {
+            return;
+        }
+        let mut waiting: Vec<crate::menubar::Entry> = self
+            .agents
+            .iter()
+            .filter(|(_, a)| a.state == AgentState::Blocked)
+            .map(|(s, a)| crate::menubar::Entry {
+                session: *s,
+                who: a.agent.clone().unwrap_or_else(|| t!("terminal")),
+                place: self
+                    .workspace_of(*s)
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
+                what: request_text(a),
+                since: a.since,
+            })
+            .collect();
+        waiting.sort_by_key(|e| (e.since, e.session));
+        let failed = self.agents.values().any(|a| a.state == AgentState::Errored);
+        let state = crate::menubar::State { waiting, failed };
+        if self.menubar.as_ref() != Some(&state) {
+            crate::menubar::update(&state);
+            self.menubar = Some(state);
+        }
+    }
+
     /// 記下啟動時的設定，之後每秒檢查設定檔，改了就重新載入。
     pub fn watch_config(
         &mut self,
@@ -2009,6 +2115,7 @@ impl Workbench {
         // 語言換了：先換上、重畫所有視窗，再讀一次讓警告也照新的語言。
         if crate::lang::resolve(loaded.config.ui.language) != plume_i18n::language() {
             crate::lang::apply(loaded.config.ui.language);
+            cx.set_menus(crate::app_menus());
             cx.refresh_windows();
             loaded = plume_config::load();
         }
@@ -2016,6 +2123,7 @@ impl Workbench {
         let (dark, hour) = crate::light_inputs(cx);
         new.ui.resolve(dark, hour);
         self.sounds.on = new.ui.sound;
+        self.set_menubar(new.ui.menu_bar, cx);
         let mut warnings = loaded.warnings;
         if new.keys != self.config.keys {
             cx.clear_key_bindings();
@@ -2675,18 +2783,14 @@ impl Workbench {
             .count();
         let who = [
             a.agent.clone(),
-            Some(self.workspace.to_string()),
+            Some(self.place_of(Some(session)).0.to_string()),
             a.branch.clone(),
         ]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let what = a.detail.clone().unwrap_or_else(|| match a.reason {
-            Some(BlockReason::Question) => t!("reason-question"),
-            Some(BlockReason::Login) => t!("reason-login"),
-            _ => t!("reason-permission-long"),
-        });
+        let what = request_text(a);
         let permission = a.reason == Some(BlockReason::Permission) && a.request.is_some();
         let request = a.request.clone().unwrap_or_default();
         let busy = self.answering.as_deref() == Some(request.as_str());
@@ -2842,15 +2946,16 @@ impl Workbench {
 
     // ---------- 畫面 ----------
 
-    /// 標題列（和工具列合在一起）：工作區、路徑與焦點終端的分支；右邊是佈局。
+    /// 標題列（和工具列合在一起）：焦點終端的工作區、路徑與分支；右邊是佈局。
     fn render_app_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = plume_kit::tokens(cx);
         let selected = usize::from(!self.zoomed);
         let wb = cx.entity().downgrade();
-        let branch = self
-            .focused_session(cx)
+        let focused = self.focused_session(cx);
+        let branch = focused
             .and_then(|s| self.git_info.get(&s))
             .and_then(|g| g.branch.clone());
+        let (name, path) = self.place_of(focused);
         div()
             .flex()
             .flex_none()
@@ -2869,7 +2974,7 @@ impl Workbench {
                     window.start_window_move();
                 }
             })
-            .child(plume_kit::title(t, self.workspace.clone(), 13.0).flex_none())
+            .child(plume_kit::title(t, name, 13.0).flex_none())
             .children(branch.map(|b| {
                 div()
                     .flex_none()
@@ -2883,7 +2988,7 @@ impl Workbench {
                     .child(b)
             }))
             .child(
-                plume_kit::mono(t, self.workspace_path.clone())
+                plume_kit::mono(t, path)
                     .text_size(px(11.0))
                     .min_w_0()
                     .flex_shrink(1.0),
@@ -3010,11 +3115,7 @@ impl Workbench {
         let mut list = div().flex().flex_col().gap(px(2.0));
         for (i, session, a) in waiting {
             let who = a.agent.clone().unwrap_or_else(|| t!("terminal"));
-            let what = a.detail.clone().unwrap_or_else(|| match a.reason {
-                Some(BlockReason::Question) => t!("reason-question"),
-                Some(BlockReason::Login) => t!("reason-login"),
-                _ => t!("reason-permission-long"),
-            });
+            let what = request_text(&a);
             let place = self
                 .workspace_of(session)
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
@@ -4473,6 +4574,7 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames += 1;
         self.tidy_tabs(cx);
+        self.sync_menubar();
         self.tick(cx);
         self.sync_changes(cx);
         if self.bench.is_some() {
@@ -4706,6 +4808,15 @@ fn parse_layout(v: &serde_json::Value) -> (Vec<Tab>, usize, bool) {
     }
     let tab = (v["tab"].as_u64().unwrap_or(0) as usize).min(tabs.len() - 1);
     (tabs, tab, zoomed)
+}
+
+/// 等你的請求要什麼：代理給的說明（命令、問題），沒有就照原因說。
+fn request_text(a: &AgentStatus) -> String {
+    a.detail.clone().unwrap_or_else(|| match a.reason {
+        Some(BlockReason::Question) => t!("reason-question"),
+        Some(BlockReason::Login) => t!("reason-login"),
+        _ => t!("reason-permission-long"),
+    })
 }
 
 fn trail_ticks(agent: Option<&AgentStatus>, now: u64) -> Vec<plume_kit::Tick> {

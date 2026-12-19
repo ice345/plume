@@ -714,3 +714,22 @@ cmd-split-down = 上下分割
 cmd-zoom = 放大或還原這個終端
 cmd-arrange-row = 重新排成並排
 cmd-arrange-grid = 重新排成網格
+
+## 選單列與主選單
+menubar-nobody = 沒有人在等你
+menubar-waiting = 等你（{ $n }）
+menubar-open = 打開 Plume
+menubar-just-now = 剛剛
+menubar-waited = 等了 { $min } 分鐘
+menu-shell = 終端
+menu-edit = 編輯
+menu-view = 顯示
+menu-agents = 代理
+menu-window = 視窗
+menu-help = 說明
+cmd-hide = 隱藏 Plume
+cmd-hide-others = 隱藏其他
+cmd-show-all = 全部顯示
+row-menu-bar = 選單列
+menu-bar-note = 羽毛：有人等你時加粉點，點開是收件匣
+menubar-item = { $label }（{ $waited }）

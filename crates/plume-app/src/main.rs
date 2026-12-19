@@ -18,6 +18,7 @@ mod cli;
 mod handoffs;
 mod highlight;
 mod lang;
+mod menubar;
 pub(crate) use lang::light_name;
 #[cfg(unix)]
 mod onboarding;
@@ -185,6 +186,8 @@ pub fn init_log() {
 /// 設定檔的 `[keys]` 可以覆蓋（同一個按鍵）、新增，或用空字串取消。
 const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-q", "plume::Quit"),
+    ("cmd-h", "plume::Hide"),
+    ("cmd-alt-h", "plume::HideOthers"),
     ("cmd-]", "plume::NextPane"),
     ("cmd-[", "plume::PrevPane"),
     ("cmd-alt-left", "plume::FocusLeft"),
@@ -337,6 +340,78 @@ pub(crate) fn key_bindings(
 ///
 /// 同一個按鍵在不同範圍可以綁不同動作（終端的 ⌘C 與輸入框的 ⌘C）。使用者的鍵位覆蓋同範圍、
 /// 同按鍵的預設；空字串取消這個按鍵在所有範圍的預設。
+/// macOS 的主選單（選單列左邊）：每一項是一個動作，快捷鍵照目前的鍵位自己顯示。
+/// 換語言時重設一次。
+pub(crate) fn app_menus() -> Vec<gpui::Menu> {
+    use gpui::{Menu, MenuItem, OsAction};
+    use plume_i18n::t;
+    use workbench as w;
+    vec![
+        // 第一個選單的名稱系統會換成 App 的名稱。
+        Menu::new("Plume").items([
+            MenuItem::action(t!("cmd-settings"), w::OpenSettings),
+            MenuItem::action(t!("cmd-onboarding"), w::ShowOnboarding),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-hide"), w::Hide),
+            MenuItem::action(t!("cmd-hide-others"), w::HideOthers),
+            MenuItem::action(t!("cmd-show-all"), w::ShowAll),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-quit"), Quit),
+        ]),
+        Menu::new(t!("menu-shell")).items([
+            MenuItem::action(t!("cmd-new-pane"), w::NewPane),
+            MenuItem::action(t!("cmd-new-tab"), w::NewTab),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-split-right"), w::SplitRight),
+            MenuItem::action(t!("cmd-split-down"), w::SplitDown),
+            MenuItem::action(t!("cmd-move-to-new-tab"), w::MoveToNewTab),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-close-pane"), w::ClosePane),
+        ]),
+        Menu::new(t!("menu-edit")).items([
+            MenuItem::os_action(t!("cmd-copy"), plume_term_view::Copy, OsAction::Copy),
+            MenuItem::os_action(t!("cmd-paste"), plume_term_view::Paste, OsAction::Paste),
+            MenuItem::os_action(
+                t!("cmd-select-all"),
+                plume_term_view::SelectAll,
+                OsAction::SelectAll,
+            ),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-find"), plume_term_view::Find),
+        ]),
+        Menu::new(t!("menu-view")).items([
+            MenuItem::action(t!("keys-palette"), w::OpenPalette),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-zoom"), w::ToggleZoom),
+            MenuItem::action(t!("cmd-arrange-row"), w::LayoutDuet),
+            MenuItem::action(t!("cmd-arrange-grid"), w::LayoutGrid),
+            MenuItem::separator(),
+            MenuItem::action(t!("light-morning"), w::LightMorning),
+            MenuItem::action(t!("light-afternoon"), w::LightAfternoon),
+            MenuItem::action(t!("light-night"), w::LightNight),
+        ]),
+        Menu::new(t!("menu-agents")).items([
+            MenuItem::action(t!("cmd-go-to-request"), w::GoToRequest),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-handoff"), w::OpenHandoff),
+            MenuItem::action(t!("cmd-review"), w::ReviewHandoff),
+            MenuItem::action(t!("cmd-parallel"), w::StartParallel),
+            MenuItem::action(t!("cmd-broadcast"), w::OpenBroadcast),
+        ]),
+        Menu::new(t!("menu-window")).items([
+            MenuItem::action(t!("cmd-next-pane"), w::NextPane),
+            MenuItem::action(t!("cmd-prev-pane"), w::PrevPane),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-next-tab"), w::NextTab),
+            MenuItem::action(t!("cmd-prev-tab"), w::PrevTab),
+        ]),
+        Menu::new(t!("menu-help")).items([
+            MenuItem::action(t!("cmd-welcome"), w::ShowWelcome),
+            MenuItem::action(t!("cmd-licenses"), w::ShowLicenses),
+        ]),
+    ]
+}
+
 pub(crate) fn bind_keys(
     cx: &mut App,
     user: &std::collections::BTreeMap<String, String>,
@@ -415,6 +490,10 @@ fn main() {
             log::warn!("設定：{w}");
         }
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &workbench::Hide, cx| cx.hide());
+        cx.on_action(|_: &workbench::HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &workbench::ShowAll, cx| cx.unhide_other_apps());
+        cx.set_menus(app_menus());
 
         let light = config.ui.light;
         plume_kit::init(cx, light);
@@ -543,6 +622,7 @@ fn main() {
                         wb.apply_layout(layout);
                     }
                     wb.watch_config(config.clone(), &warnings, cx);
+                    wb.watch_menubar(window, cx);
                     #[cfg(unix)]
                     if let Some(ev) = daemon_events {
                         wb.watch_daemon(ev, window, cx);
