@@ -14,25 +14,37 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
-/// (常數名, 設定名, 標籤, bluebird state)。原型 `design/prototype/index.html` 用的也是這三組。
-const LIGHTS: [(&str, &str, &str, &str); 3] = [
+/// (常數名, 設定名, 標籤, bluebird state, `--override`)。原型 `design/prototype/index.html` 用的也是這三組。
+///
+/// 午後（2026-12-19，`docs/PRODUCT.md` §5.2）：bluebird 的 afternoon 只多一層暖光，色票和晨一樣；
+/// 這裡把紙、墨、藍、粉都換成暖色——象牙色的紙、帶棕的墨、沉一點的藍與粉。對比仍由 resolve.mjs 檢查。
+const LIGHTS: [(&str, &str, &str, &str, &str); 3] = [
     (
         "MORNING",
         "morning",
         "晨",
         "world=reality light=glass distance=0.15 density=phrase framed=false bridge=false dusk_edge=false images=none paper=glass",
+        "",
     ),
     (
         "AFTERNOON",
         "afternoon",
         "午後",
         "world=reality light=afternoon distance=0.15 density=phrase framed=false bridge=false dusk_edge=false images=none paper=glass",
+        "surface.paper=#faf5ec,surface.card=#fffdf8,surface.glass=#f3ebdd,surface.mist=#ede3d2,\
+         line.hair=#e6d9c4,line.strong=#d6c4a6,line.control=#8c7a66,\
+         ink.body=#3a332d,ink.muted=#5f544a,ink.soft=#6e6256,\
+         voice.a=#2b6a93,voice.a.sky=#5aafd6,voice.a.wash=#e4edf0,\
+         voice.b=#a23c63,voice.b.wash=#f8e8eb,voice.b.blossom=#e48aa8,\
+         data.1=#d6e6ec,data.2=#9cc8dd,state.error=#a8443c,\
+         glow.wash=0.2,glow.warm=0.42",
     ),
     (
         "NIGHT",
         "night",
         "夜",
         "world=reality light=dusk distance=0.15 density=phrase framed=false bridge=false dusk_edge=false images=none paper=glass",
+        "",
     ),
 ];
 
@@ -96,12 +108,13 @@ fn tokens(check: bool) -> Result<()> {
     );
 
     let mut resolved = Vec::new();
-    for (_, _, _, state) in LIGHTS {
-        let out = Command::new("node")
-            .arg(&resolve)
-            .args(["--line", state, "--json"])
-            .output()
-            .context("執行 node（需要 Node ≥ 18）")?;
+    for (_, _, _, state, overrides) in LIGHTS {
+        let mut cmd = Command::new("node");
+        cmd.arg(&resolve).args(["--line", state, "--json"]);
+        if !overrides.is_empty() {
+            cmd.args(["--override", overrides]);
+        }
+        let out = cmd.output().context("執行 node（需要 Node ≥ 18）")?;
         let json: Value = serde_json::from_slice(&out.stdout)
             .with_context(|| format!("resolve.mjs 的輸出不是 JSON：{state}"))?;
         ensure!(
@@ -109,8 +122,11 @@ fn tokens(check: bool) -> Result<()> {
             "resolve.mjs 檢查不通過（{state}）：{}",
             json["errors"]
         );
+        // 自己給的 override 會被報成警告（「override:role 舊 -> 新」），那是預期的；其他警告不行。
         ensure!(
-            json["warnings"].as_array().is_some_and(|w| w.is_empty()),
+            json["warnings"].as_array().is_some_and(|w| w
+                .iter()
+                .all(|w| w.as_str().is_some_and(|w| w.starts_with("override:")))),
             "resolve.mjs 有警告（{state}）：{}",
             json["warnings"]
         );
@@ -212,7 +228,7 @@ fn generate(resolved: &[Value]) -> Result<String> {
         ease.join(", "),
     ));
 
-    for ((konst, name, label, state), r) in LIGHTS.iter().zip(resolved) {
+    for ((konst, name, label, state, _), r) in LIGHTS.iter().zip(resolved) {
         s.push_str(&light(konst, name, label, state, r)?);
     }
     Ok(s)

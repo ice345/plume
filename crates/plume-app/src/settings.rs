@@ -452,17 +452,19 @@ impl Render for Settings {
         );
         let theme = Segmented::new(
             "settings-theme",
-            ["跟著光線", "淺色", "深色"],
+            ["跟著光線", "淺色", "午後", "深色"],
             match self.config.terminal.theme {
                 None => 0,
                 Some(plume_config::ThemeName::PlumeLight) => 1,
-                Some(plume_config::ThemeName::PlumeDark) => 2,
+                Some(plume_config::ThemeName::PlumeAfternoon) => 2,
+                Some(plume_config::ThemeName::PlumeDark) => 3,
             },
         )
         .on_select(pick(cx, |i| {
             let v = match i {
                 1 => Value::Str("plume-light".into()),
-                2 => Value::Str("plume-dark".into()),
+                2 => Value::Str("plume-afternoon".into()),
+                3 => Value::Str("plume-dark".into()),
                 _ => Value::Remove,
             };
             vec![Change::new("terminal", "theme", v)]

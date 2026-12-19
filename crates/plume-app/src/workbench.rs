@@ -2324,11 +2324,7 @@ impl Workbench {
     pub fn set_light(&mut self, light: Light, cx: &mut Context<Self>) {
         plume_kit::set_light(cx, light);
         if self.spawner.theme_follows_light {
-            let theme = if light.dark_terminal() {
-                TerminalTheme::plume_dark()
-            } else {
-                TerminalTheme::plume_light()
-            };
+            let theme = crate::terminal_theme_for(light);
             if theme.name != self.spawner.theme.name {
                 self.spawner.theme = theme.clone();
                 for p in &self.panes {

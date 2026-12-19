@@ -20,7 +20,8 @@
 //! sound = false           # 聲音：等你輕叩、交接做完合上（每 10 秒最多兩聲）
 //!
 //! [terminal]
-//! theme = "auto"          # auto：跟著介面光線（只有夜用 plume-dark）；或 "plume-light"、"plume-dark"
+//! theme = "auto"          # auto：跟著介面光線（晨 plume-light、午後 plume-afternoon、夜 plume-dark）；
+//!                         # 或指定其中一個
 //! scrollback = 10000
 //!
 //! [keys]
@@ -96,7 +97,19 @@ pub struct FontConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeName {
     PlumeLight,
+    PlumeAfternoon,
     PlumeDark,
+}
+
+impl ThemeName {
+    /// 跟著介面光線時用哪一個：終端的底色就是那個光線的卡片色（面板和終端是同一張紙）。
+    pub fn for_light(light: Light) -> Self {
+        match light {
+            Light::Morning => ThemeName::PlumeLight,
+            Light::Afternoon => ThemeName::PlumeAfternoon,
+            Light::Night => ThemeName::PlumeDark,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -140,15 +153,11 @@ impl Default for TerminalConfig {
 }
 
 impl Config {
-    /// 實際使用的終端主題：設定檔指定的，否則跟著介面光線（只有夜用深色）。
+    /// 實際使用的終端主題：設定檔指定的，否則跟著介面光線（晨 Light、午後 Afternoon、夜 Dark）。
     pub fn terminal_theme(&self) -> ThemeName {
         self.terminal
             .theme
-            .unwrap_or(if self.ui.light.dark_terminal() {
-                ThemeName::PlumeDark
-            } else {
-                ThemeName::PlumeLight
-            })
+            .unwrap_or(ThemeName::for_light(self.ui.light))
     }
 }
 
@@ -336,8 +345,9 @@ fn read_terminal(term: &mut TerminalConfig, value: toml::Value, warnings: &mut V
                 Some("auto") => term.theme = None,
                 Some("plume-light") => term.theme = Some(ThemeName::PlumeLight),
                 Some("plume-dark") => term.theme = Some(ThemeName::PlumeDark),
+                Some("plume-afternoon") => term.theme = Some(ThemeName::PlumeAfternoon),
                 Some(other) => warnings.push(format!(
-                    "terminal.theme = \"{other}\" 不存在（可用：auto、plume-light、plume-dark）"
+                    "terminal.theme = \"{other}\" 不存在（可用：auto、plume-light、plume-afternoon、plume-dark）"
                 )),
                 None => {}
             },
@@ -378,7 +388,10 @@ mod tests {
         assert!(c.ui.auto_light && !c.ui.sound);
         assert!(!c.ui.resolve(false, 9) && c.ui.light == Light::Morning);
         assert!(c.ui.resolve(false, 14) && c.ui.light == Light::Afternoon);
+        assert_eq!(c.terminal_theme(), ThemeName::PlumeAfternoon);
+        assert!(c.ui.resolve(false, 9) && c.ui.light == Light::Morning);
         assert_eq!(c.terminal_theme(), ThemeName::PlumeLight);
+        assert!(c.ui.resolve(false, 14));
         assert!(c.ui.resolve(true, 14) && c.ui.light == Light::Night);
         assert_eq!(c.terminal_theme(), ThemeName::PlumeDark);
         // 指定了光線就不跟著變。
@@ -453,7 +466,11 @@ mod tests {
     fn terminal_theme_follows_the_light() {
         let t = |text: &str| parse(text).config.terminal_theme();
         assert_eq!(t(""), ThemeName::PlumeLight);
-        assert_eq!(t("[ui]\nlight = \"afternoon\""), ThemeName::PlumeLight);
+        assert_eq!(t("[ui]\nlight = \"afternoon\""), ThemeName::PlumeAfternoon);
+        assert_eq!(
+            t("[ui]\nlight = \"morning\"\n[terminal]\ntheme = \"plume-afternoon\""),
+            ThemeName::PlumeAfternoon
+        );
         assert_eq!(t("[ui]\nlight = \"night\""), ThemeName::PlumeDark);
         assert_eq!(
             t("[ui]\nlight = \"night\"\n[terminal]\ntheme = \"plume-light\""),

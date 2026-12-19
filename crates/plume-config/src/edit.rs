@@ -117,7 +117,7 @@ pub const TEMPLATE: &str = "\
 # ligatures = true        # 連字（例如 JetBrains Mono 的 ->、!=）
 #
 # [terminal]
-# theme = \"auto\"          # 跟著介面光線；或 \"plume-light\"、\"plume-dark\"
+# theme = \"auto\"          # 跟著介面光線；或 \"plume-light\"、\"plume-afternoon\"、\"plume-dark\"
 # scrollback = 10000
 #
 # [keys]

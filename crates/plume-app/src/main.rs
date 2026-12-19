@@ -244,6 +244,16 @@ pub(crate) fn style_of(config: &plume_config::Config) -> TerminalStyle {
 pub(crate) fn terminal_theme_of(config: &plume_config::Config) -> TerminalTheme {
     match config.terminal_theme() {
         plume_config::ThemeName::PlumeDark => TerminalTheme::plume_dark(),
+        plume_config::ThemeName::PlumeAfternoon => TerminalTheme::plume_afternoon(),
+        plume_config::ThemeName::PlumeLight => TerminalTheme::plume_light(),
+    }
+}
+
+/// 跟著介面光線時的終端主題（見 [`plume_config::ThemeName::for_light`]）。
+pub(crate) fn terminal_theme_for(light: plume_kit::plume_theme::Light) -> TerminalTheme {
+    match plume_config::ThemeName::for_light(light) {
+        plume_config::ThemeName::PlumeDark => TerminalTheme::plume_dark(),
+        plume_config::ThemeName::PlumeAfternoon => TerminalTheme::plume_afternoon(),
         plume_config::ThemeName::PlumeLight => TerminalTheme::plume_light(),
     }
 }

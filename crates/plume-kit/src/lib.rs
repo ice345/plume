@@ -195,6 +195,7 @@ pub fn paper(t: &UiTokens, size: Size<Pixels>) -> Div {
         );
     }
     if let Some(l) = t.light_layer {
+        d = d.child(window_beams(l.tint, w, h));
         let mut clear = tint(l.tint);
         clear.a = 0.0;
         let full = h * l.stop;
@@ -218,6 +219,58 @@ pub fn paper(t: &UiTokens, size: Size<Pixels>) -> Div {
         );
     }
     d
+}
+
+/// 午後的窗格光影：從右上斜照進來的三道光帶（和垂直方向差 30°），上端最亮、往下淡掉。
+/// 畫在紙上、所有內容之下，所以只出現在背景與空白處；換到午後時 0.4 秒淡入，之後不動。
+fn window_beams(warm: Tint, w: f32, h: f32) -> impl IntoElement {
+    // (起點佔寬度的比例, 光帶寬度佔寬度的比例, 濃度)
+    const BEAMS: [(f32, f32, f32); 3] =
+        [(0.56, 0.075, 0.42), (0.67, 0.05, 0.34), (0.75, 0.03, 0.28)];
+    let slant = h * (30f32).to_radians().tan();
+    let color = tint(warm);
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let o = bounds.origin;
+                    for (x, bw, a) in BEAMS {
+                        let (x0, x1) = (x * w, (x + bw) * w);
+                        let mut b = gpui::PathBuilder::fill();
+                        b.move_to(o + point(px(x0), px(0.0)));
+                        b.line_to(o + point(px(x1), px(0.0)));
+                        b.line_to(o + point(px(x1 - slant), px(h)));
+                        b.line_to(o + point(px(x0 - slant), px(h)));
+                        b.close();
+                        if let Ok(path) = b.build() {
+                            let mut top = color;
+                            top.a = a;
+                            let mut end = color;
+                            end.a = 0.0;
+                            window.paint_path(
+                                path,
+                                linear_gradient(
+                                    180.0,
+                                    linear_color_stop(top, 0.0),
+                                    linear_color_stop(end, 0.85),
+                                ),
+                            );
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .with_animation(
+            "window-beams",
+            Animation::new(motion::SLOW).with_easing(ease),
+            |d, k| d.opacity(k),
+        )
 }
 
 /// 面板卡片：白紙、髮絲邊框、卡片圓角；聚焦時浮起來。

@@ -83,6 +83,40 @@ impl TerminalTheme {
         }
     }
 
+    /// 午後：底色是午後的卡片色（象牙）。墨帶一點棕，顏色沉一點、暖一點；
+    /// 一般色在底色上至少 5.8:1，亮色至少 4.5:1，8 號淡灰 3.4:1（PRODUCT §5.2）。
+    pub fn plume_afternoon() -> Self {
+        let (ink, sub, faint) = (0x3a332d, 0x6e6256, 0x968672);
+        Self {
+            name: "Plume Afternoon",
+            background: h(0xfffdf8),
+            foreground: h(ink),
+            secondary: h(sub),
+            cursor: h(0x2b6a93),
+            selection: h(0xdde7ec),
+            diff_add: h(0xe3efd8),
+            diff_del: h(0xf8e2df),
+            ansi: [
+                h(ink),
+                h(0xa3333a),
+                h(0x3f6b2a),
+                h(0x8a5a00),
+                h(0x2b5f8f),
+                h(0x8a4a86),
+                h(0x1f6f6f),
+                h(sub),
+                h(faint),
+                h(0xbd4148),
+                h(0x4d7f34),
+                h(0x9e6a00),
+                h(0x3a71a6),
+                h(0x9e5a9a),
+                h(0x26817f),
+                h(0x1f1a16),
+            ],
+        }
+    }
+
     /// 深色：底色是夜裡的卡片色。亮色是最亮的那一組，一般色稍暗，兩組分得出來。
     pub fn plume_dark() -> Self {
         let (ink, sub, faint) = (0xe3ebf6, 0xa0b2c9, 0x687b93);
@@ -113,6 +147,48 @@ impl TerminalTheme {
                 h(0x61d9ec),
                 h(0xf6f9fd),
             ],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: Hsla) -> f64 {
+        let lin = |v: u8| {
+            let v = v as f64 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let [r, g, b] = rgb8(c);
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    fn contrast(a: Hsla, b: Hsla) -> f64 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// 一般色與亮色在底色上都看得清楚（4.5:1），8 號淡灰至少 3:1，前景至少 7:1。
+    #[test]
+    fn every_theme_is_readable() {
+        for t in [
+            TerminalTheme::plume_light(),
+            TerminalTheme::plume_afternoon(),
+            TerminalTheme::plume_dark(),
+        ] {
+            let bg = t.background;
+            assert!(contrast(t.foreground, bg) >= 7.0, "{} 前景", t.name);
+            for i in (1..=6).chain(9..=14) {
+                let r = contrast(t.ansi[i], bg);
+                assert!(r >= 4.5, "{} 的 {i} 號只有 {r:.2}", t.name);
+            }
+            let faint = contrast(t.ansi[8], bg);
+            assert!(faint >= 3.0, "{} 的 8 號只有 {faint:.2}", t.name);
         }
     }
 }
