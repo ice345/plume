@@ -134,6 +134,8 @@ cfg-edit-not-section = { $section } in the config file isn't a section, so it wa
 cfg-cant-create = Couldn't create { $path }: { $e }
 cfg-cant-write = Couldn't write { $path }: { $e }
 cfg-cant-read = Couldn't read { $path }: { $e }
+cfg-imported-no-colors = terminal.theme = "imported" but there is no [colors]; following the light instead
+cfg-bad-color = { $key } = "{ $v }" is not a color (use #rrggbb)
 
 ## 啟動
 err-own-path-short = Can't find Plume's own path
@@ -185,6 +187,7 @@ hooks-added =
        *[other] { $n } hooks
     } to { $path }
 err-not-found-e = Can't find { $path }: { $e }
+theme-imported = Imported
 
 ## 開始使用
 duration-s = { $s } s
@@ -693,3 +696,57 @@ row-daemon = plumed
 daemon-running = Running (pid { $pid }, { $socket }); terminals live there and keep running when windows close
 daemon-none = Not connected to plumed: terminals run in this window and end when it closes
 row-version = Version
+
+## 歡迎設定
+cmd-onboarding = Welcome setup…
+onb-step-welcome = Welcome
+onb-step-import = Bring your terminal settings
+onb-step-agents = Recognize your agents
+onb-step-cli = Command line
+onb-step-notify = Notifications
+onb-step-workspace = First workspace
+onb-welcome-lead = Plume is a terminal for coding agents: you’ll know when an agent needs you, and you can hand work from one agent to another. Take a minute to make it feel like yours.
+onb-light-note = The window changes as you choose — this is the preview. You can change it later in Settings → Appearance.
+onb-import-lead = Bring over the font, line height and colors from the terminal you use now. Tick what you want, check the preview, then apply.
+onb-import-none = No Ghostty, kitty, Alacritty, iTerm2 or WezTerm settings found. You can set the font and colors later in Settings → Terminal.
+onb-tool-starship = You use starship: Plume draws Powerline and Nerd Font symbols itself, no extra font needed.
+onb-tool-nvim = You use Neovim: true color, underline styles and cursor shapes follow its settings.
+onb-tool-autosuggest = You use zsh-autosuggestions: suggestions use color 8, which stays readable in Plume’s colors.
+onb-font-missing = not installed on this Mac
+onb-colors = Colors
+onb-cursor = Cursor
+onb-cursor-block = block
+onb-cursor-bar = bar
+onb-cursor-underline = underline
+onb-option = Option key
+onb-option-meta = as Meta
+onb-option-text = types special characters
+onb-not-yet = { $value } (coming to Plume later)
+onb-scheme-unreadable = { $name } (name only; colors can’t be read)
+onb-apply = Apply
+onb-applied = Applied
+onb-read-only = Only Plume’s config file changes; your original files are read, never modified.
+onb-agents-lead = Once recognized, Plume knows right away when an agent needs you, finishes or fails. Plume adds hooks to the agent’s settings and a skill file that teaches it the plume command.
+onb-agent-files = Will change: { $files }
+onb-cli-lead = Use plume from other terminals and scripts too: look at terminals, hand off work, wait for agents.
+onb-notify-lead = Plume only notifies you when it’s worth interrupting:
+onb-notify-waiting = An agent needs your decision (say, whether to run a command): right away, and the Dock icon bounces.
+onb-notify-done = An agent finishes, fails, or a handoff comes back: combined into one notice within seconds.
+onb-notify-front = Nothing is sent while Plume is in front — the sidebar and prompt bar already show it.
+onb-notify-allow = Allow and send a test
+onb-notify-sent = Sent. If nothing appeared, turn on Plume in System Settings → Notifications.
+onb-test-title = Plume notifications look like this
+onb-test-body = When an agent needs you, click to jump to its terminal.
+onb-workspace-lead = Pick the folders you want to work in (as many as you like); each opens in a terminal.
+onb-recent = Recently changed git repositories
+onb-choose-folders = Choose folders…
+onb-back = Back
+onb-later = Later
+onb-next = Next
+onb-finish = Done
+onb-finish-open =
+    Open { $n ->
+        [one] 1 folder
+       *[other] { $n } folders
+    }
+onb-skip = Skip

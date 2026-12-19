@@ -123,6 +123,8 @@ cfg-edit-not-section = 設定檔裡的 { $section } 不是一個區段，沒有�
 cfg-cant-create = 無法建立 { $path }：{ $e }
 cfg-cant-write = 無法寫入 { $path }：{ $e }
 cfg-cant-read = 讀不到 { $path }：{ $e }
+cfg-imported-no-colors = terminal.theme = "imported" 但沒有 [colors]，改用跟著光線
+cfg-bad-color = { $key } = "{ $v }" 不是顏色（要寫成 #rrggbb）
 
 ## 啟動
 err-own-path-short = 找不到 plume 自己的路徑
@@ -170,6 +172,7 @@ open = 打開
 done = 完成
 hooks-added = 已在 { $path } 加入 { $n } 個 hook
 err-not-found-e = 找不到 { $path }：{ $e }
+theme-imported = 匯入的
 
 ## 開始使用
 duration-s = { $s } 秒
@@ -646,3 +649,53 @@ row-daemon = plumed
 daemon-running = 執行中（pid { $pid }，{ $socket }）；終端在它那裡，關掉視窗也不會停
 daemon-none = 沒有連上 plumed：終端跑在這個視窗裡，關掉就結束
 row-version = 版本
+
+## 歡迎設定
+cmd-onboarding = 歡迎設定…
+onb-step-welcome = 歡迎
+onb-step-import = 帶上你的終端設定
+onb-step-agents = 認得你的代理
+onb-step-cli = 命令列
+onb-step-notify = 通知
+onb-step-workspace = 第一個工作區
+onb-welcome-lead = Plume 是給程式代理用的終端：代理等你時你會知道，一段工作可以交給另一個代理。先花一分鐘把它調成你習慣的樣子。
+onb-light-note = 介面跟著換，這就是預覽。之後在設定 → 外觀也能改。
+onb-import-lead = 從你現在用的終端帶過來字體、行高與配色。逐項打勾，看右邊的預覽，滿意再套用。
+onb-import-none = 沒有找到 Ghostty、kitty、Alacritty、iTerm2 或 WezTerm 的設定。之後在設定 → 終端也能改字體與配色。
+onb-tool-starship = 你用 starship：Powerline 與 Nerd Font 的符號 Plume 會自己畫，不用另外裝字體。
+onb-tool-nvim = 你用 Neovim：真彩色、底線樣式與游標形狀都照它的設定。
+onb-tool-autosuggest = 你用 zsh-autosuggestions：建議的淡灰字用 8 號色，在 Plume 的配色裡看得清楚。
+onb-font-missing = 這台電腦沒有裝
+onb-colors = 配色
+onb-cursor = 游標
+onb-cursor-block = 方塊
+onb-cursor-bar = 直線
+onb-cursor-underline = 底線
+onb-option = Option 鍵
+onb-option-meta = 當 Meta
+onb-option-text = 打特殊字元
+onb-not-yet = { $value }（Plume 之後支援）
+onb-scheme-unreadable = { $name }（只有名稱，讀不到顏色）
+onb-apply = 套用
+onb-applied = 已套用
+onb-read-only = 只寫進 Plume 的設定檔；原來的檔案只讀不改。
+onb-agents-lead = 認得之後，代理等你、做完、出錯時 Plume 立刻知道。Plume 會在代理的設定檔加上 hook，並放一份技能文件教它用 plume 命令。
+onb-agent-files = 會改：{ $files }
+onb-cli-lead = 在其他終端機、腳本裡也能用 plume 看終端、交接、等代理做完。
+onb-notify-lead = Plume 只在值得打斷你的時候通知：
+onb-notify-waiting = 代理等你決定（例如要不要執行一個命令）：立刻通知，Dock 圖示跳一下。
+onb-notify-done = 代理做完、出錯，或交接回來了：幾秒內合成一則。
+onb-notify-front = Plume 在前景時不送：看側欄與提示列就知道。
+onb-notify-allow = 允許並送一則測試通知
+onb-notify-sent = 送出了。沒看到的話，到系統設定 → 通知 → Plume 打開。
+onb-test-title = Plume 的通知會像這樣
+onb-test-body = 代理等你時，點一下就回到那個終端。
+onb-workspace-lead = 選要開始工作的資料夾（可以多選），每個打開一個終端。
+onb-recent = 最近動過的 git 倉庫
+onb-choose-folders = 選資料夾…
+onb-back = 上一步
+onb-later = 稍後
+onb-next = 下一步
+onb-finish = 完成
+onb-finish-open = 打開 { $n } 個資料夾
+onb-skip = 略過

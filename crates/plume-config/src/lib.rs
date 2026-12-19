@@ -31,6 +31,7 @@
 //! ```
 
 mod edit;
+pub mod import;
 pub use edit::{Change, TEMPLATE, TEMPLATE_EN, Value, edit_text, ensure, template, write};
 
 use std::collections::BTreeMap;
@@ -47,6 +48,68 @@ pub struct Config {
     pub terminal: TerminalConfig,
     /// 使用者的鍵位：按鍵 → 動作名稱（例如 `terminal::Copy`）；空字串表示取消預設鍵位。
     pub keys: BTreeMap<String, String>,
+    /// `[colors]`：匯入的配色（`terminal.theme = "imported"` 時用）。
+    pub colors: Option<Colors>,
+}
+
+/// 終端配色：前景、背景、游標、選取與 ANSI 0–15（0xrrggbb）。沒寫的沿用 Plume 的配色。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Colors {
+    pub foreground: Option<u32>,
+    pub background: Option<u32>,
+    pub cursor: Option<u32>,
+    pub selection: Option<u32>,
+    pub palette: [Option<u32>; 16],
+}
+
+/// `[colors]` 裡 ANSI 0–15 的鍵。
+const COLOR_KEYS: [&str; 16] = [
+    "color0", "color1", "color2", "color3", "color4", "color5", "color6", "color7", "color8",
+    "color9", "color10", "color11", "color12", "color13", "color14", "color15",
+];
+
+impl Colors {
+    pub fn is_empty(&self) -> bool {
+        self.foreground.is_none()
+            && self.background.is_none()
+            && self.cursor.is_none()
+            && self.selection.is_none()
+            && self.palette.iter().all(Option::is_none)
+    }
+
+    /// 沒有的從 `other` 補上。
+    pub fn fill_from(&mut self, other: &Colors) {
+        let fill = |a: &mut Option<u32>, b: Option<u32>| {
+            if a.is_none() {
+                *a = b;
+            }
+        };
+        fill(&mut self.foreground, other.foreground);
+        fill(&mut self.background, other.background);
+        fill(&mut self.cursor, other.cursor);
+        fill(&mut self.selection, other.selection);
+        for (a, b) in self.palette.iter_mut().zip(other.palette) {
+            fill(a, b);
+        }
+    }
+
+    /// 寫進設定檔：整個 `[colors]` 換成這一套（沒有的項目拿掉）。
+    pub fn changes(&self) -> Vec<Change> {
+        let v = |c: Option<u32>| match c {
+            Some(c) => Value::Str(format!("#{c:06x}")),
+            None => Value::Remove,
+        };
+        let mut out = vec![
+            Change::new("colors", "foreground", v(self.foreground)),
+            Change::new("colors", "background", v(self.background)),
+            Change::new("colors", "cursor", v(self.cursor)),
+            Change::new("colors", "selection", v(self.selection)),
+        ];
+        for (key, c) in COLOR_KEYS.iter().zip(self.palette) {
+            out.push(Change::new("colors", key, v(c)));
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -103,6 +166,8 @@ pub enum ThemeName {
     PlumeLight,
     PlumeAfternoon,
     PlumeDark,
+    /// 匯入的配色（`[colors]`）。
+    Imported,
 }
 
 impl ThemeName {
@@ -252,8 +317,13 @@ pub fn parse(text: &str) -> Loaded {
             "font" => read_font(&mut config.font, value, &mut warnings),
             "terminal" => read_terminal(&mut config.terminal, value, &mut warnings),
             "keys" => read_keys(&mut config.keys, value, &mut warnings),
+            "colors" => read_colors(&mut config.colors, value, &mut warnings),
             other => warnings.push(t!("cfg-unknown-section", section = other)),
         }
+    }
+    if config.terminal.theme == Some(ThemeName::Imported) && config.colors.is_none() {
+        warnings.push(t!("cfg-imported-no-colors"));
+        config.terminal.theme = None;
     }
     Loaded { config, warnings }
 }
@@ -393,11 +463,12 @@ fn read_terminal(term: &mut TerminalConfig, value: toml::Value, warnings: &mut V
                 Some("plume-light") => term.theme = Some(ThemeName::PlumeLight),
                 Some("plume-dark") => term.theme = Some(ThemeName::PlumeDark),
                 Some("plume-afternoon") => term.theme = Some(ThemeName::PlumeAfternoon),
+                Some("imported") => term.theme = Some(ThemeName::Imported),
                 Some(other) => warnings.push(t!(
                     "cfg-no-such-value",
                     key = "terminal.theme",
                     v = other,
-                    choices = "auto, plume-light, plume-afternoon, plume-dark"
+                    choices = "auto, plume-light, plume-afternoon, plume-dark, imported"
                 )),
                 None => {}
             },
@@ -414,6 +485,32 @@ fn read_terminal(term: &mut TerminalConfig, value: toml::Value, warnings: &mut V
             },
             other => warnings.push(t!("cfg-unknown-key", key = format!("terminal.{other}"))),
         }
+    }
+}
+
+fn read_colors(colors: &mut Option<Colors>, value: toml::Value, warnings: &mut Vec<String>) {
+    let mut c = Colors::default();
+    for (key, value) in table("colors", value, warnings) {
+        let Some(text) = get::<String>("colors", &key, value, warnings) else {
+            continue;
+        };
+        let Some(v) = import::parse_hex(&text) else {
+            warnings.push(t!("cfg-bad-color", key = format!("colors.{key}"), v = text));
+            continue;
+        };
+        match key.as_str() {
+            "foreground" => c.foreground = Some(v),
+            "background" => c.background = Some(v),
+            "cursor" => c.cursor = Some(v),
+            "selection" => c.selection = Some(v),
+            k => match COLOR_KEYS.iter().position(|n| *n == k) {
+                Some(i) => c.palette[i] = Some(v),
+                None => warnings.push(t!("cfg-unknown-key", key = format!("colors.{k}"))),
+            },
+        }
+    }
+    if !c.is_empty() {
+        *colors = Some(c);
     }
 }
 

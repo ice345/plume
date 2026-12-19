@@ -62,7 +62,8 @@ actions!(
         OpenBroadcast,
         ShowLicenses,
         OpenSettings,
-        ShowWelcome
+        ShowWelcome,
+        ShowOnboarding
     ]
 );
 
@@ -252,7 +253,13 @@ fn commands(cx: &App) -> Vec<Command> {
             "plume::ShowWelcome",
             "group-plume",
             "cmd-welcome",
-            "welcome onboarding guide 引導 開始 教學",
+            "welcome guide first handoff 引導 開始 教學",
+        ),
+        c(
+            "plume::ShowOnboarding",
+            "group-plume",
+            "cmd-onboarding",
+            "welcome onboarding setup import ghostty kitty iterm alacritty 歡迎 設定 匯入",
         ),
         c("plume::Quit", "group-plume", "cmd-quit", "quit exit 結束"),
     ]
@@ -457,6 +464,9 @@ pub struct Workbench {
     /// 首次啟動引導（詳情欄的「開始」分頁）。
     #[cfg(unix)]
     welcome: Option<crate::welcome::Guide>,
+    /// 歡迎設定（B5）：蓋住整個視窗。
+    #[cfg(unix)]
+    onboarding: Option<(Entity<crate::onboarding::Onboarding>, Subscription)>,
     /// 交接單（plumed 送來的；依 ID）。
     handoffs: std::collections::BTreeMap<u64, plume_handoff::Handoff>,
     /// 並行執行（plumed 送來的；依 ID）。
@@ -565,6 +575,8 @@ impl Workbench {
             settings: None,
             #[cfg(unix)]
             welcome: None,
+            #[cfg(unix)]
+            onboarding: None,
             handoffs: Default::default(),
             runs: Default::default(),
             confirm_clean: None,
@@ -591,7 +603,10 @@ impl Workbench {
             #[cfg(unix)]
             notify_mode: {
                 let mode = crate::notify::Mode::from_env();
-                crate::notify::init(mode);
+                // 還沒做歡迎設定：等那一步按了「允許」才問通知權限。
+                if crate::setup::onboarded() {
+                    crate::notify::init(mode);
+                }
                 mode
             },
             seconds: 0,
@@ -883,6 +898,96 @@ impl Workbench {
         .detach();
     }
 
+    /// 打開歡迎設定（第一次打開時、命令面板的「歡迎設定」）。
+    #[cfg(unix)]
+    fn open_onboarding(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::onboarding::{Onboarding, OnboardingEvent};
+        self.sheet = None;
+        self.tutti = None;
+        self.palette = None;
+        let config = self.config.clone();
+        let cwd = std::env::current_dir().ok();
+        let o = cx.new(|cx| Onboarding::new(config, step, cwd, cx));
+        let sub = cx.subscribe_in(
+            &o,
+            window,
+            |this, o, ev: &OnboardingEvent, window, cx| match ev {
+                OnboardingEvent::Changed => {
+                    this.config_stamp = Self::config_stamp();
+                    this.reload_config(cx);
+                }
+                OnboardingEvent::TestNotification => {
+                    crate::notify::init(this.notify_mode);
+                    let n = plume_agents::notify::Notice {
+                        title: t!("onb-test-title"),
+                        body: t!("onb-test-body"),
+                        urgent: false,
+                        session: 0,
+                    };
+                    crate::notify::post(this.notify_mode, &n, true);
+                    o.update(cx, |o, cx| o.notified(cx));
+                }
+                OnboardingEvent::Finish(projects) => {
+                    let projects = projects.clone();
+                    this.finish_onboarding(projects, window, cx);
+                }
+            },
+        );
+        window.focus(&o.focus_handle(cx), cx);
+        self.onboarding = Some((o, sub));
+        cx.notify();
+    }
+
+    /// 歡迎設定做完（或略過）：記下來，每個選了的資料夾開一個終端，再打開右欄的引導。
+    #[cfg(unix)]
+    fn finish_onboarding(
+        &mut self,
+        projects: Vec<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.onboarding = None;
+        crate::setup::set_onboarded();
+        crate::notify::init(self.notify_mode);
+        let mut last = None;
+        for p in &projects {
+            match self.spawner.spawn(Spawn::login_shell().cwd(p.clone()), cx) {
+                Ok(pane) => {
+                    Self::subscribe(&pane, cx);
+                    self.panes.push(pane);
+                    last = Some(self.panes.len() - 1);
+                }
+                Err(e) => self.note_error(t!("err-open-terminal", e = format!("{e:#}"))),
+            }
+        }
+        match last {
+            Some(i) => self.focus_pane(i, window, cx),
+            None => {
+                if let Some(p) = self.panes.get(self.focused) {
+                    let h = p.read(cx).focus_handle(cx);
+                    window.focus(&h, cx);
+                }
+            }
+        }
+        if !crate::setup::welcomed() {
+            self.start_welcome(cx);
+            if let (Some(g), Some(p)) = (&mut self.welcome, projects.first()) {
+                g.set_project(p.clone());
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(unix)]
+    fn onboarding_overlay(&self) -> Option<Entity<crate::onboarding::Onboarding>> {
+        self.onboarding.as_ref().map(|(o, _)| o.clone())
+    }
+
+    #[cfg(not(unix))]
+    fn onboarding_overlay(&self) -> Option<gpui::Empty> {
+        None
+    }
+
     /// 打開首次啟動引導（第一次連上 plumed 時、命令面板的「開始使用」）。
     #[cfg(unix)]
     fn start_welcome(&mut self, cx: &mut Context<Self>) {
@@ -899,7 +1004,7 @@ impl Workbench {
     /// 重新檢查代理（在背景：要問登入 shell 的 PATH）。
     #[cfg(unix)]
     fn recheck_welcome(&mut self, cx: &mut Context<Self>) {
-        let Some((plume, home, shell)) = crate::settings::context() else {
+        let Some((plume, home, shell)) = crate::setup_ui::context() else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -955,7 +1060,7 @@ impl Workbench {
         use crate::welcome::Act;
         match act {
             Act::Integrate(agent) => {
-                let Some((plume, home, _)) = crate::settings::context() else {
+                let Some((plume, home, _)) = crate::setup_ui::context() else {
                     return;
                 };
                 if let Some(g) = &mut self.welcome {
@@ -1169,6 +1274,14 @@ impl Workbench {
             Some("parallel") => self.open_sheet(crate::handoffs::Prefill::parallel(), window, cx),
             Some("tutti") => self.open_tutti(window, cx),
             Some("settings") => self.open_settings(None, cx),
+            // onboarding、onboarding-3：從第幾步打開歡迎設定（截圖用）。
+            Some(other) if other == "onboarding" || other.starts_with("onboarding-") => {
+                let step = other
+                    .strip_prefix("onboarding-")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .unwrap_or(1);
+                self.open_onboarding(step.saturating_sub(1), window, cx)
+            }
             // settings-terminal 之類：打開那個分類（截圖用）。
             Some(other)
                 if let Some(cat) = other
@@ -1213,8 +1326,11 @@ impl Workbench {
             }
             _ => {}
         }
-        // 第一次用 Plume：打開引導。已經做過交接的（更新之前就在用）不必看。
-        if show.is_none() && self.welcome.is_none() && !crate::setup::welcomed() {
+        // 第一次用 Plume：先做歡迎設定，做完再打開右欄的引導。
+        if show.is_none() && self.onboarding.is_none() && !crate::setup::onboarded() {
+            self.open_onboarding(0, window, cx);
+        } else if show.is_none() && self.welcome.is_none() && !crate::setup::welcomed() {
+            // 已經做過交接的（更新之前就在用）不必看。
             if self
                 .handoffs
                 .values()
@@ -1642,7 +1758,7 @@ impl Workbench {
             self.set_light(new.ui.light, cx);
         }
         let theme = crate::terminal_theme_of(&new);
-        if theme.name != self.spawner.theme.name {
+        if theme != self.spawner.theme {
             self.spawner.theme = theme.clone();
             for p in &self.panes {
                 let theme = theme.clone();
@@ -1654,6 +1770,10 @@ impl Workbench {
         if let Some((_, s, _)) = &self.settings {
             let config = self.config.clone();
             s.update(cx, |s, cx| s.set_config(config, cx));
+        }
+        if let Some((o, _)) = &self.onboarding {
+            let config = self.config.clone();
+            o.update(cx, |o, cx| o.set_config(config, cx));
         }
         log::info!("設定已重新載入");
         cx.notify();
@@ -3741,6 +3861,12 @@ impl Render for Workbench {
                 #[cfg(not(unix))]
                 let _ = (this, cx);
             }))
+            .on_action(cx.listener(|this, _: &ShowOnboarding, w, cx| {
+                #[cfg(unix)]
+                this.open_onboarding(0, w, cx);
+                #[cfg(not(unix))]
+                let _ = (this, w, cx);
+            }))
             .on_action(cx.listener(Self::go_to_request))
             .child(plume_kit::paper(t, window.viewport_size()))
             .child(self.render_app_bar(cx))
@@ -3770,6 +3896,7 @@ impl Render for Workbench {
                     .as_ref()
                     .map(|(p, _)| overlay("overlay-palette", p.clone())),
             )
+            .children(self.onboarding_overlay())
     }
 }
 

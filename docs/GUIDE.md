@@ -11,7 +11,22 @@ Plume 告訴你誰在等你、誰做完了、改了什麼，讓你把工作在�
 在自己的 Mac 上編出來的直接打得開；從網路下載的，第一次打開被擋時到「系統設定 → 隱私權與安全性」按「強制打開」。
 （從原始碼建置：`scripts/package-macos.sh`，見 README。）
 
-第一次打開，右邊的「開始」分頁帶你走四步，大約 5 分鐘：
+第一次打開先是**歡迎設定**，蓋住整個視窗，六步，每一步都可以「稍後」，右上角一直有「略過」：
+
+1. **歡迎**：選語言與介面光線（視窗跟著換，就是預覽）。
+2. **帶上你的終端設定**：讀 Ghostty、kitty（含 `include`）、Alacritty（含 `import`）、iTerm2 的預設描述檔、
+   WezTerm 的簡單設定，列出字體、字級、行高、回滾行數、配色。逐項打勾，右邊的預覽跟著換，按「套用」才寫進
+   Plume 的設定檔；**原來的檔案只讀不改**。沒裝在這台電腦上的字體標出來、預設不勾。游標形狀與 Option 鍵也讀得到，
+   Plume 之後支援。看得出你用了 starship、Neovim、zsh-autosuggestions 時有對應的提醒。
+3. **認得你的代理**：和下面的第 1 步一樣，按之前先寫出會改哪些檔案。
+4. **命令列**：把 `plume` 連結到 PATH（見本節最後）。
+5. **通知**：說明什麼時候通知你；按「允許並送一則測試通知」才問系統的通知權限。
+6. **第一個工作區**：最近動過的 git 倉庫列在上面（打開 Plume 的資料夾，以及 `~/Code`、`~/Projects`、
+   `~/Developer` 等的下一層），可以多選，也可以「選資料夾…」；按「打開 N 個資料夾」各開一個終端。
+
+做完或略過就不再出現（命令面板的「歡迎設定…」可以再打開）。Alpha 就在用的不會看到它。
+
+接著右邊的「開始」分頁帶你完成第一次交接，四步，大約 5 分鐘：
 
 1. **讓 Plume 認得你的代理**：按「讓 Plume 認得它」，在 Claude Code、Codex 的設定檔加上 hook（原檔備份成
    `.before-plume`）。認得之後，代理等你、做完、出錯時 Plume 立即知道。沒找到的代理會寫出怎麼安裝。
@@ -203,8 +218,15 @@ family = "Menlo"
 size = 13
 
 [terminal]
-theme = "auto"          # 跟著介面光線；或 "plume-light"、"plume-afternoon"、"plume-dark"
+theme = "auto"          # 跟著介面光線；或 "plume-light"、"plume-afternoon"、"plume-dark"、"imported"
 scrollback = 10000
+
+[colors]                # 匯入的配色（theme = "imported" 時用）；沒寫的沿用 Plume 的
+foreground = "#cdd6f4"
+background = "#1e1e2e"
+cursor = "#f5e0dc"
+selection = "#585b70"
+color1 = "#f38ba8"      # color0–color15：ANSI 16 色
 
 [keys]
 "cmd-shift-c" = "terminal::Copy"

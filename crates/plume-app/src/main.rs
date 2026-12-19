@@ -20,9 +20,13 @@ mod highlight;
 mod lang;
 pub(crate) use lang::light_name;
 #[cfg(unix)]
+mod onboarding;
+#[cfg(unix)]
 mod settings;
 #[cfg(unix)]
 mod setup;
+#[cfg(unix)]
+mod setup_ui;
 // 代理狀態只經 plumed 而來（Windows 的 daemon 在 M2-07）。
 #[cfg(unix)]
 mod notify;
@@ -251,6 +255,32 @@ pub(crate) fn terminal_theme_of(config: &plume_config::Config) -> TerminalTheme 
         plume_config::ThemeName::PlumeDark => TerminalTheme::plume_dark(),
         plume_config::ThemeName::PlumeAfternoon => TerminalTheme::plume_afternoon(),
         plume_config::ThemeName::PlumeLight => TerminalTheme::plume_light(),
+        plume_config::ThemeName::Imported => imported_theme(config.colors.as_ref()),
+    }
+}
+
+/// 匯入的配色：沒寫的顏色沿用 Plume Light 或 Plume Dark（看背景深淺）。
+pub(crate) fn imported_theme(colors: Option<&plume_config::Colors>) -> TerminalTheme {
+    let Some(c) = colors else {
+        return TerminalTheme::plume_light();
+    };
+    let light = TerminalTheme::plume_light().with_colors(
+        c.foreground,
+        c.background,
+        c.cursor,
+        c.selection,
+        c.palette,
+    );
+    if light.is_dark() {
+        TerminalTheme::plume_dark().with_colors(
+            c.foreground,
+            c.background,
+            c.cursor,
+            c.selection,
+            c.palette,
+        )
+    } else {
+        light
     }
 }
 
@@ -259,7 +289,9 @@ pub(crate) fn terminal_theme_for(light: plume_kit::plume_theme::Light) -> Termin
     match plume_config::ThemeName::for_light(light) {
         plume_config::ThemeName::PlumeDark => TerminalTheme::plume_dark(),
         plume_config::ThemeName::PlumeAfternoon => TerminalTheme::plume_afternoon(),
-        plume_config::ThemeName::PlumeLight => TerminalTheme::plume_light(),
+        plume_config::ThemeName::PlumeLight | plume_config::ThemeName::Imported => {
+            TerminalTheme::plume_light()
+        }
     }
 }
 

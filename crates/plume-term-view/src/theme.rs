@@ -2,7 +2,7 @@
 
 use gpui::{Hsla, Rgba};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TerminalTheme {
     pub name: &'static str,
     pub background: Hsla,
@@ -37,7 +37,59 @@ fn rgb8(c: Hsla) -> [u8; 3] {
     [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
+/// a 往 b 走 t（0–1），在 RGB 裡混。
+fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: 1.0,
+    }
+    .into()
+}
+
 impl TerminalTheme {
+    /// 匯入的配色（設定檔的 `[colors]`）：有寫的換掉，沒寫的沿用這一套。次要文字與 diff 底色照新的前景、
+    /// 背景重算。
+    pub fn with_colors(
+        mut self,
+        foreground: Option<u32>,
+        background: Option<u32>,
+        cursor: Option<u32>,
+        selection: Option<u32>,
+        palette: [Option<u32>; 16],
+    ) -> Self {
+        self.name = "Imported";
+        if let Some(c) = foreground {
+            self.foreground = h(c);
+        }
+        if let Some(c) = background {
+            self.background = h(c);
+        }
+        if let Some(c) = cursor {
+            self.cursor = h(c);
+        }
+        if let Some(c) = selection {
+            self.selection = h(c);
+        }
+        for (slot, c) in self.ansi.iter_mut().zip(palette) {
+            if let Some(c) = c {
+                *slot = h(c);
+            }
+        }
+        self.secondary = mix(self.foreground, self.background, 0.35);
+        self.diff_add = mix(self.background, self.ansi[2], 0.18);
+        self.diff_del = mix(self.background, self.ansi[1], 0.18);
+        self
+    }
+
+    /// 背景是深色（相對亮度低於 0.18）。
+    pub fn is_dark(&self) -> bool {
+        let c = Rgba::from(self.background);
+        0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.18
+    }
+
     /// 交給引擎的配色（plumed 用它回答程式的查詢）。
     pub fn term_colors(&self) -> plume_proto::TermColors {
         plume_proto::TermColors {
@@ -154,6 +206,30 @@ impl TerminalTheme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 匯入的配色：寫了的換掉、沒寫的沿用，次要文字與 diff 底色跟著新的背景重算。
+    #[test]
+    fn imported_colors_override_only_what_is_given() {
+        let mut palette = [None; 16];
+        palette[1] = Some(0xf38ba8);
+        let t = TerminalTheme::plume_dark().with_colors(
+            Some(0xcdd6f4),
+            Some(0x1e1e2e),
+            None,
+            None,
+            palette,
+        );
+        assert_eq!(t.name, "Imported");
+        assert_eq!(rgb8(t.background), [0x1e, 0x1e, 0x2e]);
+        assert_eq!(rgb8(t.ansi[1]), [0xf3, 0x8b, 0xa8]);
+        assert_eq!(t.ansi[2], TerminalTheme::plume_dark().ansi[2]);
+        assert_eq!(t.cursor, TerminalTheme::plume_dark().cursor);
+        assert!(t.is_dark());
+        assert!(!TerminalTheme::plume_light().is_dark());
+        // 次要文字在前景與背景之間。
+        let l = |c: Hsla| luminance(c);
+        assert!(l(t.secondary) < l(t.foreground) && l(t.secondary) > l(t.background));
+    }
 
     fn luminance(c: Hsla) -> f64 {
         let lin = |v: u8| {

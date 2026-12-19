@@ -267,6 +267,76 @@ pub fn set_welcomed() {
     }
 }
 
+/// 歡迎設定（B5）的記號：做完或略過了。Alpha 就在用的（看過首次啟動引導）也算做過。
+fn onboard_mark() -> PathBuf {
+    plume_ipc::socket_path().with_file_name("onboarded")
+}
+
+pub fn onboarded() -> bool {
+    onboard_mark().exists() || welcomed()
+}
+
+pub fn set_onboarded() {
+    let mark = onboard_mark();
+    if let Some(dir) = mark.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&mark, "") {
+        log::warn!("無法記下做過歡迎設定（{}）：{e}", mark.display());
+    }
+}
+
+/// 讓 Plume 認得代理時會改的檔案（按之前先給人看）。
+pub fn integration_files(agent: Agent, home: &Path) -> Vec<PathBuf> {
+    let paths = ig::Paths::of(agent, home, |k| std::env::var(k).ok());
+    vec![paths.hooks, paths.skill]
+}
+
+/// 最近動過的 git 倉庫：`dirs` 本身、以及常見的專案資料夾（~/Code、~/Projects…）下一層，照修改時間新到舊。
+pub fn recent_repos(home: &Path, dirs: &[PathBuf], limit: usize) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    // 用 inode 認同一個資料夾：APFS 不分大小寫，~/Code 與 ~/code 是同一個。
+    let mut consider = |p: PathBuf| {
+        use std::os::unix::fs::MetadataExt;
+        let git = p.join(".git");
+        if let Ok(meta) = std::fs::metadata(&git)
+            && let Ok(dir) = std::fs::metadata(&p)
+            && seen.insert((dir.dev(), dir.ino()))
+        {
+            let t = std::fs::metadata(git.join("index"))
+                .and_then(|m| m.modified())
+                .or_else(|_| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            found.push((t, p));
+        }
+    };
+    for d in dirs {
+        consider(d.clone());
+    }
+    for base in [
+        "Code",
+        "code",
+        "Projects",
+        "projects",
+        "src",
+        "Developer",
+        "dev",
+        "work",
+    ] {
+        let Ok(entries) = std::fs::read_dir(home.join(base)) else {
+            continue;
+        };
+        for e in entries.flatten().take(500) {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                consider(e.path());
+            }
+        }
+    }
+    found.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    found.into_iter().take(limit).map(|(_, p)| p).collect()
+}
+
 /// 這個資料夾在不在 git 倉庫裡。
 pub fn in_git_repo(dir: &Path) -> bool {
     dir.ancestors().any(|d| d.join(".git").exists())
@@ -275,6 +345,28 @@ pub fn in_git_repo(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 最近的 git 倉庫：給的資料夾與 ~/Code 之類下一層的倉庫，新的在前；不是倉庫的不算。
+    #[test]
+    fn recent_repos_are_newest_first() {
+        let home = temp("recent");
+        let mk = |p: &str| {
+            let d = home.join(p);
+            std::fs::create_dir_all(d.join(".git")).unwrap();
+            std::fs::write(d.join(".git/index"), "").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            d
+        };
+        let old = mk("Code/old");
+        std::fs::create_dir_all(home.join("Code/plain")).unwrap();
+        let new = mk("Projects/new");
+        let here = mk("elsewhere/here");
+        let got = recent_repos(&home, std::slice::from_ref(&here), 10);
+        assert_eq!(got, vec![here.clone(), new.clone(), old.clone()]);
+        // 沒給的資料夾、也不在常見專案資料夾下的不會找到。
+        assert_eq!(recent_repos(&home, &[], 1), vec![new]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("plume-setup-{name}-{}", std::process::id()));

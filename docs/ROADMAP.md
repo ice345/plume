@@ -309,7 +309,7 @@ M5-07（對照競品打磨，2026-12-18；細節與驗收步驟在 `docs/COMPARE
 | B2 | 午後 | 暖象牙色票（xtask 的 override）、窗格光影、終端 Plume Afternoon（PRODUCT §5.2） | [x]（截圖待確認） |
 | B3 | 多語 | `plume-i18n`（Fluent）、介面與通知的字串全部抽出、英文；設定 → 一般 → 語言（跟著系統）；命令列的訊息 | [x]（截圖待確認） |
 | B4 | 設定視窗 | 獨立視窗（⌘,）、九個分類、搜尋、立即套用（PRODUCT §7） | [x]（截圖待確認） |
-| B5 | 歡迎設定 | 六步的全視窗流程；匯入 Ghostty、kitty、Alacritty、iTerm2 的設定（PRODUCT §8） | [ ] |
+| B5 | 歡迎設定 | 六步的全視窗流程；匯入 Ghostty、kitty、Alacritty、iTerm2 的設定（PRODUCT §8） | [x]（截圖待確認） |
 | B6 | 收件匣與工作區 | 收件匣、機器 → 工作區 → 終端的樹、分頁（PRODUCT §3） | [ ] |
 | B7 | 自由分割 | 任意方向分割、拖動調整、記住佈局 | [ ] |
 | B8 | 選單列與 Dock | 選單列羽毛（有人等你加粉點、點開是收件匣）、Dock 徽章與跳動（PRODUCT §14） | [ ] |
@@ -376,6 +376,30 @@ B4（設定視窗，2026-12-19）：
 - 還沒做：截圖確認（螢幕鎖定時無法擷取視窗）；PRODUCT §7 裡的開機時打開、恢復工作區、介面密度、側欄與面板標題、
   游標、Option 當 Meta、選取就複製、通知的逐狀態設定、勿擾時段、交接預設值、worktree 自動清理、
   鍵位錄製等，等對應的功能做好再加進來。
+
+B5（歡迎設定與匯入，2026-12-19）：
+- `plume_config::import`：讀 Ghostty（`config-file`、主題檔：`~/.config/ghostty/themes` 與 Ghostty.app 內建的，
+  設定檔的顏色優先，主題補沒寫的）、kitty（`include`、新舊兩種 `font_family` 寫法、`modify_font cell_height`）、
+  Alacritty（`import`，被匯入的先讀、本檔蓋過）、iTerm2（`plutil -extract` 取出描述檔，自己解析 XML plist；
+  預設描述檔；PostScript 字體名由 NSFont 查出家族）、WezTerm（只認簡單賦值，`.wezterm.lua` 不執行）。
+  整理成字體、字級、行高（換算成 Plume 的倍數）、回滾行數、配色；游標形狀與 Option 鍵讀出來給人看。
+  只讀不改。測試用假的檔案系統（`Files`），每種終端一組設定，外加寫進設定檔再讀回來一致。
+- 匯入的配色：設定檔新增 `[colors]`（foreground、background、cursor、selection、color0–15）與
+  `terminal.theme = "imported"`；沒寫的顏色沿用 Plume Light 或 Plume Dark（看背景深淺），次要文字與 diff 底色
+  照新的前景、背景重算（`TerminalTheme::with_colors`）。設定視窗的終端配色在有 `[colors]` 時多一個「匯入的」。
+  沒有 `[colors]` 卻選了 imported：警告並改回跟著光線。
+- 歡迎設定（`onboarding.rs`）：蓋住整個主視窗的六步（歡迎、帶上終端設定、認得代理、命令列、通知、第一個工作區），
+  上面是六步的進度（點了可以跳）與「略過」，下面「上一步／稍後／下一步」。匯入那一步：選終端、逐項打勾、
+  右邊用打勾的字體、字級、行高、配色畫一小段終端當預覽，按「套用」才寫進設定檔。代理那一步先列出會改的檔案。
+  通知那一步按了才問權限（還沒做歡迎設定時，啟動不再先問）。工作區那一步列最近動過的 git 倉庫（inode 去重，
+  APFS 的 ~/Code 與 ~/code 是同一個）。
+- 代理與命令列工具的那幾列（檢查、讓 Plume 認得、連結 `plume`）從設定視窗搬到 `setup_ui.rs`，兩邊共用。
+- 記號 `onboarded` 放在 socket 旁邊；看過 Alpha 引導（`welcomed`）的算做過，不會再看到。做完或略過之後，
+  選了的資料夾各開一個終端，右欄的「開始」引導接著帶第一次交接（專案用選的第一個資料夾）。
+- 截圖用：`PLUME_SHOW=onboarding-2` 之類從第幾步打開。命令面板「歡迎設定…」再打開。
+- 還沒做：截圖確認（螢幕鎖定）；Terminal.app（偏好設定是封存的物件，之後用 NSKeyedUnarchiver 讀）；
+  游標形狀與 Option 當 Meta（libghostty 的 encoder 有 `set_macos_option_as_alt`，要先能用真的鍵盤測）；
+  WezTerm 的具名配色（要內建配色表）；「讓代理改 Plume 的設定」（`plume config`，PRODUCT §8.1）。
 
 ---
 

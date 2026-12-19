@@ -172,6 +172,7 @@ GPUI 只出現在 `plume-term-view` 與 `plume-app`（之後加上 `plume-kit`�
 light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
                         # auto：系統深色時夜，淺色時中午前晨、之後午後
 sound = false           # 聲音：等你時輕叩、交接做完時合上（每 10 秒最多兩聲；macOS）
+language = "auto"       # 介面語言：auto（跟著系統；命令列跟著 LANG）、zh-TW、en
 
 [font]
 family = "Menlo"
@@ -181,8 +182,16 @@ fallback = ["Symbols Nerd Font Mono", "PingFang TC"]
 ligatures = true        # 連字
 
 [terminal]
-theme = "auto"          # 跟著介面光線（只有夜用 plume-dark）；或 "plume-light"、"plume-dark"
+theme = "auto"          # 跟著介面光線（晨 plume-light、午後 plume-afternoon、夜 plume-dark）；
+                        # 或指定其中一個；"imported"：用 [colors]
 scrollback = 10000
+
+[colors]                # 匯入的配色（歡迎設定或手寫）；沒寫的沿用 Plume 的
+foreground = "#cdd6f4"
+background = "#1e1e2e"
+cursor = "#f5e0dc"
+selection = "#585b70"
+color0 = "#45475a"      # color0–color15：ANSI 16 色
 
 [keys]                  # 動作名稱見 crates/plume-app/src/main.rs 的 DEFAULT_KEYS 與 plume-kit 的 field::KEYS
 "cmd-shift-c" = "terminal::Copy"
