@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use std::collections::HashMap;
 
 use plume_agents::{AgentState, AgentStatus, BlockReason};
+use plume_i18n::{t, tr};
 
 use gpui::{
     App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, FontWeight, Global,
@@ -122,103 +123,138 @@ fn hint(cx: &App, action: &str) -> Option<String> {
 
 /// 命令面板裡的命令。
 fn commands(cx: &App) -> Vec<Command> {
-    let c =
-        |action: &'static str, group: &'static str, title: &'static str, words: &'static str| {
-            let cmd = Command::new(action, group, title).keywords(words);
-            match hint(cx, action) {
-                Some(k) => cmd.keys(k),
-                None => cmd,
-            }
-        };
+    let c = |action: &'static str, group: &str, title: &str, words: &'static str| {
+        // 搜尋時中英文都找得到：關鍵字本來就混著兩種語言。
+        let cmd = Command::new(action, tr(group, &[]), tr(title, &[])).keywords(words);
+        match hint(cx, action) {
+            Some(k) => cmd.keys(k),
+            None => cmd,
+        }
+    };
     vec![
         c(
             "plume::NewPane",
-            "終端",
-            "新增終端",
-            "new terminal pane tab",
+            "group-terminal",
+            "cmd-new-pane",
+            "new terminal pane tab 新增終端",
         ),
-        c("plume::ClosePane", "終端", "關閉終端", "close kill"),
-        c("plume::NextPane", "終端", "下一個終端", "next focus"),
-        c("plume::PrevPane", "終端", "上一個終端", "previous focus"),
+        c(
+            "plume::ClosePane",
+            "group-terminal",
+            "cmd-close-pane",
+            "close kill 關閉終端",
+        ),
+        c(
+            "plume::NextPane",
+            "group-terminal",
+            "cmd-next-pane",
+            "next focus 下一個",
+        ),
+        c(
+            "plume::PrevPane",
+            "group-terminal",
+            "cmd-prev-pane",
+            "previous focus 上一個",
+        ),
         c(
             "plume::OpenHandoff",
-            "代理",
-            "交接…",
-            "handoff cue 交給 另一個代理",
+            "group-agent",
+            "cmd-handoff",
+            "handoff cue 交接 交給 另一個代理",
         ),
         c(
             "plume::ReviewHandoff",
-            "代理",
-            "交給另一個代理審閱",
+            "group-agent",
+            "cmd-review",
             "review handoff cue codex claude 審閱 唯讀",
         ),
         c(
             "plume::StartParallel",
-            "代理",
-            "並行執行…",
+            "group-agent",
+            "cmd-parallel",
             "parallel divisi worktree 並行 比較 採用",
         ),
         c(
             "plume::OpenBroadcast",
-            "代理",
-            "廣播…",
+            "group-agent",
+            "cmd-broadcast",
             "broadcast tutti 廣播 所有代理 告訴",
         ),
         c(
             "plume::GoToRequest",
-            "代理",
-            "前往等你的終端",
-            "blocked waiting permission request approve agent",
+            "group-agent",
+            "cmd-go-to-request",
+            "blocked waiting permission request approve agent 等你 前往",
         ),
-        c("plume::LayoutSolo", "佈局", "單欄", "solo single layout"),
+        c(
+            "plume::LayoutSolo",
+            "group-layout",
+            "layout-solo",
+            "solo single layout 單欄",
+        ),
         c(
             "plume::LayoutDuet",
-            "佈局",
-            "並排",
-            "duet split side divisi layout",
+            "group-layout",
+            "layout-duet",
+            "duet split side divisi layout 並排",
         ),
-        c("plume::LayoutGrid", "佈局", "網格", "grid tutti layout"),
-        c("terminal::Copy", "編輯", "複製", "copy"),
-        c("terminal::Paste", "編輯", "貼上", "paste"),
-        c("terminal::SelectAll", "編輯", "全選", "select all"),
-        c("terminal::Find", "編輯", "搜尋", "find search 尋找"),
+        c(
+            "plume::LayoutGrid",
+            "group-layout",
+            "layout-grid",
+            "grid tutti layout 網格",
+        ),
+        c("terminal::Copy", "group-edit", "cmd-copy", "copy 複製"),
+        c("terminal::Paste", "group-edit", "cmd-paste", "paste 貼上"),
+        c(
+            "terminal::SelectAll",
+            "group-edit",
+            "cmd-select-all",
+            "select all 全選",
+        ),
+        c(
+            "terminal::Find",
+            "group-edit",
+            "cmd-find",
+            "find search 搜尋 尋找",
+        ),
         c(
             "plume::LightMorning",
-            "光線",
-            "晨",
-            "morning glass light theme",
+            "group-light",
+            "light-morning",
+            "morning glass light theme 晨",
         ),
         c(
             "plume::LightAfternoon",
-            "光線",
-            "午後",
-            "afternoon warm light theme",
+            "group-light",
+            "light-afternoon",
+            "afternoon warm light theme 午後",
         ),
         c(
             "plume::LightNight",
-            "光線",
-            "夜",
-            "night dusk dark theme 深色",
+            "group-light",
+            "light-night",
+            "night dusk dark theme 夜 深色",
         ),
         c(
             "plume::ShowLicenses",
-            "Plume",
-            "第三方授權",
+            "group-plume",
+            "cmd-licenses",
             "licenses credits open source 授權 開源",
         ),
         c(
             "plume::OpenSettings",
-            "Plume",
-            "設定…",
-            "settings preferences 設定 偏好 字級 光線 配色 hook 命令列",
+            "group-plume",
+            "cmd-settings",
+            "settings preferences 設定 偏好 字級 光線 配色 語言 language hook 命令列",
         ),
         c(
             "plume::ShowWelcome",
-            "Plume",
-            "開始使用（引導）",
+            "group-plume",
+            "cmd-welcome",
             "welcome onboarding guide 引導 開始 教學",
         ),
-        c("plume::Quit", "Plume", "結束 Plume", "quit exit"),
+        c("plume::Quit", "group-plume", "cmd-quit", "quit exit 結束"),
     ]
 }
 
@@ -232,11 +268,11 @@ pub enum Layout {
 impl Layout {
     const ALL: [Layout; 3] = [Layout::Solo, Layout::Duet, Layout::Grid];
 
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Layout::Solo => "單欄",
-            Layout::Duet => "並排",
-            Layout::Grid => "網格",
+            Layout::Solo => t!("layout-solo"),
+            Layout::Duet => t!("layout-duet"),
+            Layout::Grid => t!("layout-grid"),
         }
     }
 
@@ -309,7 +345,7 @@ impl Spawner {
         cx: &mut Context<Workbench>,
     ) -> anyhow::Result<Entity<TerminalView>> {
         let Backend::Daemon(r) = &self.backend else {
-            anyhow::bail!("沒有連上 plumed");
+            anyhow::bail!(t!("err-no-daemon"));
         };
         let handle = r.attach(info.id)?;
         Ok(self.view(handle, info.exit_code, info.pending, cx))
@@ -502,7 +538,7 @@ impl Workbench {
         let workspace = cwd
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "工作區".into());
+            .unwrap_or_else(|| t!("workspace"));
         let layout = Layout::auto(panes.len());
         for (j, p) in panes.iter().enumerate() {
             p.update(cx, |v, _| v.set_active(j == 0));
@@ -683,7 +719,7 @@ impl Workbench {
         let exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => {
-                self.note_error(format!("找不到 plume 自己的路徑：{e}"));
+                self.note_error(t!("err-own-path", e = e.to_string()));
                 cx.notify();
                 return;
             }
@@ -702,7 +738,7 @@ impl Workbench {
                 self.focus_pane(self.panes.len() - 1, window, cx);
             }
             Err(e) => {
-                self.note_error(format!("無法開終端：{e:#}"));
+                self.note_error(t!("err-open-terminal", e = format!("{e:#}")));
                 cx.notify();
             }
         }
@@ -899,13 +935,9 @@ impl Workbench {
                         if let Some(g) = &mut wb.welcome {
                             g.busy = false;
                             g.note = Some(match r {
-                                Ok(m) if agent == plume_agents::hooks::Agent::Codex => (
-                                    format!(
-                                        "{m}。下次啟動 Codex 時它會問要不要信任這些 hook：選信任"
-                                    )
-                                    .into(),
-                                    false,
-                                ),
+                                Ok(m) if agent == plume_agents::hooks::Agent::Codex => {
+                                    (t!("hooks-codex-trust", m = m).into(), false)
+                                }
                                 Ok(m) => (m.into(), false),
                                 Err(e) => (e.into(), true),
                             });
@@ -923,7 +955,7 @@ impl Workbench {
                     files: false,
                     directories: true,
                     multiple: false,
-                    prompt: Some("用這個資料夾".into()),
+                    prompt: Some(t!("use-this-folder").into()),
                 });
                 cx.spawn(async move |this, cx| {
                     if let Ok(Ok(Some(paths))) = rx.await
@@ -987,7 +1019,7 @@ impl Workbench {
                     self.panes.push(pane);
                     opened.push(self.panes.len() - 1);
                 }
-                Err(e) => self.note_error(format!("無法開終端：{e:#}")),
+                Err(e) => self.note_error(t!("err-open-terminal", e = format!("{e:#}"))),
             }
         }
         match opened[..] {
@@ -1018,7 +1050,7 @@ impl Workbench {
                 self.config.ui.auto_light = false;
                 self.config_stamp = Self::config_stamp();
             }
-            Err(e) => self.note_error(format!("光線沒有記進設定檔：{e}")),
+            Err(e) => self.note_error(t!("err-save-light", e = e.to_string())),
         }
     }
 
@@ -1027,7 +1059,7 @@ impl Workbench {
     #[cfg(unix)]
     fn restart_old_daemon(&mut self, pid: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.old_daemon = None;
-        self.note("正在重新啟動 plumed…");
+        self.note(t!("restarting-daemon"));
         let socket = plume_ipc::socket_path();
         cx.spawn_in(window, async move |this, cx| {
             let stopped = cx
@@ -1051,7 +1083,7 @@ impl Workbench {
                     wb.reconnect(window, cx);
                 } else {
                     wb.old_daemon = Some(pid);
-                    wb.note_error(format!("舊的 plumed（pid {pid}）沒有結束"));
+                    wb.note_error(t!("err-old-daemon-alive", pid = pid));
                     cx.notify();
                 }
             });
@@ -1439,10 +1471,7 @@ impl Workbench {
         self.daemon_error = None;
         self.local_reason = None;
         self.old_daemon = None;
-        self.note(format!(
-            "重新連上 plumed，接回 {n} 個終端（plumed pid {}）",
-            r.daemon_pid()
-        ));
+        self.note(t!("reconnected", n = n, pid = r.daemon_pid()));
         log::info!("重新連上 plumed（pid {}），接回 {n} 個終端", r.daemon_pid());
         self.watch_daemon(events, window, cx);
         self.focus_pane(self.focused, window, cx);
@@ -1518,14 +1547,20 @@ impl Workbench {
     fn set_config_note(&mut self, warnings: &[String]) {
         self.config_note = match warnings {
             [] => None,
-            [one] => Some(format!("設定：{one}").into()),
-            many => Some(format!("設定有 {} 個問題，第一個：{}", many.len(), many[0]).into()),
+            [one] => Some(t!("config-warning", w = one).into()),
+            many => Some(t!("config-warnings", n = many.len(), w = &many[0]).into()),
         };
     }
 
     /// 套用新的設定：光線、終端主題、字體、鍵位。scrollback 只影響之後新開的終端。
     fn reload_config(&mut self, cx: &mut Context<Self>) {
-        let loaded = plume_config::load();
+        let mut loaded = plume_config::load();
+        // 語言換了：先換上、重畫所有視窗，再讀一次讓警告也照新的語言。
+        if crate::lang::resolve(loaded.config.ui.language) != plume_i18n::language() {
+            crate::lang::apply(loaded.config.ui.language);
+            cx.refresh_windows();
+            loaded = plume_config::load();
+        }
         let mut new = loaded.config;
         let (dark, hour) = crate::light_inputs(cx);
         new.ui.resolve(dark, hour);
@@ -1706,7 +1741,7 @@ impl Workbench {
         {
             let agent_of = |s: u64| self.agents.get(&s).and_then(|a| a.agent.clone());
             let from_agent = agent_of(from);
-            let mut from_label = format!("{} 終端", roman(self.focused + 1));
+            let mut from_label = t!("pane-label", n = roman(self.focused + 1));
             if let Some(a) = &from_agent {
                 from_label.push_str(&format!(" · {a}"));
             }
@@ -1726,7 +1761,10 @@ impl Workbench {
                     });
                 }
             }
-            for (agent, label) in [("claude", "新的 Claude Code"), ("codex", "新的 Codex")] {
+            for (agent, label) in [
+                ("claude", t!("new-agent", agent = "Claude Code")),
+                ("codex", t!("new-agent", agent = "Codex")),
+            ] {
                 choices.push(Choice {
                     label: label.into(),
                     target: Target::New {
@@ -1773,14 +1811,14 @@ impl Workbench {
         }
         self.sheet = None;
         let from = self.focused_session(cx);
-        let mut from_label = format!("{} 終端", roman(self.focused + 1));
+        let mut from_label = t!("pane-label", n = roman(self.focused + 1));
         if let Some(a) = from
             .and_then(|s| self.agents.get(&s))
             .and_then(|a| a.agent.clone())
         {
             from_label.push_str(&format!(" · {a}"));
         }
-        from_label.push_str("（不送給自己）");
+        from_label.push_str(&t!("not-to-self"));
         let tutti = cx.new(|cx| Tutti::new(from, from_label, window, cx));
         let sub = cx.subscribe_in(
             &tutti,
@@ -1827,12 +1865,12 @@ impl Workbench {
                                 .collect();
                             let skipped = list.len() - sent.len();
                             let mut note = if sent.is_empty() {
-                                "廣播沒有送出：沒有會收到的代理".to_string()
+                                t!("broadcast-none")
                             } else {
-                                format!("廣播送給 {}", sent.join("、"))
+                                t!("broadcast-sent", to = sent.join(&t!("list-sep")))
                             };
                             if skipped > 0 && !sent.is_empty() {
-                                note.push_str(&format!("（{skipped} 個沒送）"));
+                                note.push_str(&t!("broadcast-skipped", n = skipped));
                             }
                             if sent.is_empty() {
                                 wb.note_error(note);
@@ -1863,10 +1901,10 @@ impl Workbench {
     fn recipients(&self, list: &[plume_ipc::Delivery], cx: &App) -> Vec<crate::tutti::Recipient> {
         list.iter()
             .map(|d| {
-                let agent = d.agent.as_deref().unwrap_or("終端");
+                let agent = d.agent.clone().unwrap_or_else(|| t!("terminal"));
                 let label = match self.pane_of(d.session, cx) {
                     Some(i) => format!("{} {agent}", roman(i + 1)),
-                    None => format!("終端 {} · {agent}", d.session),
+                    None => t!("recipient-session", id = d.session, agent = &agent),
                 };
                 crate::tutti::Recipient {
                     label: label.into(),
@@ -1921,10 +1959,10 @@ impl Workbench {
                 let _ = this.update(cx, |wb: &mut Workbench, cx| match result {
                     Ok((h, duplicate)) => {
                         if duplicate {
-                            wb.note(format!(
-                                "已經有同樣的交接 {}（{}），沒有開新的",
-                                h.label(),
-                                h.state.name()
+                            wb.note(t!(
+                                "handoff-duplicate-kept",
+                                label = h.label(),
+                                state = h.state.name()
                             ));
                         }
                         wb.handoffs.insert(h.id, h);
@@ -2026,7 +2064,7 @@ impl Workbench {
                             if let Some(l) = run.adopted.and_then(|i| run.lanes.get(i))
                                 && wb.runs.get(&id).is_some_and(|r| r.adopted.is_none())
                             {
-                                wb.note(format!("{}：採用了 {} 的變更", run.label(), l.name));
+                                wb.note(t!("run-adopted", run = run.label(), lane = &l.name));
                             }
                             wb.runs.insert(run.id, run);
                         }
@@ -2089,10 +2127,10 @@ impl Workbench {
                         Ok((h, false)) => {
                             wb.handoffs.insert(h.id, h);
                         }
-                        Ok((h, true)) => wb.note(format!(
-                            "已經有同樣的交接 {}（{}）",
-                            h.label(),
-                            h.state.name()
+                        Ok((h, true)) => wb.note(t!(
+                            "handoff-duplicate",
+                            label = h.label(),
+                            state = h.state.name()
                         )),
                         Err(e) => wb.note_error(format!("{e:#}")),
                     }
@@ -2118,7 +2156,7 @@ impl Workbench {
                     wb.answering = None;
                     wb.prompt_note = match result {
                         Ok(true) => None,
-                        Ok(false) => Some("送了按鍵，但對話框還在：到終端裡看看".into()),
+                        Ok(false) => Some(t!("prompt-still-there").into()),
                         Err(e) => Some(format!("{e:#}").into()),
                     }
                     .map(|n| (n, Instant::now(), true));
@@ -2190,18 +2228,17 @@ impl Workbench {
         .join(" · ");
         let what = a.detail.clone().unwrap_or_else(|| {
             match a.reason {
-                Some(BlockReason::Question) => "有問題要問你",
-                Some(BlockReason::Login) => "要你登入",
-                _ => "要你允許一個操作",
+                Some(BlockReason::Question) => t!("reason-question"),
+                Some(BlockReason::Login) => t!("reason-login"),
+                _ => t!("reason-permission-long"),
             }
-            .into()
         });
         let permission = a.reason == Some(BlockReason::Permission) && a.request.is_some();
         let request = a.request.clone().unwrap_or_default();
         let busy = self.answering.as_deref() == Some(request.as_str());
         let note = self.prompt_note.as_ref().map(|(n, _, e)| (n.clone(), *e));
         let go_keys = hint(cx, "plume::GoToRequest");
-        let mut go = QuietButton::new("prompt-go", "前往")
+        let mut go = QuietButton::new("prompt-go", t!("prompt-go"))
             .needs_you()
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(i) = this
@@ -2242,7 +2279,7 @@ impl Workbench {
                             Mark::NeedsYou,
                             SharedString::from(format!("mark-prompt-{}", a.since)),
                         ))
-                        .child("等你"),
+                        .child(t!("state-needs-you")),
                 )
                 .child(div().flex_none().text_color(color(c.ink_muted)).child(who))
                 .child(
@@ -2270,7 +2307,7 @@ impl Workbench {
                         .text_size(px(12.0))
                         .text_color(color(c.ink_soft))
                         .child(if waiting > 1 {
-                            format!("{request} · 還有 {} 個", waiting - 1)
+                            t!("prompt-more", request = &request, n = waiting - 1)
                         } else {
                             request.clone()
                         }),
@@ -2284,7 +2321,7 @@ impl Workbench {
                         .flex_none()
                         .gap(px(6.0))
                         .child(
-                            QuietButton::new("prompt-deny", "拒絕")
+                            QuietButton::new("prompt-deny", t!("prompt-deny"))
                                 .ghost()
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2292,7 +2329,7 @@ impl Workbench {
                                 })),
                         )
                         .child(
-                            QuietButton::new("prompt-allow", "允許")
+                            QuietButton::new("prompt-allow", t!("prompt-allow"))
                                 .ghost()
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2445,7 +2482,7 @@ impl Workbench {
                     Mark::NeedsYou,
                     SharedString::from(format!("mark-pill-{since}")),
                 ))
-                .child(format!("{waiting} 等你"))
+                .child(t!("needs-you-count", n = waiting))
                 .into_any_element(),
         )
     }
@@ -2465,7 +2502,7 @@ impl Workbench {
             .values()
             .filter(|a| a.state == AgentState::Blocked)
             .count();
-        let summary = format!("{running} 執行中");
+        let summary = t!("running-count", n = running);
         let mut list = div()
             .id("side-list")
             .flex()
@@ -2477,7 +2514,7 @@ impl Workbench {
         for (i, p) in self.panes.iter().enumerate() {
             let v = p.read(cx);
             let name: SharedString = if v.title.is_empty() {
-                "終端".into()
+                t!("terminal").into()
             } else {
                 v.title.clone()
             };
@@ -2518,7 +2555,7 @@ impl Workbench {
                     .px(px(16.0))
                     .pt(px(14.0))
                     .pb(px(10.0))
-                    .child(plume_kit::eyebrow(t, "工作區"))
+                    .child(plume_kit::eyebrow(t, t!("workspace")))
                     .child(
                         div()
                             .flex()
@@ -2544,7 +2581,7 @@ impl Workbench {
                                             div()
                                                 .text_color(color(t.color.voice_b))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child(format!("{waiting} 等你")),
+                                                .child(t!("needs-you-count", n = waiting)),
                                         )
                                     }),
                             ),
@@ -2558,7 +2595,7 @@ impl Workbench {
                     .px(px(16.0))
                     .pt(px(6.0))
                     .pb(px(4.0))
-                    .child(plume_kit::eyebrow(t, "終端"))
+                    .child(plume_kit::eyebrow(t, t!("terminal")))
                     .child(plume_kit::badge(t, self.panes.len(), false)),
             )
             .child(
@@ -2578,9 +2615,13 @@ impl Workbench {
                     .py(px(10.0))
                     .border_t_1()
                     .border_color(hair(t))
-                    .child(QuietButton::new("new-pane", "新增終端").ghost().on_click(
-                        cx.listener(|this, _, window, cx| this.new_pane(&NewPane, window, cx)),
-                    ))
+                    .child(
+                        QuietButton::new("new-pane", t!("cmd-new-pane"))
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_pane(&NewPane, window, cx)
+                            })),
+                    )
                     .children(new_keys.map(|k| {
                         div()
                             .ml_auto()
@@ -2598,15 +2639,15 @@ impl Workbench {
         let v = pane.read(cx);
         let focused = i == self.focused;
         let name: SharedString = if v.title.is_empty() {
-            "終端".into()
+            t!("terminal").into()
         } else {
             v.title.clone()
         };
         // 標題列右邊的狀態：待續（粉）或已結束；daemon 的會話在焦點時提示 Enter 重新開始。
         let agent = self.agents.get(&v.session_id().0);
         let hint = match (v.resumable && focused, resumes(v, agent)) {
-            (true, Some(name)) => format!(" · Enter 接回 {name}"),
-            (true, None) => " · Enter 重新開始".into(),
+            (true, Some(name)) => t!("hint-resume", name = name),
+            (true, None) => t!("hint-restart"),
             _ => String::new(),
         };
         let status = pane_status(v, agent, false);
@@ -2617,9 +2658,9 @@ impl Workbench {
             SharedString::from(format!("mark-pane-{}-{}", v.session_id().0, status.since)),
         );
         let state = match (v.pending, v.exit_code) {
-            (true, _) => Some((format!("待續{hint}"), Tone::Pending)),
-            (_, Some(0)) => Some((format!("已結束{hint}"), Tone::Quiet)),
-            (_, Some(c)) => Some((format!("已結束 {c}{hint}"), Tone::Error)),
+            (true, _) => Some((t!("state-pending") + &hint, Tone::Pending)),
+            (_, Some(0)) => Some((t!("state-exited") + &hint, Tone::Quiet)),
+            (_, Some(c)) => Some((t!("state-exited-code", code = c) + &hint, Tone::Error)),
             // 有代理時：狀態詞與一行說明（等你時是請求的內容）。
             (_, None) => agent.filter(|a| a.state != AgentState::Unknown).map(|_| {
                 // 計劃進度畫在底部的雙線，這裡不重複。
@@ -2674,7 +2715,7 @@ impl Workbench {
                         .text_size(px(13.0))
                         .text_color(color(t.color.ink_muted))
                         .whitespace_nowrap()
-                        .child(format!("計劃 {} / {}", p.done, p.total)),
+                        .child(t!("plan-progress", done = p.done, total = p.total)),
                 )
         });
         plume_kit::card_with(t, focused, needs_you)
@@ -3136,9 +3177,9 @@ impl Workbench {
         let wb = cx.entity().downgrade();
         let daemon = !matches!(self.spawner.backend, Backend::Local(_));
         let empty = match self.inspector_tab {
-            0 => "變更需要 plumed：在 GUI 程序裡跑的終端不追蹤 git 工作目錄。",
-            1 => "還沒有交接。把一段工作交給另一個代理時，交接單會放在這裡。",
-            _ => "這個工作區的筆記與共享上下文會放在這裡，交接時自動附上。",
+            0 => t!("inspector-changes-need-daemon"),
+            1 => t!("inspector-handoffs-empty"),
+            _ => t!("inspector-notes-empty"),
         };
         let diff_open = self.inspector_tab == 0 && self.changes.open.is_some();
         let count = self
@@ -3206,9 +3247,9 @@ impl Workbench {
             }
         } else {
             let (head, glyph) = match self.inspector_tab {
-                0 => ("沒有追蹤變更", "±"),
-                1 => ("還沒有交接", "⇄"),
-                _ => ("還沒有筆記", "¶"),
+                0 => (t!("inspector-changes-none"), "±"),
+                1 => (t!("inspector-handoffs-none"), "⇄"),
+                _ => (t!("inspector-notes-none"), "¶"),
             };
             div()
                 .flex()
@@ -3254,9 +3295,9 @@ impl Workbench {
             .border_color(hair(t))
             .child(
                 Tabs::new("inspector", self.inspector_tab)
-                    .tab("變更", count)
+                    .tab(t!("tab-changes"), count)
                     .tab(
-                        "交接",
+                        t!("tab-handoffs"),
                         // 進行中的交接與並行執行（lane 的交接算在它的並行執行裡）。
                         Some(
                             self.handoffs
@@ -3271,8 +3312,8 @@ impl Workbench {
                         )
                         .filter(|n| *n > 0),
                     )
-                    .tab("筆記", None)
-                    .when(self.has_welcome(), |tabs| tabs.tab("開始", None))
+                    .tab(t!("tab-notes"), None)
+                    .when(self.has_welcome(), |tabs| tabs.tab(t!("tab-start"), None))
                     .on_select(move |i, _, cx| {
                         wb.update(cx, |this, cx| {
                             this.inspector_tab = i;
@@ -3365,15 +3406,16 @@ impl Workbench {
                         t.color.state_error
                     })))
                     .child(if daemon {
-                        "這台 Mac"
+                        t!("status-this-mac")
                     } else {
-                        "只在本視窗"
+                        t!("status-window-only")
                     }),
             )
-            .child(format!(
-                "{} 個終端 · {agents} 個代理 · 焦點 {}",
-                self.panes.len(),
-                roman(self.focused + 1)
+            .child(t!(
+                "status-counts",
+                terminals = self.panes.len(),
+                agents = agents,
+                focus = roman(self.focused + 1)
             ))
             .when(waiting > 0, |d| {
                 d.child(
@@ -3381,7 +3423,7 @@ impl Workbench {
                         .flex_none()
                         .text_color(color(t.color.voice_b))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{waiting} 等你")),
+                        .child(t!("needs-you-count", n = waiting)),
                 )
             })
             .children(self.daemon_lost.then(|| {
@@ -3401,8 +3443,8 @@ impl Workbench {
                         Some(e) => d
                             .cursor_pointer()
                             .on_click(retry)
-                            .child(format!("連不上 plumed · 點這裡再試（{e}）")),
-                        None => d.child("plumed 連線中斷，重新連線中…"),
+                            .child(t!("status-daemon-unreachable", e = e.to_string())),
+                        None => d.child(t!("status-daemon-reconnecting")),
                     })
             }))
             .children(self.local_reason.clone().map(|why| {
@@ -3422,12 +3464,11 @@ impl Workbench {
                     .text_ellipsis()
                     .text_color(color(t.color.state_error))
                     .map(|d| match old {
-                        Some(_) => d.cursor_pointer().on_click(restart).child(
-                            "plumed 是更新前的舊版 · 點這裡重新啟動它（在跑的程式會變成待續）",
-                        ),
-                        None => d.child(format!(
-                            "終端跑在 Plume 裡，關掉就結束 · 沒有連上 plumed（{why}）"
-                        )),
+                        Some(_) => d
+                            .cursor_pointer()
+                            .on_click(restart)
+                            .child(t!("status-daemon-old")),
+                        None => d.child(t!("status-local-only", why = why.to_string())),
                     })
             }))
             .children(self.storage.clone().map(|problem| {
@@ -3452,7 +3493,11 @@ impl Workbench {
                     .id("light")
                     .cursor_pointer()
                     .hover(move |s| s.text_color(color(t.color.voice_a)))
-                    .child(format!("介面 {} · 終端 {term}", light.tokens().label))
+                    .child(t!(
+                        "status-theme",
+                        light = crate::light_name(light),
+                        term = term.to_string()
+                    ))
                     .on_click(
                         cx.listener(|this, _, window, cx| {
                             this.cycle_light(&CycleLight, window, cx)
@@ -3467,9 +3512,9 @@ impl Workbench {
                     .gap(px(12.0))
                     .children(
                         [
-                            ("plume::OpenPalette", "命令"),
-                            ("plume::NewPane", "新增"),
-                            ("plume::NextPane", "下一個"),
+                            ("plume::OpenPalette", "status-hint-palette"),
+                            ("plume::NewPane", "status-hint-new"),
+                            ("plume::NextPane", "status-hint-next"),
                         ]
                         .into_iter()
                         .filter_map(|(a, label)| {
@@ -3485,7 +3530,7 @@ impl Workbench {
                                             .text_color(color(t.color.ink_muted))
                                             .child(k),
                                     )
-                                    .child(label)
+                                    .child(tr(label, &[]))
                             })
                         }),
                     ),
@@ -3792,59 +3837,56 @@ fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>, with_plan: bool) -
     match (v.pending, v.exit_code) {
         (true, _) => {
             return PaneStatus {
-                meta: resumes(v, agent).map(|n| format!("Enter 接回 {n} 的會話")),
-                ..plain("待續".into(), Tone::Pending, Mark::Pending)
+                meta: resumes(v, agent).map(|n| t!("meta-resume", name = n)),
+                ..plain(t!("state-pending"), Tone::Pending, Mark::Pending)
             };
         }
-        (_, Some(0)) => return plain("已結束".into(), Tone::Quiet, Mark::Idle),
-        (_, Some(c)) => return plain(format!("已結束 {c}"), Tone::Error, Mark::Error),
+        (_, Some(0)) => return plain(t!("state-exited"), Tone::Quiet, Mark::Idle),
+        (_, Some(c)) => return plain(t!("state-exited-code", code = c), Tone::Error, Mark::Error),
         _ => {}
     }
     let Some(a) = agent else {
-        return plain("執行中".into(), Tone::Quiet, Mark::Idle);
+        return plain(t!("state-running"), Tone::Quiet, Mark::Idle);
     };
     let (word, tone, lead) = match a.state {
         AgentState::Blocked => (
-            "等你",
+            t!("state-needs-you"),
             Tone::NeedsYou,
             a.detail.clone().or_else(|| {
-                a.reason.map(|r| {
-                    match r {
-                        BlockReason::Permission => "要你批准",
-                        BlockReason::Question => "有問題要問你",
-                        BlockReason::Login => "要你登入",
-                    }
-                    .to_string()
+                a.reason.map(|r| match r {
+                    BlockReason::Permission => t!("reason-permission"),
+                    BlockReason::Question => t!("reason-question"),
+                    BlockReason::Login => t!("reason-login"),
                 })
             }),
         ),
         // 很久沒有新的活動：寫出多久以前（長時間的建置、或代理卡住了）。
-        AgentState::Working => ("執行中", Tone::Quiet, {
+        AgentState::Working => (t!("state-running"), Tone::Quiet, {
             let idle = now_ms().saturating_sub(a.activity_at) / 1000;
             match (&a.activity, a.activity_at) {
                 (Some(act), at) if at > 0 && idle >= 60 => {
-                    Some(format!("{act}（{} 分鐘前）", idle / 60))
+                    Some(t!("activity-ago", act = act, min = idle / 60))
                 }
                 (act, _) => act.clone(),
             }
         }),
-        AgentState::Done => ("做完", Tone::Now, None),
-        AgentState::Idle => ("空閒", Tone::Quiet, a.detail.clone()),
-        AgentState::Errored => ("出錯", Tone::Error, a.detail.clone()),
-        AgentState::Unknown => ("執行中", Tone::Quiet, a.activity.clone()),
+        AgentState::Done => (t!("state-done"), Tone::Now, None),
+        AgentState::Idle => (t!("state-idle"), Tone::Quiet, a.detail.clone()),
+        AgentState::Errored => (t!("state-errored"), Tone::Error, a.detail.clone()),
+        AgentState::Unknown => (t!("state-running"), Tone::Quiet, a.activity.clone()),
     };
     let mut parts: Vec<String> = lead.into_iter().collect();
     if let Some(p) = a.plan.filter(|_| with_plan) {
-        parts.push(format!("計劃 {p}"));
+        parts.push(t!("meta-plan", plan = p.to_string()));
     }
     if let Some(t) = a.tests {
-        parts.push(format!("測試 {t}"));
+        parts.push(t!("meta-tests", tests = t.to_string()));
     }
     if a.failures >= 2 {
-        parts.push(format!("連續 {} 次失敗", a.failures));
+        parts.push(t!("meta-failures", n = a.failures));
     }
     PaneStatus {
-        word: word.into(),
+        word,
         tone,
         mark: agent_mark(a.state),
         since: a.since,

@@ -18,6 +18,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use plume_agents::{AgentState, AgentStatus, Source};
 use plume_handoff::{DiffMode, Handoff, Permission, Seen, Sender, Spec, State as Step, Target};
+use plume_i18n::t;
 use plume_ipc::{Event, HandoffAction, Response, SpawnRequest};
 
 use super::{Entry, SHELLS, State, now_ms, sh_quote};
@@ -101,7 +102,7 @@ impl State {
             for (id, body) in rows {
                 match serde_json::from_str::<Handoff>(&body) {
                     Ok(mut h) => {
-                        if h.fail("plumed 重新啟動，交接中斷了", now) {
+                        if h.fail(t!("d-handoff-restarted"), now) {
                             failed.push(h.clone());
                         }
                         book.map.insert(h.id, h);
@@ -165,17 +166,17 @@ impl State {
     /// 依要求組出交接單（阻塞：跑 git）。不放進簿子。
     fn build_handoff(&self, id: u64, spec: &Spec) -> Result<Handoff> {
         if spec.task.trim().is_empty() {
-            bail!("交接要寫任務");
+            bail!(t!("err-need-task"));
         }
         let from = self.entry(spec.from)?;
         match &spec.to {
             Target::Terminal { session } => {
                 if *session == spec.from {
-                    bail!("不能交給自己");
+                    bail!(t!("d-not-to-self"));
                 }
                 let to = self.entry(*session)?;
                 if to.agent.lock().unwrap().arbiter.status().agent.is_none() {
-                    bail!("終端 {session} 裡沒有代理：要交給新的代理，指名 claude 或 codex");
+                    bail!(t!("d-no-agent-in", id = *session));
                 }
             }
             Target::New { agent } => {
@@ -184,7 +185,7 @@ impl State {
                     .manifest(agent)
                     .is_some_and(|m| m.start("", false).is_some());
                 if !startable {
-                    bail!("不知道怎麼啟動 {agent}");
+                    bail!(t!("d-unknown-agent", agent = agent));
                 }
             }
         }
@@ -284,7 +285,7 @@ impl State {
                 .map
                 .get(&id)
                 .cloned()
-                .ok_or_else(|| anyhow!("沒有交接 h-{id}"))?;
+                .ok_or_else(|| anyhow!(t!("d-no-handoff", id = id)))?;
             match action {
                 HandoffAction::Cancel => h.cancel(now)?,
                 HandoffAction::Send | HandoffAction::Retry => {
@@ -292,9 +293,13 @@ impl State {
                         (HandoffAction::Send, Step::Draft) => {}
                         (HandoffAction::Retry, Step::Failed | Step::Cancelled) => {}
                         (HandoffAction::Send, _) => {
-                            bail!("{} 不是草稿（失敗或取消的用重試）", h.label())
+                            bail!(t!("d-not-draft", label = h.label()))
                         }
-                        _ => bail!("{} {}，不能重試", h.label(), h.state.name()),
+                        _ => bail!(t!(
+                            "d-cant-retry",
+                            label = h.label(),
+                            state = h.state.name()
+                        )),
                     }
                     if let Some(d) = h.duplicate(book.map.values()) {
                         return Ok(Response::Handoff {
@@ -390,14 +395,14 @@ impl State {
     fn paste_handoff(&self, h: &Handoff, session: u64) -> Result<()> {
         let e = self
             .entry(session)
-            .map_err(|_| anyhow!("接手的終端 {session} 不在了"))?;
+            .map_err(|_| anyhow!(t!("d-receiver-gone", id = session)))?;
         let st = e.session.status();
         if st.pending || st.exit_code.is_some() {
-            bail!("接手的終端 {session} 已經結束");
+            bail!(t!("d-receiver-ended", id = session));
         }
         let status = e.agent.lock().unwrap().arbiter.status().clone();
         if status.agent.is_none() {
-            bail!("接手的終端 {session} 裡沒有代理了");
+            bail!(t!("d-receiver-no-agent", id = session));
         }
         if matches!(status.state, AgentState::Working | AgentState::Blocked) {
             return Ok(());
@@ -432,11 +437,11 @@ impl State {
         let m = self
             .detector
             .manifest(agent)
-            .ok_or_else(|| anyhow!("不知道怎麼啟動 {agent}"))?;
+            .ok_or_else(|| anyhow!(t!("d-unknown-agent", agent = agent)))?;
         let text = h.prompt(self.handoff_diff(h).as_deref());
         let mut argv = m
             .start(&text, h.permission == Permission::ReadOnly)
-            .ok_or_else(|| anyhow!("不知道怎麼啟動 {agent}"))?;
+            .ok_or_else(|| anyhow!(t!("d-unknown-agent", agent = agent)))?;
         if let Some(bin) = self.agent_commands.get(agent) {
             argv[0] = bin.clone();
         }
@@ -565,11 +570,9 @@ impl State {
                     m.error_in(&text)
                 });
             let message = match (error, agent) {
-                (Some(err), _) => format!("接手的代理停下來了：{err}"),
-                (None, Some(a)) => format!(
-                    "接手的代理停下來了，但沒有回報結果（Plume 收不到它的 hook？plume integrate {a}）"
-                ),
-                (None, None) => "接手的代理停下來了，但沒有回報結果".into(),
+                (Some(err), _) => t!("d-receiver-stopped-err", e = err),
+                (None, Some(a)) => t!("d-receiver-stopped-hooks", agent = a),
+                (None, None) => t!("d-receiver-stopped"),
             };
             self.update_handoff(id, |h| {
                 h.state == Step::Running && h.fail(message, now_ms())
@@ -588,7 +591,7 @@ impl State {
                     h.to_session == Some(id) && h.state.active()
                         || h.state == Step::Queued && h.to == Target::Terminal { session: id }
                 })
-                .filter_map(|h| h.fail("接手的終端結束了", now).then(|| h.clone()))
+                .filter_map(|h| h.fail(t!("d-receiver-exited"), now).then(|| h.clone()))
                 .collect()
         };
         for h in failed {

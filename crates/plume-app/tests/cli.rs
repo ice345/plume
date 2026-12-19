@@ -16,6 +16,7 @@ fn temp_socket(tag: &str) -> PathBuf {
 
 fn plume(socket: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_plume"))
+        .env("PLUME_LANG", "zh-TW")
         .args(args)
         .env("PLUME_SOCKET", socket)
         .output()
@@ -106,6 +107,7 @@ fn every_command_against_a_live_daemon() {
 
     // kill 結束程式並關閉會話；先在等的 wait 收到 128 + 訊號。
     let waiter = Command::new(env!("CARGO_BIN_EXE_plume"))
+        .env("PLUME_LANG", "zh-TW")
         .args(["wait", &sleeper, "--timeout", "10"])
         .env("PLUME_SOCKET", &socket)
         .spawn()
@@ -162,6 +164,7 @@ fn without_a_daemon() {
 fn plume_with(socket: &Path, args: &[&str], env: &[(&str, &str)], stdin: &str) -> Output {
     use std::io::Write;
     let mut child = Command::new(env!("CARGO_BIN_EXE_plume"))
+        .env("PLUME_LANG", "zh-TW")
         .args(args)
         .env("PLUME_SOCKET", socket)
         .env_remove("PLUME_TERMINAL")
@@ -320,7 +323,8 @@ fn integrate_then_run_the_installed_hook() {
     let home_env = [("HOME", home.to_str().unwrap())];
     let run_home = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_plume"));
-        c.args(args)
+        c.env("PLUME_LANG", "zh-TW")
+            .args(args)
             .env("PLUME_SOCKET", &socket)
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CODEX_HOME")

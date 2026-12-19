@@ -17,6 +17,7 @@
 //!
 //! hook 只觀察，永遠不替使用者做決定：`plume hook` 不輸出任何東西。
 
+use plume_i18n::t;
 use serde_json::Value;
 
 use crate::{AgentState, BlockReason, Progress, Report, Step};
@@ -72,7 +73,7 @@ pub fn report(agent: Agent, input: &Value) -> Report {
         }
         "UserPromptSubmit" => {
             r.state = Some(AgentState::Working);
-            r.activity = Some("收到新指示".into());
+            r.activity = Some(t!("a-new-prompt"));
             r.prompt = s(input, "prompt")
                 .map(prompt_ends)
                 .filter(|p| !p.is_empty());
@@ -81,7 +82,7 @@ pub fn report(agent: Agent, input: &Value) -> Report {
             if is_question_tool(tool) {
                 r.state = Some(AgentState::Blocked);
                 r.reason = Some(BlockReason::Question);
-                r.detail = Some(question(tool_input).unwrap_or_else(|| "有問題要問你".into()));
+                r.detail = Some(question(tool_input).unwrap_or_else(|| t!("reason-question")));
             } else {
                 r.state = Some(AgentState::Working);
                 r.activity = Some(activity(tool, tool_input, cwd));
@@ -94,7 +95,7 @@ pub fn report(agent: Agent, input: &Value) -> Report {
             // 那還是一個問題（選項是答案，不是允許／拒絕），不要蓋成權限請求。
             if is_question_tool(tool) {
                 r.reason = Some(BlockReason::Question);
-                r.detail = Some(question(tool_input).unwrap_or_else(|| "有問題要問你".into()));
+                r.detail = Some(question(tool_input).unwrap_or_else(|| t!("reason-question")));
             } else {
                 r.reason = Some(BlockReason::Permission);
                 r.detail = Some(request(tool, tool_input, cwd));
@@ -117,14 +118,14 @@ pub fn report(agent: Agent, input: &Value) -> Report {
         "SubagentStart" => {
             r.state = Some(AgentState::Working);
             r.activity = Some(match s(input, "agent_type") {
-                Some(t) if !t.is_empty() => format!("派出子代理（{t}）"),
-                _ => "派出子代理".into(),
+                Some(t) if !t.is_empty() => t!("a-subagent-type", kind = t),
+                _ => t!("a-subagent"),
             });
         }
         "SubagentStop" => r.state = Some(AgentState::Working),
         "PreCompact" => {
             r.state = Some(AgentState::Working);
-            r.activity = Some("整理上下文".into());
+            r.activity = Some(t!("a-compact"));
         }
         "Notification" => match s(input, "notification_type").unwrap_or_default() {
             "permission_prompt" => {
@@ -152,8 +153,8 @@ pub fn report(agent: Agent, input: &Value) -> Report {
         "Interrupt" => {
             r.state = Some(AgentState::Idle);
             r.detail = Some(match s(input, "reason") {
-                Some("permission_denied") => "拒絕了，等你的新指示".into(),
-                _ => "中斷了，等你的新指示".into(),
+                Some("permission_denied") => t!("a-denied"),
+                _ => t!("a-interrupted"),
             });
         }
         "SessionEnd" => r.ended = true,
@@ -249,40 +250,40 @@ fn activity(tool: &str, input: &Value, cwd: Option<&str>) -> String {
     };
     match tool {
         "Bash" | "shell" | "local_shell" | "exec_command" => match command_of(input) {
-            Some(c) => format!("正在執行 {}", clip(&c)),
-            None => "正在執行命令".into(),
+            Some(c) => t!("a-running", what = clip(&c)),
+            None => t!("a-running-command"),
         },
-        "Edit" | "MultiEdit" | "NotebookEdit" => format!("正在編輯 {}", file()),
-        "Write" => format!("正在寫 {}", file()),
-        "apply_patch" => "正在修改檔案".into(),
-        "Read" => format!("正在讀 {}", file()),
-        "Grep" => format!(
-            "正在搜尋 {}",
-            s(input, "pattern").map(clip).unwrap_or_default()
+        "Edit" | "MultiEdit" | "NotebookEdit" => t!("a-editing", what = file()),
+        "Write" => t!("a-writing", what = file()),
+        "apply_patch" => t!("a-patching"),
+        "Read" => t!("a-reading", what = file()),
+        "Grep" => t!(
+            "a-searching",
+            what = s(input, "pattern").map(clip).unwrap_or_default()
         ),
-        "Glob" => format!(
-            "正在找檔案 {}",
-            s(input, "pattern").map(clip).unwrap_or_default()
+        "Glob" => t!(
+            "a-finding",
+            what = s(input, "pattern").map(clip).unwrap_or_default()
         ),
-        "WebFetch" => "正在讀網頁".into(),
-        "WebSearch" => format!(
-            "正在搜尋網路 {}",
-            s(input, "query").map(clip).unwrap_or_default()
+        "WebFetch" => t!("a-web-fetch"),
+        "WebSearch" => t!(
+            "a-web-search",
+            what = s(input, "query").map(clip).unwrap_or_default()
         ),
         "Task" | "Agent" => match s(input, "description") {
-            Some(d) => format!("派出子代理：{}", clip(d)),
-            None => "派出子代理".into(),
+            Some(d) => t!("a-subagent-what", what = clip(d)),
+            None => t!("a-subagent"),
         },
-        "TodoWrite" | "update_plan" => "更新計劃".into(),
+        "TodoWrite" | "update_plan" => t!("a-plan"),
         t if t.starts_with("mcp__") => {
             let mut parts = t.splitn(3, "__").skip(1);
             match (parts.next(), parts.next()) {
-                (Some(server), Some(name)) => format!("正在使用 {server} · {name}"),
-                _ => format!("正在使用 {t}"),
+                (Some(server), Some(name)) => t!("a-using", what = format!("{server} · {name}")),
+                _ => t!("a-using", what = t),
             }
         }
-        "" => "執行中".into(),
-        t => format!("正在使用 {t}"),
+        "" => t!("state-running"),
+        t => t!("a-using", what = t),
     }
     .trim_end()
     .to_owned()
@@ -295,15 +296,19 @@ fn request(tool: &str, input: &Value, cwd: Option<&str>) -> String {
     } else if let Some(f) = file_of(input) {
         short_path(f, cwd)
     } else if tool == "ExitPlanMode" {
-        return "批准計劃".into();
+        return t!("a-approve-plan");
     } else if let Some(u) = s(input, "url") {
         clip(u)
     } else {
         String::new()
     };
-    let tool = if tool.is_empty() { "工具" } else { tool };
-    if what.is_empty() {
+    let tool = if tool.is_empty() {
+        t!("a-tool")
+    } else {
         tool.to_owned()
+    };
+    if what.is_empty() {
+        tool
     } else {
         format!("{tool} · {what}")
     }

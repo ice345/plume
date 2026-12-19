@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+plume-i18n.workspace = true
 plume-agents.workspace = true
 plume-git.workspace = true
 plume-handoff.workspace = true

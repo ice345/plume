@@ -2,6 +2,7 @@
 //!
 //! 設定檔不是合法的 TOML 時不寫（不能把使用者寫到一半的東西蓋掉）。寫到暫存檔再改名。
 
+use plume_i18n::t;
 use std::path::Path;
 
 use toml_edit::{DocumentMut, Item, Table, value};
@@ -36,9 +37,9 @@ impl Change {
 
 /// 把修改套到設定檔的內容上。
 pub fn edit_text(text: &str, changes: &[Change]) -> Result<String, String> {
-    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
-        format!("設定檔不是合法的 TOML，沒有改動它：{}", e.message())
-    })?;
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| t!("cfg-edit-bad-toml", e = e.message()))?;
     // 只有註解的檔案（例如範本）：toml_edit 把註解當成文件的結尾，新的區段會插到它前面。
     // 先拿出來，改完放回最前面。
     let lead = if doc.as_table().is_empty() {
@@ -53,7 +54,7 @@ pub fn edit_text(text: &str, changes: &[Change]) -> Result<String, String> {
             .entry(c.section)
             .or_insert_with(|| Item::Table(Table::new()));
         let Some(table) = section.as_table_like_mut() else {
-            return Err(format!("設定檔裡的 {} 不是一個區段，沒有改動它", c.section));
+            return Err(t!("cfg-edit-not-section", section = c.section.to_string()));
         };
         match &c.value {
             Value::Remove => {
@@ -108,6 +109,7 @@ pub const TEMPLATE: &str = "\
 # light = \"morning\"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
 #                         # auto：系統深色時夜，淺色時中午前晨、之後午後
 # sound = false           # 聲音：等你輕叩、交接做完合上（每 10 秒最多兩聲）
+# language = \"auto\"       # 介面語言：auto（跟著系統）、zh-TW、en
 #
 # [font]
 # family = \"Menlo\"
@@ -126,20 +128,69 @@ pub const TEMPLATE: &str = "\
 
 ";
 
+/// 英文介面時寫的範本（同樣的項目）。
+pub const TEMPLATE_EN: &str = "\
+# Plume settings: applied within a second of saving. Every item is optional
+# (remove it to go back to the default). Mistakes are shown in the status bar.
+#
+# [ui]
+# light = \"morning\"       # interface light: morning, afternoon, night;
+#                         # auto: night when the system is dark, otherwise morning before noon, afternoon after
+# sound = false           # sounds: a soft tap when an agent needs you, a close when a handoff is done (at most two per 10 s)
+# language = \"auto\"       # interface language: auto (follow the system), zh-TW, en
+#
+# [font]
+# family = \"Menlo\"
+# size = 13
+# line_height = 1.2
+# fallback = [\"Symbols Nerd Font Mono\", \"PingFang TC\"]
+# ligatures = true        # ligatures (for example -> and != in JetBrains Mono)
+#
+# [terminal]
+# theme = \"auto\"          # follow the interface light; or \"plume-light\", \"plume-afternoon\", \"plume-dark\"
+# scrollback = 10000
+#
+# [keys]
+# \"cmd-shift-c\" = \"terminal::Copy\"
+# \"cmd-a\" = \"\"            # empty string: remove this default binding
+";
+
+/// 新設定檔的範本：照目前的介面語言。
+pub fn template() -> &'static str {
+    match plume_i18n::language() {
+        plume_i18n::Lang::En => TEMPLATE_EN,
+        _ => TEMPLATE,
+    }
+}
+
 /// 設定檔不存在就寫一份範本；回傳它的內容。
 pub fn ensure(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(t) => Ok(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)
-                    .map_err(|e| format!("無法建立 {}：{e}", dir.display()))?;
+                std::fs::create_dir_all(dir).map_err(|e| {
+                    t!(
+                        "cfg-cant-create",
+                        path = dir.display().to_string(),
+                        e = e.to_string()
+                    )
+                })?;
             }
-            std::fs::write(path, TEMPLATE)
-                .map_err(|e| format!("無法寫入 {}：{e}", path.display()))?;
-            Ok(TEMPLATE.into())
+            std::fs::write(path, template()).map_err(|e| {
+                t!(
+                    "cfg-cant-write",
+                    path = path.display().to_string(),
+                    e = e.to_string()
+                )
+            })?;
+            Ok(template().into())
         }
-        Err(e) => Err(format!("讀不到 {}：{e}", path.display())),
+        Err(e) => Err(t!(
+            "cfg-cant-read",
+            path = path.display().to_string(),
+            e = e.to_string()
+        )),
     }
 }
 
@@ -147,19 +198,43 @@ pub fn ensure(path: &Path) -> Result<String, String> {
 pub fn write(path: &Path, changes: &[Change]) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => TEMPLATE.into(),
-        Err(e) => return Err(format!("讀不到 {}：{e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => template().into(),
+        Err(e) => {
+            return Err(t!(
+                "cfg-cant-read",
+                path = path.display().to_string(),
+                e = e.to_string()
+            ));
+        }
     };
     let new = edit_text(&text, changes)?;
     if new == text {
         return Ok(());
     }
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("無法建立 {}：{e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| {
+            t!(
+                "cfg-cant-create",
+                path = dir.display().to_string(),
+                e = e.to_string()
+            )
+        })?;
     }
     let tmp = path.with_extension("toml.plume-tmp");
-    std::fs::write(&tmp, new).map_err(|e| format!("無法寫入 {}：{e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("無法寫入 {}：{e}", path.display()))
+    std::fs::write(&tmp, new).map_err(|e| {
+        t!(
+            "cfg-cant-write",
+            path = tmp.display().to_string(),
+            e = e.to_string()
+        )
+    })?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        t!(
+            "cfg-cant-write",
+            path = path.display().to_string(),
+            e = e.to_string()
+        )
+    })
 }
 
 #[cfg(test)]

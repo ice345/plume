@@ -76,7 +76,7 @@ impl Focusable for Palette {
 
 impl Palette {
     pub fn new(commands: Vec<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| Field::new("輸入命令：網格、新增終端、夜…", cx));
+        let field = cx.new(|cx| Field::new(plume_i18n::t!("palette-hint"), cx));
         let sub = cx.subscribe_in(&field, window, Self::on_field);
         let matches = (0..commands.len()).collect();
         Self {
@@ -176,7 +176,7 @@ impl Render for Palette {
                     .py(px(7.0))
                     .text_size(px(13.0))
                     .text_color(color(c.ink_soft))
-                    .child("沒有符合的命令"),
+                    .child(plume_i18n::t!("palette-none")),
             );
         }
         for (row, &i) in self.matches.iter().enumerate() {
@@ -238,7 +238,7 @@ impl Render for Palette {
                     .mx(px(4.0))
                     .text_size(px(13.0))
                     .text_color(color(c.ink_soft))
-                    .child("↑↓ 選擇 · Enter 執行 · Esc 關閉"),
+                    .child(plume_i18n::t!("palette-keys")),
             )
     }
 }

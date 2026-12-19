@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+plume-i18n.workspace = true
 plume-git.workspace = true
 serde.workspace = true
 

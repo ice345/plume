@@ -203,8 +203,8 @@ impl Store {
             create_private_dir(dir)?;
         }
         create_private_file(path)?;
-        let conn =
-            Connection::open(path).with_context(|| format!("無法開啟 {}", path.display()))?;
+        let conn = Connection::open(path)
+            .with_context(|| plume_i18n::t!("ipc-cant-open", path = path.display().to_string()))?;
         Self::init(conn)
     }
 
@@ -236,7 +236,11 @@ impl Store {
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > SCHEMA {
-            bail!("資料庫版本 {version} 比這個 Plume（{SCHEMA}）新：請更新 Plume");
+            bail!(plume_i18n::t!(
+                "store-newer",
+                version = version,
+                schema = SCHEMA
+            ));
         }
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
             let tx = self.conn.transaction()?;

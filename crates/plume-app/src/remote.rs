@@ -93,7 +93,7 @@ impl Remote {
             Ok(Reply::Error(e)) => Err(anyhow!(e)),
             Err(_) => {
                 self.0.pending.lock().unwrap().remove(&id);
-                bail!("plumed 沒有回應")
+                bail!(plume_i18n::t!("daemon-no-answer"))
             }
         }
     }
@@ -101,7 +101,10 @@ impl Remote {
     pub fn list(&self) -> Result<Vec<SessionInfo>> {
         match self.call(Request::List)? {
             Response::Sessions { sessions } => Ok(sessions),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -130,7 +133,10 @@ impl Remote {
         };
         match self.call(Request::Spawn(req))? {
             Response::Spawned { session } => Ok(session),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -179,7 +185,10 @@ impl Remote {
             allow,
         })? {
             Response::Answered { closed, .. } => Ok(closed),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -187,7 +196,10 @@ impl Remote {
     pub fn changes(&self, session: u64) -> Result<(Option<PathBuf>, Option<plume_git::Changes>)> {
         match self.call_within(Request::Changes { session }, Duration::from_secs(60))? {
             Response::Changes { root, changes } => Ok((root, changes)),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -205,7 +217,10 @@ impl Remote {
         };
         match self.call_within(request, Duration::from_secs(60))? {
             Response::Diff { diff } => Ok(diff),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -213,7 +228,10 @@ impl Remote {
     pub fn handoffs(&self) -> Result<Vec<plume_handoff::Handoff>> {
         match self.call(Request::Handoffs)? {
             Response::Handoffs { handoffs } => Ok(handoffs),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -221,7 +239,10 @@ impl Remote {
     pub fn handoff(&self, spec: plume_handoff::Spec) -> Result<(plume_handoff::Handoff, bool)> {
         match self.call_within(Request::Handoff(spec), Duration::from_secs(60))? {
             Response::Handoff { handoff, duplicate } => Ok((*handoff, duplicate)),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -229,7 +250,10 @@ impl Remote {
     pub fn handoff_preview(&self, spec: plume_handoff::Spec) -> Result<String> {
         match self.call_within(Request::HandoffPreview(spec), Duration::from_secs(60))? {
             Response::Preview { text } => Ok(text),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -240,7 +264,10 @@ impl Remote {
     ) -> Result<(plume_handoff::Handoff, bool)> {
         match self.call(Request::HandoffAct { handoff, action })? {
             Response::Handoff { handoff, duplicate } => Ok((*handoff, duplicate)),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -248,7 +275,10 @@ impl Remote {
     pub fn runs(&self) -> Result<Vec<plume_handoff::run::Run>> {
         match self.call(Request::Runs)? {
             Response::Runs { runs } => Ok(runs),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -256,7 +286,10 @@ impl Remote {
     pub fn parallel(&self, spec: plume_handoff::run::RunSpec) -> Result<plume_handoff::run::Run> {
         match self.call_within(Request::Parallel(spec), Duration::from_secs(120))? {
             Response::Run { run } => Ok(*run),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -268,7 +301,10 @@ impl Remote {
     ) -> Result<plume_handoff::run::Run> {
         match self.call_within(Request::RunAct { run, action }, Duration::from_secs(120))? {
             Response::Run { run } => Ok(*run),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -276,7 +312,10 @@ impl Remote {
     pub fn broadcast(&self, spec: plume_ipc::BroadcastSpec) -> Result<Vec<plume_ipc::Delivery>> {
         match self.call_within(Request::Broadcast(spec), Duration::from_secs(30))? {
             Response::Broadcast { deliveries } => Ok(deliveries),
-            other => bail!("意外的回覆：{other:?}"),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
         }
     }
 
@@ -302,7 +341,7 @@ fn write_envelope(writer: &Mutex<UnixStream>, env: &Envelope) -> Result<()> {
         .lock()
         .unwrap()
         .write_all(&env.to_vec())
-        .context("寫入 plumed 失敗")
+        .context(plume_i18n::t!("daemon-write-failed"))
 }
 
 /// 一個面板和它的會話之間的連線。

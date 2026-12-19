@@ -12,6 +12,7 @@ use gpui::{
 };
 use plume_agents::hooks::Agent;
 use plume_config::{Change, Value};
+use plume_i18n::{Lang, t};
 use plume_kit::plume_theme::{Light, SHAPE, UiTokens, fonts};
 use plume_kit::{QuietButton, Segmented, color, heading, panel_shadows};
 
@@ -72,7 +73,7 @@ impl Settings {
     /// 重新檢查代理與命令列工具。
     fn recheck(&mut self, cx: &mut Context<Self>) {
         let Some((plume, home, shell)) = context() else {
-            self.note = Some(("找不到 plume 自己的路徑或家目錄".into(), true));
+            self.note = Some((t!("err-own-path-or-home").into(), true));
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -96,7 +97,7 @@ impl Settings {
 
     fn write(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
         let Some(path) = plume_config::path() else {
-            self.note = Some(("找不到設定檔的位置".into(), true));
+            self.note = Some((t!("err-no-config-path").into(), true));
             cx.notify();
             return;
         };
@@ -146,7 +147,7 @@ impl Settings {
             move || {
                 let mut m = crate::setup::integrate(agent, &plume, &home)?;
                 if agent == Agent::Codex {
-                    m.push_str("。下次啟動 Codex 時它會問要不要信任這些 hook：選信任");
+                    m = t!("hooks-codex-trust", m = m);
                 }
                 Ok(m)
             },
@@ -161,10 +162,7 @@ impl Settings {
         self.act(
             move || {
                 crate::setup::link_cli(&plume, &target)?;
-                Ok(format!(
-                    "已連結到 {}：其他終端機也能用 plume",
-                    target.display()
-                ))
+                Ok(t!("cli-linked", path = target.display().to_string()))
             },
             cx,
         );
@@ -183,9 +181,9 @@ impl Settings {
                     .status()
                     .is_ok_and(|s| s.success());
                 if ok {
-                    Ok("在文字編輯器裡打開了設定檔；存檔後一秒內套用".into())
+                    Ok(t!("config-opened"))
                 } else {
-                    Err(format!("打不開 {}", path.display()))
+                    Err(t!("err-cant-open", path = path.display().to_string()))
                 }
             },
             cx,
@@ -203,7 +201,7 @@ impl Settings {
                 .child(s)
         };
         let agent = a.agent;
-        let button = |label: &'static str, cx: &mut Context<Self>| {
+        let button = |label: String, cx: &mut Context<Self>| {
             QuietButton::new(
                 SharedString::from(format!("integrate-{}", a.command)),
                 label,
@@ -217,7 +215,7 @@ impl Settings {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(soft(format!("沒有找到 {}。安裝：", a.command)))
+                    .child(soft(t!("agent-missing", cmd = a.command)))
                     .child(
                         div()
                             .font_family(fonts::MONO)
@@ -228,12 +226,15 @@ impl Settings {
                     .into_any_element(),
                 Some({
                     let hint = a.install_hint();
-                    QuietButton::new(SharedString::from(format!("copy-{}", a.command)), "複製")
-                        .ghost()
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(hint.into()))
-                        })
-                        .into_any_element()
+                    QuietButton::new(
+                        SharedString::from(format!("copy-{}", a.command)),
+                        t!("copy"),
+                    )
+                    .ghost()
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(hint.into()))
+                    })
+                    .into_any_element()
                 }),
             ),
             (Some(_), Err(e)) => (
@@ -253,19 +254,19 @@ impl Settings {
                         div()
                             .text_size(px(13.0))
                             .text_color(color(c.voice_a))
-                            .child("已認得"),
+                            .child(t!("agent-known")),
                     )
                     .child(soft(crate::workbench::tilde(exe)))
                     .into_any_element(),
                 None,
             ),
             (Some(_), Ok(st)) if st.hooks > 0 => (
-                soft("hook 指向另一個 plume（搬過家或換成了 App）".into()).into_any_element(),
-                Some(button("更新", cx).into_any_element()),
+                soft(t!("agent-hooks-elsewhere")).into_any_element(),
+                Some(button(t!("update"), cx).into_any_element()),
             ),
             (Some(_), Ok(_)) => (
-                soft("還沒認得：Plume 看不到它在等你、做完了".into()).into_any_element(),
-                Some(button("讓 Plume 認得它", cx).into_any_element()),
+                soft(t!("agent-unknown")).into_any_element(),
+                Some(button(t!("agent-integrate"), cx).into_any_element()),
             ),
         };
         row(
@@ -292,32 +293,23 @@ impl Settings {
         };
         let (state, action): (AnyElement, Option<AnyElement>) = match &setup.cli {
             CliLink::Linked(p) => (
-                soft(format!(
-                    "其他終端機也能用 plume（{}）",
-                    crate::workbench::tilde(p)
-                ))
-                .into_any_element(),
+                soft(t!("cli-everywhere", path = crate::workbench::tilde(p))).into_any_element(),
                 None,
             ),
             CliLink::Other(p) => (
-                soft(format!(
-                    "PATH 裡的 plume 是另一個（{}）；Plume 的終端裡用的是這一個",
-                    crate::workbench::tilde(p)
-                ))
-                .into_any_element(),
+                soft(t!("cli-other", path = crate::workbench::tilde(p))).into_any_element(),
                 None,
             ),
             CliLink::Can(p) => {
                 let target = p.clone();
                 (
-                    soft("Plume 的終端裡可以用 plume；其他終端機還找不到它".into())
-                        .into_any_element(),
+                    soft(t!("cli-only-inside")).into_any_element(),
                     Some(
                         QuietButton::new(
                             "link-cli",
-                            format!(
-                                "連結到 {}",
-                                crate::workbench::tilde(p.parent().unwrap_or(p))
+                            t!(
+                                "cli-link-to",
+                                path = crate::workbench::tilde(p.parent().unwrap_or(p))
                             ),
                         )
                         .disabled(self.busy)
@@ -333,9 +325,7 @@ impl Settings {
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(soft(
-                            "其他終端機還找不到 plume。在終端機裡跑（要輸入密碼）：".into(),
-                        ))
+                        .child(soft(t!("cli-manual")))
                         .child(
                             div()
                                 .font_family(fonts::MONO)
@@ -345,7 +335,7 @@ impl Settings {
                         )
                         .into_any_element(),
                     Some(
-                        QuietButton::new("copy-cli", "複製")
+                        QuietButton::new("copy-cli", t!("copy"))
                             .ghost()
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
@@ -380,7 +370,7 @@ fn pick(
 }
 
 /// 一列：左邊標籤，右邊內容。
-fn row(t: &UiTokens, label: &'static str, body: impl IntoElement) -> AnyElement {
+fn row(t: &UiTokens, label: impl Into<SharedString>, body: impl IntoElement) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -388,18 +378,18 @@ fn row(t: &UiTokens, label: &'static str, body: impl IntoElement) -> AnyElement 
         .min_h(px(38.0))
         .child(
             div()
-                .w(px(86.0))
+                .w(px(112.0))
                 .flex_none()
                 .text_size(px(13.0))
                 .text_color(color(t.color.ink_muted))
-                .child(label),
+                .child(label.into()),
         )
         .child(div().flex_1().min_w_0().child(body))
         .into_any_element()
 }
 
 /// 區段標題與說明。
-fn section(t: &UiTokens, title: &'static str, note: Option<&'static str>) -> AnyElement {
+fn section(t: &UiTokens, title: String, note: Option<String>) -> AnyElement {
     div()
         .flex()
         .items_baseline()
@@ -424,7 +414,12 @@ impl Render for Settings {
         let light = plume_kit::light(cx);
         let lights = Segmented::new(
             "settings-light",
-            ["晨", "午後", "夜", "自動"],
+            [
+                t!("light-morning"),
+                t!("light-afternoon"),
+                t!("light-night"),
+                t!("light-auto"),
+            ],
             if self.config.ui.auto_light {
                 Light::ALL.len()
             } else {
@@ -436,8 +431,8 @@ impl Render for Settings {
             vec![Change::new("ui", "light", Value::Str(name.to_string()))]
         }));
         let sound = self.config.ui.sound;
-        let sounds = Segmented::new("settings-sound", ["關", "開"], usize::from(sound)).on_select(
-            pick(cx, |i| {
+        let sounds = Segmented::new("settings-sound", [t!("off"), t!("on")], usize::from(sound))
+            .on_select(pick(cx, |i| {
                 if i == 1 {
                     crate::sound::preview();
                 }
@@ -448,11 +443,15 @@ impl Render for Settings {
                     Value::Remove
                 };
                 vec![Change::new("ui", "sound", v)]
-            }),
-        );
+            }));
         let theme = Segmented::new(
             "settings-theme",
-            ["跟著光線", "淺色", "午後", "深色"],
+            [
+                t!("theme-follow"),
+                t!("theme-light"),
+                t!("theme-afternoon"),
+                t!("theme-dark"),
+            ],
             match self.config.terminal.theme {
                 None => 0,
                 Some(plume_config::ThemeName::PlumeLight) => 1,
@@ -468,6 +467,23 @@ impl Render for Settings {
                 _ => Value::Remove,
             };
             vec![Change::new("terminal", "theme", v)]
+        }));
+        // 語言的名稱用那個語言自己的寫法，不跟著介面語言變。
+        let languages = Segmented::new(
+            "settings-language",
+            std::iter::once(t!("language-system"))
+                .chain(Lang::ALL.iter().map(|l| l.native_name().to_string())),
+            match self.config.ui.language {
+                None => 0,
+                Some(l) => 1 + Lang::ALL.iter().position(|x| *x == l).unwrap_or(0),
+            },
+        )
+        .on_select(pick(cx, |i| {
+            let v = match i.checked_sub(1).and_then(|i| Lang::ALL.get(i)) {
+                Some(l) => Value::Str(l.code().into()),
+                None => Value::Remove,
+            };
+            vec![Change::new("ui", "language", v)]
         }));
         let size = self.config.font.size;
         let sizes = Segmented::new(
@@ -492,7 +508,7 @@ impl Render for Settings {
                 div()
                     .text_size(px(13.0))
                     .text_color(color(c.ink_soft))
-                    .child("檢查中…"),
+                    .child(t!("checking")),
             )],
             Some(s) => {
                 let s = s.clone();
@@ -524,21 +540,23 @@ impl Render for Settings {
                     .flex()
                     .items_baseline()
                     .justify_between()
-                    .child(heading(t, "設定", 18.0))
+                    .child(heading(t, t!("settings-title"), 18.0))
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(color(c.ink_soft))
-                            .child("改了立即套用，也寫進設定檔"),
+                            .child(t!("settings-subtitle")),
                     ),
             )
-            .child(section(t, "外觀", None))
-            .child(row(t, "介面光線", div().flex().child(lights)))
-            .child(row(t, "終端配色", div().flex().child(theme)))
-            .child(row(t, "字級", div().flex().child(sizes)))
+            .child(section(t, t!("section-general"), None))
+            .child(row(t, t!("row-language"), div().flex().child(languages)))
+            .child(section(t, t!("section-appearance"), None))
+            .child(row(t, t!("row-light"), div().flex().child(lights)))
+            .child(row(t, t!("row-terminal-theme"), div().flex().child(theme)))
+            .child(row(t, t!("row-font-size"), div().flex().child(sizes)))
             .child(row(
                 t,
-                "聲音",
+                t!("row-sound"),
                 div()
                     .flex()
                     .items_center()
@@ -548,25 +566,25 @@ impl Render for Settings {
                         div()
                             .text_size(px(12.0))
                             .text_color(color(c.ink_soft))
-                            .child("等你時輕叩，交接做完時合上；每 10 秒最多兩聲"),
+                            .child(t!("sound-note")),
                     ),
             ))
             .child(section(
                 t,
-                "代理",
-                Some("認得之後，代理等你、做完、出錯時 Plume 立即知道（在它的設定檔加上 hook）"),
+                t!("section-agents"),
+                Some(t!("section-agents-note")),
             ))
             .children(agents)
-            .child(section(t, "命令列", None))
+            .child(section(t, t!("section-cli"), None))
             .children(cli)
             .child(section(
                 t,
-                "設定檔",
-                Some("字體、行高、連字、鍵位等更多設定"),
+                t!("section-config-file"),
+                Some(t!("section-config-file-note")),
             ))
             .child(row(
                 t,
-                "位置",
+                t!("row-location"),
                 div()
                     .flex()
                     .items_center()
@@ -581,7 +599,7 @@ impl Render for Settings {
                             .child(config_path),
                     )
                     .child(
-                        QuietButton::new("open-config", "打開")
+                        QuietButton::new("open-config", t!("open"))
                             .disabled(self.busy)
                             .on_click(cx.listener(|s, _, _, cx| s.open_config_file(cx))),
                     ),
@@ -600,7 +618,7 @@ impl Render for Settings {
                         },
                     ))
                     .child(
-                        QuietButton::new("settings-done", "完成")
+                        QuietButton::new("settings-done", t!("done"))
                             .keys("Esc")
                             .primary()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),

@@ -20,6 +20,7 @@ use plume_handoff::run::lane_names;
 use plume_handoff::{
     DiffMode, Handoff, Lane, Permission, Run, RunRef, RunSpec, Sender, Spec, Target, Tests,
 };
+use plume_i18n::t;
 use plume_ipc::{Event, Response, RunAction};
 
 use super::{State, now_ms};
@@ -130,13 +131,13 @@ impl State {
     pub(super) fn parallel_create(self: &Arc<Self>, spec: RunSpec) -> Result<Response> {
         let task = spec.task.trim().to_owned();
         if task.is_empty() {
-            bail!("並行執行要寫任務");
+            bail!(t!("err-need-task"));
         }
         if spec.agents.is_empty() {
-            bail!("要指名代理（例如 claude,codex）");
+            bail!(t!("d-need-agents"));
         }
         if spec.agents.len() > MAX_LANES {
-            bail!("一次最多 {MAX_LANES} 個代理");
+            bail!(t!("d-max-lanes", n = MAX_LANES));
         }
         for a in &spec.agents {
             let ok = self
@@ -144,23 +145,23 @@ impl State {
                 .manifest(a)
                 .is_some_and(|m| m.start("", false).is_some());
             if !ok {
-                bail!("不知道怎麼啟動 {a}");
+                bail!(t!("d-unknown-agent", agent = a));
             }
         }
         let from = self.entry(spec.from)?;
         let cwd = self
             .session_dir(&from)
-            .ok_or_else(|| anyhow!("不知道終端 {} 在哪個目錄", spec.from))?;
+            .ok_or_else(|| anyhow!(t!("d-unknown-cwd", id = spec.from)))?;
         let repo = self
             .repos
             .find(&cwd)
-            .ok_or_else(|| anyhow!("{} 不在 git 倉庫裡：並行執行要用 worktree", cwd.display()))?;
+            .ok_or_else(|| anyhow!(t!("d-run-not-git", path = cwd.display().to_string())))?;
         let changes = repo.changes()?;
         let base = changes
             .head
             .sha
             .clone()
-            .ok_or_else(|| anyhow!("倉庫還沒有提交：worktree 要從一個提交開出"))?;
+            .ok_or_else(|| anyhow!(t!("d-run-no-commit")))?;
         // 終端在倉庫的子目錄裡時，lane 也從 worktree 的同一個子目錄開始。
         let rel = cwd
             .strip_prefix(repo.root())
@@ -180,7 +181,7 @@ impl State {
             let branch = format!("plume/p-{id}-{name}");
             let res = repo.branch_exists(&branch).and_then(|exists| {
                 if exists {
-                    bail!("分支 {branch} 已經存在");
+                    bail!(t!("d-branch-exists", branch = &branch));
                 }
                 repo.add_worktree(&path, &branch, Some(&base))
             });
@@ -189,7 +190,7 @@ impl State {
                     let _ = repo.remove_worktree(p, true);
                     let _ = repo.delete_branch(b);
                 }
-                return Err(e.context(format!("開不了 {name} 的 worktree")));
+                return Err(e.context(t!("d-worktree-failed", lane = name.as_str())));
             }
             opened.push((path, branch));
         }
@@ -214,9 +215,10 @@ impl State {
             adopted: None,
             cleaned: false,
             note: (!changes.files.is_empty()).then(|| {
-                format!(
-                    "原本的工作目錄有沒提交的變更（{}），worktree 從 {short} 開出，不包含它們",
-                    changes.stat()
+                t!(
+                    "d-dirty-note",
+                    stat = changes.stat().to_string(),
+                    short = short
                 )
             }),
             created: now,
@@ -380,12 +382,12 @@ impl State {
             .map
             .get(&id)
             .cloned()
-            .ok_or_else(|| anyhow!("沒有並行執行 p-{id}"))?;
+            .ok_or_else(|| anyhow!(t!("cli-no-run", id = id)))?;
         if run.cleaned {
-            bail!("{} 的 worktree 已經清掉了", run.label());
+            bail!(t!("d-run-cleaned", run = run.label()));
         }
         let main = Repo::discover(&run.root)?
-            .ok_or_else(|| anyhow!("{} 不再是 git 倉庫", run.root.display()))?;
+            .ok_or_else(|| anyhow!(t!("d-no-longer-git", path = run.root.display().to_string())))?;
         let update = |f: &dyn Fn(&mut Run)| -> Run {
             let mut runs = self.runs.lock().unwrap();
             let r = runs.map.get_mut(&id).expect("run exists");
@@ -396,24 +398,29 @@ impl State {
         let run = match action {
             RunAction::Adopt { lane } => {
                 let i = run.pick(&lane).ok_or_else(|| {
-                    anyhow!(
-                        "{} 沒有 {lane}：用 1–{} 或代理的名稱",
-                        run.label(),
-                        run.lanes.len()
-                    )
+                    anyhow!(t!(
+                        "d-no-lane",
+                        run = run.label(),
+                        lane = &lane,
+                        n = run.lanes.len()
+                    ))
                 })?;
                 if let Some(a) = run.adopted {
-                    bail!("{} 已經採用了 {}", run.label(), run.lanes[a].name);
+                    bail!(t!(
+                        "d-already-adopted",
+                        run = run.label(),
+                        lane = &run.lanes[a].name
+                    ));
                 }
                 let l = &run.lanes[i];
                 if !l.state.finished() {
-                    bail!("{} {}：等它結束再採用", l.name, l.state.name());
+                    bail!(t!("d-adopt-wait", lane = &l.name, state = l.state.name()));
                 }
                 let wt = Repo::discover(&l.worktree)?
-                    .ok_or_else(|| anyhow!("{} 的 worktree 不在了", l.name))?;
+                    .ok_or_else(|| anyhow!(t!("d-worktree-gone", lane = &l.name)))?;
                 let patch = wt.snapshot(&run.base)?;
                 if patch.is_empty() {
-                    bail!("{} 沒有變更", l.name);
+                    bail!(t!("d-lane-no-changes", lane = &l.name));
                 }
                 main.apply(&patch, true).map_err(|e| {
                     anyhow!(
@@ -430,10 +437,10 @@ impl State {
             }
             RunAction::Clean { force } => {
                 if let Some(l) = run.lanes.iter().find(|l| l.state.active()) {
-                    bail!("{} 還{}：等它結束（或取消）再清", l.name, l.state.name());
+                    bail!(t!("d-clean-wait", lane = &l.name, state = l.state.name()));
                 }
                 if run.adopted.is_none() && !force {
-                    bail!("還沒有採用任何一個：清掉會丟掉每個 lane 的變更（確定的話加 --force）");
+                    bail!(t!("d-clean-force"));
                 }
                 // 代理做完了，終端通常還開著（停在 worktree 裡的 shell）：拿掉資料夾會讓它們停在
                 // 不存在的地方，那裡的代理也會壞掉。先說，加 --force 才照清。
@@ -445,14 +452,14 @@ impl State {
                         .iter()
                         .map(|(id, dir)| {
                             let lane = run.lanes.iter().find(|l| &l.worktree == dir);
-                            format!("終端 {id}（{}）", lane.map_or("?", |l| l.name.as_str()))
+                            t!(
+                                "d-terminal-lane",
+                                id = *id,
+                                lane = lane.map_or("?", |l| l.name.as_str())
+                            )
                         })
                         .collect();
-                    bail!(
-                        "{} 還開在 worktree 裡：先關掉（⌘W 或 plume kill ID），\
-                         或加 --force 照清（那些終端會停在已經不存在的資料夾）",
-                        list.join("、")
-                    );
+                    bail!(t!("d-clean-open", list = list.join(&t!("list-sep"))));
                 }
                 let mut errors = Vec::new();
                 for l in &run.lanes {
@@ -472,7 +479,7 @@ impl State {
                 let _ = std::fs::remove_dir(run.root.join(DIR));
                 let _ = std::fs::remove_dir(run.root.join(".plume"));
                 if !errors.is_empty() {
-                    bail!("有些沒清掉：{}", errors.join("；"));
+                    bail!(t!("d-clean-partial", errors = errors.join("; ")));
                 }
                 log::info!("並行執行 {}：清掉 worktree", run.label());
                 update(&|r| r.cleaned = true)

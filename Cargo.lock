@@ -1223,6 +1223,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
+name = "fluent-bundle"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01203cb8918f5711e73891b347816d932046f95f54207710bda99beaeb423bf4"
+dependencies = [
+ "fluent-langneg",
+ "fluent-syntax",
+ "intl-memoizer",
+ "intl_pluralrules",
+ "rustc-hash 2.1.4",
+ "self_cell",
+ "smallvec",
+ "unic-langid",
+]
+
+[[package]]
+name = "fluent-langneg"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7eebbe59450baee8282d71676f3bfed5689aeab00b27545e83e5f14b1195e8b0"
+dependencies = [
+ "unic-langid",
+]
+
+[[package]]
+name = "fluent-syntax"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
+dependencies = [
+ "memchr",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "flume"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2353,6 +2388,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "intl-memoizer"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "310da2e345f5eb861e7a07ee182262e94975051db9e4223e909ba90f392f163f"
+dependencies = [
+ "type-map",
+ "unic-langid",
+]
+
+[[package]]
+name = "intl_pluralrules"
+version = "7.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "078ea7b7c29a2b4df841a7f6ac8775ff6074020c6776d48491ce2268e068f972"
+dependencies = [
+ "unic-langid",
 ]
 
 [[package]]
@@ -3528,6 +3582,7 @@ name = "plume-agents"
 version = "0.0.1"
 dependencies = [
  "memchr",
+ "plume-i18n",
  "regex",
  "serde",
  "serde_json",
@@ -3557,6 +3612,7 @@ dependencies = [
  "plume-daemon",
  "plume-git",
  "plume-handoff",
+ "plume-i18n",
  "plume-ipc",
  "plume-kit",
  "plume-proto",
@@ -3573,6 +3629,7 @@ name = "plume-config"
 version = "0.0.1"
 dependencies = [
  "dirs",
+ "plume-i18n",
  "plume-theme",
  "serde",
  "toml 0.8.23",
@@ -3588,8 +3645,10 @@ dependencies = [
  "libc",
  "log",
  "plume-agents",
+ "plume-config",
  "plume-git",
  "plume-handoff",
+ "plume-i18n",
  "plume-ipc",
  "plume-proto",
  "plume-pty",
@@ -3605,6 +3664,7 @@ name = "plume-git"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "plume-i18n",
  "serde",
 ]
 
@@ -3613,8 +3673,19 @@ name = "plume-handoff"
 version = "0.0.1"
 dependencies = [
  "plume-git",
+ "plume-i18n",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "plume-i18n"
+version = "0.0.1"
+dependencies = [
+ "fluent-bundle",
+ "fluent-syntax",
+ "objc2-foundation 0.3.2",
+ "unic-langid",
 ]
 
 [[package]]
@@ -3627,6 +3698,7 @@ dependencies = [
  "plume-agents",
  "plume-git",
  "plume-handoff",
+ "plume-i18n",
  "plume-proto",
  "serde",
  "serde_json",
@@ -3637,6 +3709,7 @@ name = "plume-kit"
 version = "0.0.1"
 dependencies = [
  "gpui",
+ "plume-i18n",
  "plume-theme",
  "unicode-segmentation",
 ]
@@ -3675,6 +3748,7 @@ name = "plume-store"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "plume-i18n",
  "rusqlite",
  "serde_json",
  "zstd",
@@ -3688,6 +3762,7 @@ dependencies = [
  "async-channel",
  "gpui",
  "log",
+ "plume-i18n",
  "plume-kit",
  "plume-proto",
  "plume-session",
@@ -5174,6 +5249,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "type-map"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb30dbbd9036155e74adad6812e9898d03ec374946234fbcebd5dfc7b9187b90"
+dependencies = [
+ "rustc-hash 2.1.4",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5195,6 +5279,24 @@ name = "unarray"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
+name = "unic-langid"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a28ba52c9b05311f4f6e62d5d9d46f094bd6e84cb8df7b3ef952748d752a7d05"
+dependencies = [
+ "unic-langid-impl",
+]
+
+[[package]]
+name = "unic-langid-impl"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dce1bf08044d4b7a94028c93786f8566047edc11110595914de93362559bc658"
+dependencies = [
+ "tinystr",
+]
 
 [[package]]
 name = "unicode-bidi"

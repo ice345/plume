@@ -18,6 +18,7 @@
 //! light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
 //!                         # auto：系統深色時夜，淺色時中午前晨、之後午後
 //! sound = false           # 聲音：等你輕叩、交接做完合上（每 10 秒最多兩聲）
+//! language = "auto"       # 介面語言：auto（跟著系統）、zh-TW、en
 //!
 //! [terminal]
 //! theme = "auto"          # auto：跟著介面光線（晨 plume-light、午後 plume-afternoon、夜 plume-dark）；
@@ -30,11 +31,12 @@
 //! ```
 
 mod edit;
-pub use edit::{Change, TEMPLATE, Value, edit_text, ensure, write};
+pub use edit::{Change, TEMPLATE, TEMPLATE_EN, Value, edit_text, ensure, template, write};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use plume_i18n::{Lang, t};
 use plume_theme::Light;
 use serde::Deserialize;
 
@@ -55,6 +57,8 @@ pub struct UiConfig {
     pub auto_light: bool,
     /// 聲音（預設關）。
     pub sound: bool,
+    /// 介面語言；`None` 是 `auto`：跟著系統的偏好語言（見 [`Lang::pick`]）。
+    pub language: Option<Lang>,
 }
 
 impl UiConfig {
@@ -180,12 +184,32 @@ pub fn path() -> Option<PathBuf> {
         .map(|d| d.join("plume").join("config.toml"))
 }
 
+/// 照 `PLUME_LANG`、設定檔、系統決定介面語言並換上；回傳換上的語言。
+pub fn apply_language() -> Lang {
+    let l = plume_i18n::resolve(load().config.ui.language);
+    plume_i18n::set_language(l);
+    l
+}
+
+/// 設定檔改過（修改時間變了）就重新決定介面語言；給不看設定檔的程序（plumed）在每個呼叫前用。
+pub fn refresh_language() {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    static SEEN: Mutex<Option<Option<SystemTime>>> = Mutex::new(None);
+    let stamp = path().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if *seen != Some(stamp) {
+        *seen = Some(stamp);
+        apply_language();
+    }
+}
+
 /// 讀設定檔；不存在就回傳預設值。
 pub fn load() -> Loaded {
     let Some(path) = path() else {
         return Loaded {
             config: Config::default(),
-            warnings: vec!["找不到家目錄，使用預設設定".into()],
+            warnings: vec![t!("cfg-no-home")],
         };
     };
     match std::fs::read_to_string(&path) {
@@ -202,7 +226,11 @@ pub fn load() -> Loaded {
         },
         Err(e) => Loaded {
             config: Config::default(),
-            warnings: vec![format!("{}：讀不到（{e}），使用預設設定", path.display())],
+            warnings: vec![t!(
+                "cfg-unreadable",
+                path = path.display().to_string(),
+                e = e.to_string()
+            )],
         },
     }
 }
@@ -214,7 +242,7 @@ pub fn parse(text: &str) -> Loaded {
     let root: toml::Table = match text.parse() {
         Ok(t) => t,
         Err(e) => {
-            warnings.push(format!("TOML 格式錯誤，使用預設設定：{}", e.message()));
+            warnings.push(t!("cfg-bad-toml", e = e.message()));
             return Loaded { config, warnings };
         }
     };
@@ -224,7 +252,7 @@ pub fn parse(text: &str) -> Loaded {
             "font" => read_font(&mut config.font, value, &mut warnings),
             "terminal" => read_terminal(&mut config.terminal, value, &mut warnings),
             "keys" => read_keys(&mut config.keys, value, &mut warnings),
-            other => warnings.push(format!("不認得的區段 [{other}]")),
+            other => warnings.push(t!("cfg-unknown-section", section = other)),
         }
     }
     Loaded { config, warnings }
@@ -234,7 +262,7 @@ fn table(section: &str, value: toml::Value, warnings: &mut Vec<String>) -> toml:
     match value {
         toml::Value::Table(t) => t,
         _ => {
-            warnings.push(format!("[{section}] 應該是一個區段"));
+            warnings.push(t!("cfg-not-a-section", section = section));
             toml::Table::new()
         }
     }
@@ -250,7 +278,7 @@ fn get<T: for<'de> Deserialize<'de>>(
     match value.try_into() {
         Ok(v) => Some(v),
         Err(_) => {
-            warnings.push(format!("{section}.{key} 的型別不對，沿用預設值"));
+            warnings.push(t!("cfg-wrong-type", key = format!("{section}.{key}")));
             None
         }
     }
@@ -266,10 +294,12 @@ fn in_range(
     if range.contains(&v) {
         Some(v)
     } else {
-        warnings.push(format!(
-            "{section}.{key} = {v} 超出範圍 {}–{}，沿用預設值",
-            range.start(),
-            range.end()
+        warnings.push(t!(
+            "cfg-out-of-range",
+            key = format!("{section}.{key}"),
+            v = v.to_string(),
+            min = range.start().to_string(),
+            max = range.end().to_string()
         ));
         None
     }
@@ -283,8 +313,11 @@ fn read_ui(ui: &mut UiConfig, value: toml::Value, warnings: &mut Vec<String>) {
                     match Light::from_name(&name) {
                         Some(l) => ui.light = l,
                         None if name == "auto" => ui.auto_light = true,
-                        None => warnings.push(format!(
-                            "ui.light = \"{name}\" 不存在（可用：morning、afternoon、night、auto）"
+                        None => warnings.push(t!(
+                            "cfg-no-such-value",
+                            key = "ui.light",
+                            v = name,
+                            choices = "morning, afternoon, night, auto"
                         )),
                     }
                 }
@@ -294,7 +327,21 @@ fn read_ui(ui: &mut UiConfig, value: toml::Value, warnings: &mut Vec<String>) {
                     ui.sound = v;
                 }
             }
-            other => warnings.push(format!("不認得的設定 ui.{other}")),
+            "language" => {
+                if let Some(code) = get::<String>("ui", &key, value, warnings) {
+                    match Lang::from_code(&code) {
+                        Some(l) => ui.language = Some(l),
+                        None if code == "auto" => ui.language = None,
+                        None => warnings.push(t!(
+                            "cfg-no-such-value",
+                            key = "ui.language",
+                            v = code,
+                            choices = "auto, zh-TW, en"
+                        )),
+                    }
+                }
+            }
+            other => warnings.push(t!("cfg-unknown-key", key = format!("ui.{other}"))),
         }
     }
 }
@@ -333,7 +380,7 @@ fn read_font(font: &mut FontConfig, value: toml::Value, warnings: &mut Vec<Strin
                     font.ligatures = v;
                 }
             }
-            other => warnings.push(format!("不認得的設定 font.{other}")),
+            other => warnings.push(t!("cfg-unknown-key", key = format!("font.{other}"))),
         }
     }
 }
@@ -346,19 +393,26 @@ fn read_terminal(term: &mut TerminalConfig, value: toml::Value, warnings: &mut V
                 Some("plume-light") => term.theme = Some(ThemeName::PlumeLight),
                 Some("plume-dark") => term.theme = Some(ThemeName::PlumeDark),
                 Some("plume-afternoon") => term.theme = Some(ThemeName::PlumeAfternoon),
-                Some(other) => warnings.push(format!(
-                    "terminal.theme = \"{other}\" 不存在（可用：auto、plume-light、plume-afternoon、plume-dark）"
+                Some(other) => warnings.push(t!(
+                    "cfg-no-such-value",
+                    key = "terminal.theme",
+                    v = other,
+                    choices = "auto, plume-light, plume-afternoon, plume-dark"
                 )),
                 None => {}
             },
             "scrollback" => match get::<i64>("terminal", &key, value, warnings) {
                 Some(v) if (0..=1_000_000).contains(&v) => term.scrollback = v as usize,
-                Some(v) => warnings.push(format!(
-                    "terminal.scrollback = {v} 超出範圍 0–1000000，沿用預設值"
+                Some(v) => warnings.push(t!(
+                    "cfg-out-of-range",
+                    key = "terminal.scrollback",
+                    v = v.to_string(),
+                    min = "0",
+                    max = "1000000"
                 )),
                 None => {}
             },
-            other => warnings.push(format!("不認得的設定 terminal.{other}")),
+            other => warnings.push(t!("cfg-unknown-key", key = format!("terminal.{other}"))),
         }
     }
 }

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, FontWeight, SharedString, Window, div, prelude::*, px};
 use plume_agents::hooks::Agent;
+use plume_i18n::t;
 use plume_kit::plume_theme::{UiTokens, fonts};
 use plume_kit::{QuietButton, color};
 
@@ -107,9 +108,9 @@ pub type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 fn minutes(d: Duration) -> String {
     let s = d.as_secs();
     if s < 60 {
-        format!("{s} 秒")
+        t!("duration-s", s = s)
     } else {
-        format!("{} 分 {} 秒", s / 60, s % 60)
+        t!("duration-ms", m = s / 60, s = s % 60)
     }
 }
 
@@ -127,7 +128,7 @@ enum Mark {
 fn step(
     t: &UiTokens,
     n: usize,
-    title: &'static str,
+    title: String,
     mark: Mark,
     last: bool,
     body: AnyElement,
@@ -271,7 +272,7 @@ pub fn render(
             Mark::Later
         }
     };
-    let button = |id: &'static str, label: &'static str, act: Act, enabled: bool, i: usize| {
+    let button = |id: &'static str, label: String, act: Act, enabled: bool, i: usize| {
         let on = on.clone();
         let b = QuietButton::new(id, label)
             .small()
@@ -286,7 +287,7 @@ pub fn render(
 
     // 一、代理
     let agents: AnyElement = match &g.setup {
-        None => text(t, "檢查中…").into_any_element(),
+        None => text(t, t!("checking")).into_any_element(),
         Some(s) => div()
             .flex()
             .flex_col()
@@ -300,13 +301,13 @@ pub fn render(
                         .flex_col()
                         .items_end()
                         .gap(px(3.0))
-                        .child(text(t, "沒有找到"))
+                        .child(text(t, t!("not-found")))
                         .into_any_element(),
                     (Some(_), _) if a.ready() => div()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(color(c.voice_a))
-                        .child("✓ 已認得")
+                        .child(format!("✓ {}", t!("agent-known")))
                         .into_any_element(),
                     (Some(_), Err(e)) => div()
                         .text_size(px(12.0))
@@ -318,7 +319,7 @@ pub fn render(
                             Agent::Claude => "welcome-claude",
                             Agent::Codex => "welcome-codex",
                         },
-                        "認得它",
+                        t!("welcome-integrate"),
                         Act::Integrate(a.agent),
                         true,
                         0,
@@ -354,16 +355,14 @@ pub fn render(
     let s1 = step(
         t,
         1,
-        "讓 Plume 認得你的代理",
+        t!("welcome-step-agents"),
         mark(0),
         false,
         div()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .when(!done[0], |d| {
-                d.child(text(t, "認得之後，代理等你、做完、出錯時 Plume 立即知道。"))
-            })
+            .when(!done[0], |d| d.child(text(t, t!("welcome-agents-why"))))
             .child(agents)
             .into_any_element(),
     );
@@ -372,7 +371,7 @@ pub fn render(
     let s2 = step(
         t,
         2,
-        "選一個專案",
+        t!("welcome-step-project"),
         if g.git { Mark::Done } else { Mark::Later },
         false,
         div()
@@ -393,7 +392,7 @@ pub fn render(
                     )
                     .child({
                         let on = on.clone();
-                        QuietButton::new("welcome-folder", "換一個…")
+                        QuietButton::new("welcome-folder", t!("welcome-change-folder"))
                             .small()
                             .ghost()
                             .disabled(g.busy)
@@ -403,9 +402,9 @@ pub fn render(
             .child(text(
                 t,
                 if g.git {
-                    "git 倉庫：交接會帶上代理改了什麼。"
+                    t!("welcome-git")
                 } else {
-                    "不是 git 倉庫：也能交接，但不會帶上變更。建議選一個倉庫。"
+                    t!("welcome-not-git")
                 },
             ))
             .into_any_element(),
@@ -414,14 +413,14 @@ pub fn render(
     // 三、兩個代理
     let pair = g.pair();
     let names = match pair.as_slice() {
-        [a, b] if a.agent == b.agent => format!("兩個 {}", a.label),
-        [a, b] => format!("{} 與 {}", a.label, b.label),
-        _ => "兩個代理".into(),
+        [a, b] if a.agent == b.agent => t!("welcome-two-same", agent = a.label),
+        [a, b] => t!("welcome-two", a = a.label, b = b.label),
+        _ => t!("welcome-two-agents"),
     };
     let s3 = step(
         t,
         3,
-        "並排打開兩個代理",
+        t!("welcome-step-open"),
         mark(2),
         false,
         div()
@@ -432,16 +431,16 @@ pub fn render(
             .child(text(
                 t,
                 if done[2] {
-                    "兩個代理都在跑。".to_string()
+                    t!("welcome-both-running")
                 } else {
-                    format!("在這個專案開{names}，各在一個終端裡：一個寫，一個審閱。")
+                    t!("welcome-open-how", names = names)
                 },
             ))
             // 打開了就不再顯示（再按一次會多開兩個）。
             .when(f.agents_running < 2, |d| {
                 d.child(button(
                     "welcome-open",
-                    "並排打開",
+                    t!("welcome-open"),
                     Act::OpenAgents,
                     !pair.is_empty(),
                     2,
@@ -454,7 +453,7 @@ pub fn render(
     let s4 = step(
         t,
         4,
-        "第一次交接",
+        t!("welcome-step-handoff"),
         mark(3),
         true,
         div()
@@ -465,15 +464,15 @@ pub fn render(
             .child(text(
                 t,
                 if done[3] {
-                    "交接做完了，審閱結果已經貼回第一個代理。"
+                    t!("welcome-handoff-done")
                 } else {
-                    "請第一個代理做一件小事，例如「在 README 加一段安裝說明」。做完後交給另一個代理審閱："
+                    t!("welcome-handoff-how")
                 },
             ))
             .when(!done[3], |d| {
                 d.child(button(
                     "welcome-review",
-                    "交給另一個代理審閱",
+                    t!("cmd-review"),
                     Act::Review,
                     f.agents_running >= 2,
                     3,
@@ -481,8 +480,8 @@ pub fn render(
                 .child(text(
                     t,
                     match &review_keys {
-                        Some(k) => format!("自己寫交接單：{k}，或命令面板的「交接…」。"),
-                        None => "自己寫交接單：命令面板的「交接…」。".into(),
+                        Some(k) => t!("welcome-own-handoff-keys", keys = k),
+                        None => t!("welcome-own-handoff"),
                     },
                 ))
             })
@@ -502,15 +501,12 @@ pub fn render(
                     .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(c.voice_a))
-                    .child(format!("完成了，用了 {}", minutes(d))),
+                    .child(t!("welcome-finished", time = minutes(d))),
             )
-            .child(text(
-                t,
-                "之後：⌘K 是所有命令；並行執行讓幾個代理各做一次再比較；⌘, 是設定。",
-            ))
+            .child(text(t, t!("welcome-next")))
             .child(div().flex().child({
                 let on = on.clone();
-                QuietButton::new("welcome-close", "關掉引導")
+                QuietButton::new("welcome-close", t!("welcome-close"))
                     .small()
                     .on_click(move |_, w, cx| on(Act::Close, w, cx))
             }))
@@ -539,7 +535,7 @@ pub fn render(
                     div()
                         .flex()
                         .items_baseline()
-                        .child(plume_kit::title(t, "開始使用", 15.0))
+                        .child(plume_kit::title(t, t!("welcome-title"), 15.0))
                         .child(
                             div()
                                 .ml_auto()
@@ -548,7 +544,7 @@ pub fn render(
                                 .child(format!("{finished} / 4")),
                         ),
                 )
-                .child(text(t, "跑起兩個代理、完成第一次交接，大約 5 分鐘。"))
+                .child(text(t, t!("welcome-subtitle")))
                 .child(
                     div()
                         .flex()
@@ -596,7 +592,7 @@ pub fn render(
         .when(g.finished.is_none(), |d| {
             d.child(div().flex().child({
                 let on = on.clone();
-                QuietButton::new("welcome-skip", "略過引導")
+                QuietButton::new("welcome-skip", t!("welcome-skip"))
                     .small()
                     .ghost()
                     .on_click(move |_, w, cx| on(Act::Close, w, cx))

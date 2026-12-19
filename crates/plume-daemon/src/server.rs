@@ -31,6 +31,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use plume_agents::screen::Detector;
 use plume_agents::{AgentState, AgentStatus, Arbiter, Report, Source};
+use plume_i18n::t;
 use plume_ipc::{
     Call, Decoder, Envelope, Event, PROTOCOL, Reply, Request, Response, ServerMessage, SessionInfo,
     SpawnRequest, private_dir,
@@ -53,7 +54,11 @@ pub enum BindError {
 impl std::fmt::Display for BindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BindError::AlreadyRunning(p) => write!(f, "plumed 已經在跑（{}）", p.display()),
+            BindError::AlreadyRunning(p) => write!(
+                f,
+                "{}",
+                t!("d-already-running", path = p.display().to_string())
+            ),
             BindError::Other(e) => write!(f, "{e:#}"),
         }
     }
@@ -89,9 +94,12 @@ pub struct Daemon {
     stall: Duration,
     /// 測試用：資料庫的頁數上限（模擬磁碟滿）。
     store_pages: Option<u32>,
+    /// 每個呼叫前照設定檔重新決定介面語言（plumed 程序；測試不跟，固定用預設語言）。
+    follow_language: bool,
 }
 
 struct State {
+    follow_language: bool,
     shutdown: Notify,
     uid: u32,
     sessions: Mutex<HashMap<u64, Arc<Entry>>>,
@@ -356,7 +364,7 @@ impl State {
             .unwrap()
             .get(&id)
             .cloned()
-            .ok_or_else(|| anyhow!("沒有會話 {id}"))
+            .ok_or_else(|| anyhow!(t!("cli-no-session", id = id)))
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<u64> {
@@ -930,17 +938,19 @@ impl State {
                     (st.state == AgentState::Blocked && st.request.as_deref() == Some(request))
                         .then(|| (id, e.clone(), st))
                 })
-                .ok_or_else(|| anyhow!("沒有等你的請求 {request}（可能已經回答了）"))?
+                .ok_or_else(|| anyhow!(t!("d-no-request", request = request)))?
         };
         if status.reason != Some(plume_agents::BlockReason::Permission) {
-            bail!(
-                "{request} 不是權限請求（是{}）：到終端 {id} 裡回答",
-                match status.reason {
-                    Some(plume_agents::BlockReason::Question) => "問題",
-                    Some(plume_agents::BlockReason::Login) => "登入",
-                    _ => "別的",
+            bail!(t!(
+                "d-not-permission",
+                request = request,
+                id = id,
+                kind = match status.reason {
+                    Some(plume_agents::BlockReason::Question) => "question",
+                    Some(plume_agents::BlockReason::Login) => "login",
+                    _ => "other",
                 }
-            );
+            ));
         }
         let st = e.session.status();
         let process = st.foreground_name.clone();
@@ -948,7 +958,7 @@ impl State {
             let (text, _) = e
                 .session
                 .screen_text(Duration::from_millis(500))
-                .ok_or_else(|| anyhow!("終端 {id} 沒有回應"))?;
+                .ok_or_else(|| anyhow!(t!("d-terminal-silent", id = id)))?;
             Ok::<_, anyhow::Error>(self.detector.detect(
                 status.agent.as_deref(),
                 process.as_deref(),
@@ -960,18 +970,19 @@ impl State {
                 && d.reason == Some(plume_agents::BlockReason::Permission)
         });
         let Some(dialog) = dialog else {
-            bail!(
-                "終端 {id} 的畫面上沒有看到 {} 的權限對話框，沒有送出按鍵：到終端裡回答",
-                status.agent.as_deref().unwrap_or("代理")
-            );
+            bail!(t!(
+                "d-no-dialog",
+                id = id,
+                agent = status.agent.clone().unwrap_or_else(|| t!("agent"))
+            ));
         };
         let keys = if allow { &dialog.approve } else { &dialog.deny };
         let Some(keys) = keys else {
-            bail!(
-                "{} 的檢測清單沒有寫怎麼{}：到終端裡回答",
-                dialog.agent,
-                if allow { "允許" } else { "拒絕" }
-            );
+            bail!(t!(
+                "d-no-keys",
+                agent = &dialog.agent,
+                allow = if allow { "yes" } else { "no" }
+            ));
         };
         e.session.input(keys.as_bytes().to_vec());
         self.audit(&serde_json::json!({
@@ -1148,7 +1159,7 @@ impl State {
         let repo = self
             .session_dir(&e)
             .and_then(|d| self.repos.find(&d))
-            .ok_or_else(|| anyhow!("終端 {id} 不在 git 倉庫裡"))?;
+            .ok_or_else(|| anyhow!(t!("cli-not-git", id = id)))?;
         Ok(Response::Diff {
             diff: repo.diff(path, old_path)?,
         })
@@ -1172,7 +1183,7 @@ impl State {
             Request::Parallel(spec) => self.parallel_create(spec),
             Request::RunAct { run, action } => self.run_act(run, action),
             Request::Broadcast(spec) => self.broadcast(spec),
-            other => bail!("不是要另外執行的呼叫：{other:?}"),
+            other => bail!("not a blocking call: {other:?}"),
         }
     }
 
@@ -1443,6 +1454,7 @@ impl Daemon {
             agent_commands: HashMap::new(),
             stall: STALL,
             store_pages: None,
+            follow_language: false,
         })
     }
 
@@ -1477,6 +1489,12 @@ impl Daemon {
     /// 回滾快照多久存一次（測試用）。
     pub fn save_every(mut self, every: Duration) -> Self {
         self.save_every = every;
+        self
+    }
+
+    /// 回覆與交給代理的文字照使用者的介面語言（`PLUME_LANG`＞設定檔＞系統），設定檔改了就跟著換。
+    pub fn follow_language(mut self) -> Self {
+        self.follow_language = true;
         self
     }
 
@@ -1521,6 +1539,7 @@ impl Daemon {
             })
             .unwrap_or((0, None));
         let state = Arc::new(State {
+            follow_language: self.follow_language,
             shutdown: Notify::new(),
             uid,
             sessions: Mutex::new(HashMap::new()),
@@ -1611,7 +1630,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
     // 目錄 0700、socket 0600 已經擋掉其他使用者；這裡再確認一次對方的 uid。
     let cred = stream.peer_cred()?;
     if cred.uid() != state.uid {
-        bail!("拒絕 uid {} 的連線", cred.uid());
+        bail!(t!("d-wrong-uid", uid = cred.uid()));
     }
     let peer = cred.pid().and_then(|p| u32::try_from(p).ok());
     let (mut rd, mut wr) = stream.into_split();
@@ -1671,7 +1690,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     }
                     continue;
                 }
-                Envelope::Frames { .. } => bail!("客戶端不該送終端幀"),
+                Envelope::Frames { .. } => bail!("clients must not send terminal frames"),
             };
             let call: Call = match serde_json::from_slice(&bytes) {
                 Ok(c) => c,
@@ -1681,11 +1700,16 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                         .ok()
                         .and_then(|v| v.get("id")?.as_u64())
                         .unwrap_or(0);
-                    let _ = ctl_tx.send(reply(id, Reply::Error(format!("無法解析的呼叫：{e}"))));
+                    let _ =
+                        ctl_tx.send(reply(id, Reply::Error(t!("d-bad-call", e = e.to_string()))));
                     continue;
                 }
             };
             let id = call.id;
+            // 設定檔改了語言：之後的回覆與交給代理的文字照新的語言。
+            if state.follow_language {
+                plume_config::refresh_language();
+            }
             let result = match (&client, call.request) {
                 (
                     None,
@@ -1697,9 +1721,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     if proto != PROTOCOL {
                         let _ = ctl_tx.send(reply(
                             id,
-                            Reply::Error(format!(
-                                "協議版本不符：plumed 是 {PROTOCOL}，客戶端是 {proto}"
-                            )),
+                            Reply::Error(t!("d-protocol", daemon = PROTOCOL, client = proto)),
                         ));
                         break 'read;
                     }
@@ -1713,7 +1735,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     })
                 }
                 (None, _) => {
-                    let _ = ctl_tx.send(reply(id, Reply::Error("第一個呼叫必須是 hello".into())));
+                    let _ = ctl_tx.send(reply(id, Reply::Error(t!("d-hello-first"))));
                     break 'read;
                 }
                 (Some(_), Request::Shutdown) => {
@@ -1781,7 +1803,7 @@ fn handle(
     request: Request,
 ) -> Result<Response> {
     Ok(match request {
-        Request::Hello { .. } => bail!("已經握手過了"),
+        Request::Hello { .. } => bail!(t!("d-hello-twice")),
         Request::Shutdown => unreachable!("handled by the caller"),
         Request::Ping => Response::Pong,
         Request::Whoami => state.whoami(peer),
@@ -1793,7 +1815,7 @@ fn handle(
         },
         Request::Attach { session } => {
             if attached.contains_key(&session) {
-                bail!("已經接上會話 {session}");
+                bail!(t!("d-already-attached", id = session));
             }
             let h = state.entry(session)?.session.attach(None);
             let control = h.control.clone();
@@ -1815,7 +1837,7 @@ fn handle(
         Request::Detach { session } => {
             let a = attached
                 .remove(&session)
-                .ok_or_else(|| anyhow!("沒有接上會話 {session}"))?;
+                .ok_or_else(|| anyhow!(t!("d-not-attached", id = session)))?;
             a.control.detach();
             a.forward.abort();
             Response::Done
@@ -1827,13 +1849,13 @@ fn handle(
         } => {
             attached_control(attached, session)?
                 .send(ClientMessage::Resize(GridSize::new(cols, rows)))
-                .map_err(|_| anyhow!("會話 {session} 已經結束"))?;
+                .map_err(|_| anyhow!(t!("d-session-ended", id = session)))?;
             Response::Done
         }
         Request::Resync { session } => {
             attached_control(attached, session)?
                 .send(ClientMessage::Resync)
-                .map_err(|_| anyhow!("會話 {session} 已經結束"))?;
+                .map_err(|_| anyhow!(t!("d-session-ended", id = session)))?;
             Response::Done
         }
         Request::Colors {
@@ -1850,7 +1872,7 @@ fn handle(
                     cursor,
                     ansi,
                 }))
-                .map_err(|_| anyhow!("會話 {session} 已經結束"))?;
+                .map_err(|_| anyhow!(t!("d-session-ended", id = session)))?;
             Response::Done
         }
         Request::Kill { session } => {
@@ -1867,7 +1889,7 @@ fn handle(
             report,
         } => {
             if source == Source::Screen {
-                bail!("畫面判定只由 plumed 自己做");
+                bail!(t!("d-screen-only"));
             }
             let session = match session {
                 Some(id) => id,
@@ -1896,7 +1918,7 @@ fn handle(
                             report.agent,
                             report.agent_session
                         );
-                        bail!("找不到上報者所在的終端");
+                        bail!(t!("d-no-reporter"));
                     }
                 },
             };
@@ -1932,7 +1954,7 @@ fn attached_control(attached: &HashMap<u64, Attached>, session: u64) -> Result<&
     attached
         .get(&session)
         .map(|a| &a.control)
-        .ok_or_else(|| anyhow!("沒有接上會話 {session}"))
+        .ok_or_else(|| anyhow!(t!("d-not-attached", id = session)))
 }
 
 #[cfg(test)]

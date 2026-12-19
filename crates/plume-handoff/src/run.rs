@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use plume_git::DiffStat;
+use plume_i18n::t;
 use serde::{Deserialize, Serialize};
 
 use crate::{Id, Sender, State};
@@ -111,9 +112,9 @@ pub struct Run {
 pub fn duration(ms: u64) -> String {
     let s = ms / 1000;
     match (s / 3600, s / 60 % 60, s % 60) {
-        (0, 0, s) => format!("{s} 秒"),
-        (0, m, s) => format!("{m} 分 {s} 秒"),
-        (h, m, _) => format!("{h} 小時 {m} 分"),
+        (0, 0, s) => t!("duration-s", s = s),
+        (0, m, s) => t!("duration-ms", m = m, s = s),
+        (h, m, _) => t!("duration-hm", h = h, m = m),
     }
 }
 
@@ -164,11 +165,17 @@ impl Run {
         let on = self
             .branch
             .as_deref()
-            .map(|b| format!("（{b}）"))
+            .map(|b| t!("run-branch", branch = b))
             .unwrap_or_default();
-        let _ = writeln!(out, "{} {}　基準 {base}{on}", self.label(), self.task);
+        let _ = writeln!(
+            out,
+            "{} {}　{}{on}",
+            self.label(),
+            self.task,
+            t!("run-base", base = base)
+        );
         if let Some(n) = &self.note {
-            let _ = writeln!(out, "注意：{n}");
+            let _ = writeln!(out, "{}", t!("run-note", note = n));
         }
         let rows: Vec<[String; 6]> = self
             .lanes
@@ -179,12 +186,12 @@ impl Run {
                 [
                     format!("{mark}{}", i + 1),
                     l.name.clone(),
-                    l.state.name().to_owned(),
+                    l.state.name(),
                     l.tests
                         .map(|t| format!("{}/{}", t.passed, t.total))
                         .unwrap_or_else(|| "—".into()),
                     match &l.stat {
-                        Some(s) if s.files == 0 => "沒有變更".into(),
+                        Some(s) if s.files == 0 => t!("lane-no-changes"),
                         Some(s) => s.to_string(),
                         None if l.state.finished() => "—".into(),
                         None => "…".into(),
@@ -193,7 +200,14 @@ impl Run {
                 ]
             })
             .collect();
-        let head = ["", "代理", "狀態", "測試", "變更", "用時"].map(String::from);
+        let head = [
+            String::new(),
+            t!("col-agent"),
+            t!("col-state"),
+            t!("col-tests"),
+            t!("col-changes"),
+            t!("col-time"),
+        ];
         let width = |c: usize| {
             std::iter::once(&head)
                 .chain(&rows)
@@ -214,7 +228,7 @@ impl Run {
         }
         for (i, l) in self.lanes.iter().enumerate() {
             if let Some(e) = &l.error {
-                let _ = writeln!(out, "  {} {}：{e}", i + 1, l.name);
+                let _ = writeln!(out, "  {} {}{}{e}", i + 1, l.name, t!("colon"));
             }
         }
         out

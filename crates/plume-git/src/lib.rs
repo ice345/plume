@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
+use plume_i18n::t;
 use serde::{Deserialize, Serialize};
 
 /// 單一檔案的 diff 最多幾行（超過就截斷，標 `truncated`）。
@@ -62,16 +63,16 @@ impl Status {
     }
 
     /// 寫給人（與代理）看的名字：記號在 git 裡的意思不一樣（git 的 U 是衝突）。
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Self::Added => "新增",
-            Self::Modified => "修改",
-            Self::Deleted => "刪除",
-            Self::Renamed => "改名",
-            Self::Copied => "複製",
-            Self::TypeChanged => "類型改變",
-            Self::Untracked => "未追蹤",
-            Self::Conflicted => "衝突",
+            Self::Added => t!("g-added"),
+            Self::Modified => t!("g-modified"),
+            Self::Deleted => t!("g-deleted"),
+            Self::Renamed => t!("g-renamed"),
+            Self::Copied => t!("g-copied"),
+            Self::TypeChanged => t!("g-type-changed"),
+            Self::Untracked => t!("g-untracked"),
+            Self::Conflicted => t!("g-conflicted"),
         }
     }
 }
@@ -101,8 +102,10 @@ impl std::fmt::Display for DiffStat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} 個檔案 · +{} −{}",
-            self.files, self.insertions, self.deletions
+            "{} · +{} −{}",
+            t!("files-count", n = self.files),
+            self.insertions,
+            self.deletions
         )
     }
 }
@@ -222,17 +225,18 @@ fn git(dir: &Path) -> Command {
 fn output(mut c: Command, ok_codes: &[i32]) -> Result<Output> {
     let out = c.output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            anyhow!("找不到 git（要先安裝 git）")
+            anyhow!(t!("g-not-installed"))
         } else {
-            anyhow!("無法執行 git：{e}")
+            anyhow!(t!("g-cant-run", e = e.to_string()))
         }
     })?;
     let code = out.status.code().unwrap_or(-1);
     if !out.status.success() && !ok_codes.contains(&code) {
-        bail!(
-            "git 失敗（{code}）：{}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!(t!(
+            "g-failed",
+            code = code,
+            e = String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(out)
 }
@@ -411,7 +415,9 @@ impl Repo {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| anyhow!("無法執行 git：{e}"))?;
+        let mut child = c
+            .spawn()
+            .map_err(|e| anyhow!(t!("g-cant-run", e = e.to_string())))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let body = patch.to_vec();
         // 另一條執行緒寫：patch 很大時 git 可能先輸出錯誤，兩邊互等。
@@ -555,7 +561,8 @@ impl Repo {
             .arg(plain(path).as_ref())
             .arg(base.unwrap_or("HEAD"));
         run(c)?;
-        Repo::discover(path)?.ok_or_else(|| anyhow!("{} 不是工作目錄", path.display()))
+        Repo::discover(path)?
+            .ok_or_else(|| anyhow!(t!("g-not-worktree", path = path.display().to_string())))
     }
 
     /// 拿掉一個 worktree（不刪分支）。有沒提交的變更時要 `force`。

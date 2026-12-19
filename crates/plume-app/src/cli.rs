@@ -18,6 +18,7 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 
 use anyhow::anyhow;
+use plume_i18n::t;
 
 /// 結束碼。`wait` 成功時傳回程式自己的結束碼，所以它自己的錯誤用 125。
 pub mod code {
@@ -119,6 +120,79 @@ const EXIT_CODES: &str = "\
         · wait 傳回程式的結束碼，wait 自己出錯時是 125
 ";
 
+const HELP_EN: &str = "\
+plume — a terminal workbench for coding agents
+
+  plume [--panes N] [--dark] [--cmd CMD]      open a window
+  plume ls [--json]                           list sessions
+  plume spawn [--cwd DIR] [--size 120x40] [--json] [--] [PROGRAM ARGS...]
+                                              start a session (the login shell if no program) and print its ID
+  plume send ID [--enter] [--] TEXT...        send input (TEXT - reads standard input; --enter presses Enter last)
+  plume capture ID [--all] [--json]           print the screen text (--all includes scrollback)
+  plume wait ID [--text TEXT | --until STATE,...] [--timeout SECS] [--json]
+                                              wait for the program to exit (returns its exit code), for TEXT to
+                                              appear, or for the agent to reach a state (idle working blocked done errored)
+  plume kill ID                               end the program and close the session (also closes ended sessions)
+  plume resume ID                             start a paused or ended session again with its program and folder
+
+  plume report [ID] [--state STATE] [--reason permission|question|login] [--detail TEXT]
+               [--activity TEXT] [--plan 3/7] [--tests 12/18] [--agent NAME] [--branch NAME]
+               [--agent-session ID] [--cwd DIR] [--step ok|failed] [--message TEXT] [--end]
+                                              report agent status (ID is optional inside a Plume terminal)
+  plume approve REQUEST | plume deny REQUEST   answer a permission request (REQUEST is q-N from ls; required.
+                                              plumed checks the prompt is on screen before sending keys)
+  plume changes [ID] [--json]                 changes against HEAD in the terminal's git working tree (with untracked files)
+  plume diff [ID] PATH [--json]               one file's diff against HEAD (PATH relative to the repository root)
+  plume handoff [ID] --to ID|claude|codex --task TEXT [--accept TEXT] [--diff none|files|full]
+                [--notes TEXT] [--write] [--draft] [--no-summary] [--preview] [--wait] [--timeout SECS] [--json]
+                                              hand work to another agent (alias cue): to an open terminal, or a new
+                                              agent in this working folder. Read-only by default, with the file list
+                                              and the sender's last reply; --preview prints the full text the receiver
+                                              gets; --wait waits and prints its reply (ID is optional inside a Plume
+                                              terminal; TEXT - reads standard input)
+  plume handoff send|cancel|retry h-N         send a draft, cancel, retry
+  plume handoffs [--json]                     list handoffs
+  plume parallel [ID] TASK... [--agents claude,codex] [--accept TEXT] [--wait] [--timeout SECS] [--json]
+                                              run in parallel (alias divisi): give one task to several agents, each in
+                                              a worktree of the repository (.plume/worktrees/p-N-AGENT, branch
+                                              plume/p-N-AGENT) from the current commit; --wait prints a comparison
+                                              (state, tests, changes, time) when all are done
+  plume parallel ls | show p-N [--json]       list parallel runs, show one comparison
+  plume parallel adopt p-N LANE               adopt one (1, 2… or the agent name): apply its changes against the base
+                                              commit to the original working tree (nothing changes if it doesn't apply)
+  plume parallel clean p-N [--force]          remove the run's worktrees and branches (--force if none was adopted)
+  plume broadcast [--to ID,ID] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
+                                              broadcast (alias tutti): paste the same text into every terminal with an
+                                              agent and press Enter (or only --to terminals). Lists the recipients first
+                                              and sends after you confirm; outside a terminal (agents, scripts) add
+                                              --yes. Skipped: terminals without an agent, agents waiting for you.
+                                              Every send is recorded in the audit log (TEXT - reads standard input)
+  plume hook claude|codex                     for agent hooks: read the payload on standard input and report status
+  plume integrate claude|codex [--uninstall | --status] [--dry-run]
+                                              install (or remove) the agent's hooks and skill file so Plume knows its state
+  plume licenses                              third-party licenses (paged with $PAGER or less in a terminal)
+
+
+  plume help [COMMAND]                        help (also plume COMMAND --help)
+  plume --version                             version
+
+Exit codes: 0 success · 1 error · 2 usage error · 3 plumed not running · 4 no such session · 124 timeout
+        · wait returns the program's exit code, or 125 when wait itself fails
+";
+
+const EXIT_CODES_EN: &str = "\
+Exit codes: 0 success · 1 error · 2 usage error · 3 plumed not running · 4 no such session · 124 timeout
+        · wait returns the program's exit code, or 125 when wait itself fails
+";
+
+/// 照介面語言的說明。
+fn help_text() -> (&'static str, &'static str) {
+    match plume_i18n::language() {
+        plume_i18n::Lang::En => (HELP_EN, EXIT_CODES_EN),
+        _ => (HELP, EXIT_CODES),
+    }
+}
+
 /// 別名 → 說明裡用的名字。
 fn canonical(cmd: &str) -> &str {
     match cmd {
@@ -133,9 +207,10 @@ fn canonical(cmd: &str) -> &str {
 /// 一個命令的說明：`HELP` 裡以 `  plume 命令` 開頭的段落（含縮排的續行），加上結束碼。
 fn command_help(cmd: &str) -> String {
     let prefix = format!("  plume {}", canonical(cmd));
+    let (help, exit_codes) = help_text();
     let mut out = String::new();
     let mut taking = false;
-    for line in HELP.lines() {
+    for line in help.lines() {
         let entry = line.starts_with("  plume ");
         if entry {
             taking = line
@@ -150,9 +225,9 @@ fn command_help(cmd: &str) -> String {
         }
     }
     if out.is_empty() {
-        return HELP.into();
+        return help.into();
     }
-    format!("{out}\n{EXIT_CODES}")
+    format!("{out}\n{exit_codes}")
 }
 
 /// 命令列裡要的是說明（`-h`、`--help`）：在 `--` 之前；`spawn` 只看程式之前的部分
@@ -203,7 +278,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     let cmd = args.first()?;
     match cmd.as_str() {
         "-h" | "--help" => {
-            print!("{HELP}");
+            print!("{}", help_text().0);
             return Some(code::OK);
         }
         "-V" | "--version" | "version" => {
@@ -212,10 +287,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         }
         c if !c.starts_with('-') && !COMMANDS.contains(&c) => {
             match closest(c) {
-                Some(near) => eprintln!(
-                    "plume：沒有 {c} 這個命令；是要 plume {near} 嗎？（plume help 列出所有命令）"
-                ),
-                None => eprintln!("plume：沒有 {c} 這個命令（plume help 列出所有命令）"),
+                Some(near) => eprintln!("{}", t!("cli-no-command-near", cmd = c, near = near)),
+                None => eprintln!("{}", t!("cli-no-command", cmd = c)),
             }
             return Some(code::USAGE);
         }
@@ -231,7 +304,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "help" => {
             match rest.first() {
                 Some(c) if COMMANDS.contains(&c.as_str()) => print!("{}", command_help(c)),
-                _ => print!("{HELP}"),
+                _ => print!("{}", help_text().0),
             }
             Ok(code::OK)
         }
@@ -241,16 +314,13 @@ pub fn run(args: &[String]) -> Option<i32> {
         #[cfg(not(unix))]
         _ => {
             let _ = rest;
-            Err(Failure(
-                code::NO_DAEMON,
-                anyhow!("Windows 版的 plumed 在 M2-07"),
-            ))
+            Err(Failure(code::NO_DAEMON, anyhow!(t!("cli-windows-daemon"))))
         }
     };
     Some(match result {
         Ok(c) => c,
         Err(Failure(c, e)) => {
-            eprintln!("plume {cmd}：{e:#}");
+            eprintln!("plume {cmd}{}{e:#}", t!("colon"));
             c
         }
     })
@@ -315,7 +385,7 @@ fn no_daemon_is_empty<T>(e: anyhow::Error) -> Result<Vec<T>, Failure> {
 }
 
 fn usage(msg: impl Into<String>) -> Failure {
-    Failure(code::USAGE, anyhow!("{}（加 --help 看用法）", msg.into()))
+    Failure(code::USAGE, anyhow!(t!("cli-usage", msg = msg.into())))
 }
 
 /// 簡單的參數：旗標（含值）與位置參數；`--` 之後全部是位置參數。
@@ -353,12 +423,14 @@ impl Parsed {
                 break;
             }
             if with_value.contains(&a.as_str()) {
-                let v = it.next().ok_or_else(|| usage(format!("{a} 需要一個值")))?;
+                let v = it
+                    .next()
+                    .ok_or_else(|| usage(t!("cli-needs-value", flag = a)))?;
                 flags.push((a.clone(), Some(v.clone())));
             } else if switches.contains(&a.as_str()) {
                 flags.push((a.clone(), None));
             } else if a.starts_with("--") {
-                return Err(usage(format!("不認得的選項 {a}")));
+                return Err(usage(t!("cli-unknown-option", flag = a)));
             } else {
                 positional.push(a.clone());
             }
@@ -382,9 +454,8 @@ impl Parsed {
         let id = self
             .positional
             .first()
-            .ok_or_else(|| usage("需要會話 ID"))?;
-        id.parse()
-            .map_err(|_| usage(format!("會話 ID 要是數字：{id}")))
+            .ok_or_else(|| usage(t!("cli-need-id")))?;
+        id.parse().map_err(|_| usage(t!("cli-id-number", id = id)))
     }
 }
 
@@ -404,6 +475,7 @@ mod unix {
     use serde_json::json;
 
     use super::{Failure, Parsed, code, usage};
+    use plume_i18n::{t, tr};
 
     pub(super) fn dispatch(cmd: &str, args: &[String]) -> Result<i32, Failure> {
         match cmd {
@@ -431,13 +503,13 @@ mod unix {
 
     fn connect() -> Result<plume_ipc::Client, Failure> {
         plume_ipc::connect(&plume_ipc::socket_path(), "cli")
-            .map_err(|e| Failure(code::NO_DAEMON, e.context("plumed 沒有在跑")))
+            .map_err(|e| Failure(code::NO_DAEMON, e.context(t!("cli-no-daemon"))))
     }
 
     fn list(c: &mut plume_ipc::Client) -> Result<Vec<SessionInfo>, Failure> {
         match c.call(Request::List)? {
             Response::Sessions { sessions } => Ok(sessions),
-            other => Err(anyhow!("意外的回覆：{other:?}").into()),
+            other => Err(anyhow!(t!("daemon-unexpected", reply = format!("{other:?}"))).into()),
         }
     }
 
@@ -446,7 +518,7 @@ mod unix {
         list(c)?
             .into_iter()
             .find(|s| s.id == id)
-            .ok_or_else(|| Failure(code::NO_SESSION, anyhow!("沒有會話 {id}")))
+            .ok_or_else(|| Failure(code::NO_SESSION, anyhow!(t!("cli-no-session", id = id))))
     }
 
     fn ls(args: &[String]) -> Result<i32, Failure> {
@@ -455,7 +527,7 @@ mod unix {
         let sessions = match plume_ipc::connect(&plume_ipc::socket_path(), "cli") {
             Ok(mut c) => {
                 if let Some(problem) = &c.storage {
-                    eprintln!("注意：{problem}");
+                    eprintln!("{}", t!("run-note", note = problem));
                 }
                 list(&mut c)?
             }
@@ -515,18 +587,19 @@ mod unix {
             Some(s) => {
                 let (c, r) = s
                     .split_once(['x', 'X', '×'])
-                    .ok_or_else(|| usage(format!("--size 要像 120x40：{s}")))?;
+                    .ok_or_else(|| usage(t!("cli-bad-size", v = s)))?;
                 let parse = |v: &str| v.trim().parse::<u16>().ok().filter(|n| *n > 0);
                 match (parse(c), parse(r)) {
                     (Some(c), Some(r)) => (c, r),
-                    _ => return Err(usage(format!("--size 要像 120x40：{s}"))),
+                    _ => return Err(usage(t!("cli-bad-size", v = s))),
                 }
             }
         };
         let cwd = match p.value("--cwd") {
-            Some(d) => {
-                Some(std::fs::canonicalize(d).map_err(|e| usage(format!("--cwd {d}：{e}")))?)
-            }
+            Some(d) => Some(
+                std::fs::canonicalize(d)
+                    .map_err(|e| usage(format!("--cwd {d}{}{e}", t!("colon"))))?,
+            ),
             None => std::env::current_dir().ok(),
         };
         let spec = match p.positional.split_first() {
@@ -554,7 +627,7 @@ mod unix {
             scrollback: None,
         };
         let Response::Spawned { session } = c.call(Request::Spawn(req))? else {
-            return Err(anyhow!("意外的回覆").into());
+            return Err(anyhow!(t!("daemon-unexpected", reply = "?")).into());
         };
         if p.has("--json") {
             println!("{}", json!({ "session": session }));
@@ -581,15 +654,20 @@ mod unix {
             bytes.push(b'\r');
         }
         if bytes.is_empty() {
-            return Err(usage("沒有要送的內容"));
+            return Err(usage(t!("cli-nothing-to-send")));
         }
         let mut c = connect()?;
         let info = find(&mut c, id)?;
         if info.pending || info.exit_code.is_some() {
-            return Err(anyhow!(
-                "會話 {id} 沒有程式在跑（{}；plume resume {id} 重新開始）",
-                if info.pending { "待續" } else { "已結束" }
-            )
+            return Err(anyhow!(t!(
+                "cli-not-running",
+                id = id,
+                state = if info.pending {
+                    t!("state-pending")
+                } else {
+                    t!("state-exited")
+                }
+            ))
             .into());
         }
         c.send(&Envelope::Input {
@@ -704,7 +782,7 @@ mod unix {
         let mut m = Mirror::new();
         while m.engine.is_none() {
             if Instant::now() >= deadline {
-                return Err(Failure(code::TIMEOUT, anyhow!("5 秒內沒有收到畫面")));
+                return Err(Failure(code::TIMEOUT, anyhow!(t!("cli-no-screen"))));
             }
             if let Ok(Envelope::Frames { bytes, .. }) = c.recv() {
                 m.apply(&bytes)?;
@@ -747,7 +825,7 @@ mod unix {
                 v.parse::<f64>()
                     .ok()
                     .filter(|s| *s >= 0.0)
-                    .ok_or_else(|| usage(format!("--timeout 要是秒數：{v}")))?,
+                    .ok_or_else(|| usage(t!("cli-bad-timeout", v = v)))?,
             )),
             None => None,
         };
@@ -779,13 +857,13 @@ mod unix {
                 }
                 if let Some(code) = m.exit {
                     return Err(fail(
-                        anyhow!("程式結束了（{code}），畫面上沒有出現「{text}」").into(),
+                        anyhow!(t!("cli-exited-without-text", code = code, text = text)).into(),
                     ));
                 }
                 if deadline.is_some_and(|d| Instant::now() >= d) {
                     return Err(Failure(
                         code::TIMEOUT,
-                        anyhow!("逾時，畫面上沒有出現「{text}」"),
+                        anyhow!(t!("cli-timeout-text", text = text)),
                     ));
                 }
                 match c.recv() {
@@ -801,7 +879,7 @@ mod unix {
                         }) = serde_json::from_slice(&b)
                             && session == id
                         {
-                            return Err(fail(anyhow!("會話被關閉了").into()));
+                            return Err(fail(anyhow!(t!("cli-session-closed")).into()));
                         }
                     }
                     _ => {}
@@ -815,11 +893,7 @@ mod unix {
                 .map(|w| {
                     AgentState::parse(w.trim())
                         .filter(|s| *s != AgentState::Unknown)
-                        .ok_or_else(|| {
-                            usage(format!(
-                                "--until 要是 idle、working、blocked、done、errored：{w}"
-                            ))
-                        })
+                        .ok_or_else(|| usage(t!("cli-bad-until", v = w)))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let done = |status: &AgentStatus| {
@@ -839,7 +913,7 @@ mod unix {
                 if deadline.is_some_and(|d| Instant::now() >= d) {
                     return Err(Failure(
                         code::TIMEOUT,
-                        anyhow!("逾時，代理還是 {}", info.agent.state.as_str()),
+                        anyhow!(t!("cli-timeout-agent", state = info.agent.state.as_str())),
                     ));
                 }
                 match c.recv() {
@@ -853,7 +927,9 @@ mod unix {
                             event:
                                 Event::SessionExited { session, .. } | Event::SessionClosed { session },
                         }) if session == id => {
-                            return Err(fail(anyhow!("程式結束了，代理沒有進入 {until}").into()));
+                            return Err(fail(
+                                anyhow!(t!("cli-exited-before", until = until)).into(),
+                            ));
                         }
                         _ => {}
                     },
@@ -876,12 +952,12 @@ mod unix {
         }
         if info.pending {
             return Err(fail(
-                anyhow!("會話 {id} 待續，沒有程式在跑（plume resume {id} 重新開始）").into(),
+                anyhow!(t!("cli-not-running", id = id, state = t!("state-pending"))).into(),
             ));
         }
         loop {
             if deadline.is_some_and(|d| Instant::now() >= d) {
-                return Err(Failure(code::TIMEOUT, anyhow!("逾時，程式還在跑")));
+                return Err(Failure(code::TIMEOUT, anyhow!(t!("cli-timeout-running"))));
             }
             match c.recv() {
                 Ok(Envelope::Control(b)) => match serde_json::from_slice(&b) {
@@ -891,7 +967,7 @@ mod unix {
                     Ok(ServerMessage::Event {
                         event: Event::SessionClosed { session },
                     }) if session == id => {
-                        return Err(fail(anyhow!("會話被關閉了").into()));
+                        return Err(fail(anyhow!(t!("cli-session-closed")).into()));
                     }
                     _ => {}
                 },
@@ -949,7 +1025,7 @@ mod unix {
 
     /// 自己的終端；不在 Plume 的終端裡就是用法錯誤（要指名 `what`）。
     fn need_own(what: &str) -> Result<u64, Failure> {
-        own_terminal()?.ok_or_else(|| usage(format!("需要{what}（不在 Plume 的終端裡）")))
+        own_terminal()?.ok_or_else(|| usage(t!("cli-need-own", what = tr(what, &[]))))
     }
 
     fn report(args: &[String]) -> Result<i32, Failure> {
@@ -973,11 +1049,11 @@ mod unix {
         )?;
         let id = match p.positional.first() {
             Some(_) => p.session()?,
-            None => need_own("會話 ID")?,
+            None => need_own("cli-what-id")?,
         };
         let parse_with = |flag: &str, f: &dyn Fn(&str) -> bool| -> Result<(), Failure> {
             match p.value(flag) {
-                Some(v) if !f(v) => Err(usage(format!("{flag} 的值不對：{v}"))),
+                Some(v) if !f(v) => Err(usage(t!("cli-bad-value", flag = flag, v = v))),
                 _ => Ok(()),
             }
         };
@@ -1024,7 +1100,7 @@ mod unix {
     fn session_or_own(positional: &[String]) -> Result<(u64, &[String]), Failure> {
         match positional.first().map(|a| a.parse::<u64>()) {
             Some(Ok(id)) => Ok((id, &positional[1..])),
-            _ => Ok((need_own("會話 ID")?, positional)),
+            _ => Ok((need_own("cli-what-id")?, positional)),
         }
     }
 
@@ -1037,7 +1113,7 @@ mod unix {
         let mut c = connect()?;
         find(&mut c, id)?;
         let Response::Changes { root, changes } = c.call(Request::Changes { session: id })? else {
-            return Err(anyhow!("意外的回覆").into());
+            return Err(anyhow!(t!("daemon-unexpected", reply = "?")).into());
         };
         if p.has("--json") {
             println!(
@@ -1047,22 +1123,22 @@ mod unix {
             return Ok(code::OK);
         }
         let (Some(root), Some(ch)) = (root, changes) else {
-            println!("終端 {id} 不在 git 倉庫裡");
+            println!("{}", t!("cli-not-git", id = id));
             return Ok(code::OK);
         };
         let at = match (&ch.head.branch, &ch.head.sha) {
             (Some(b), _) => b.clone(),
-            (None, Some(sha)) => format!("分離於 {}", &sha[..sha.len().min(7)]),
-            (None, None) => "還沒有提交".into(),
+            (None, Some(sha)) => t!("changes-detached", sha = &sha[..sha.len().min(7)]),
+            (None, None) => t!("changes-no-commits"),
         };
-        println!("{}（{at}）· {}", root.display(), ch.stat());
+        println!("{} ({at}) · {}", root.display(), ch.stat());
         for f in &ch.files {
             let name = match &f.old_path {
                 Some(old) => format!("{old} → {}", f.path),
                 None => f.path.clone(),
             };
             let counts = if f.binary {
-                "二進位".to_string()
+                t!("binary")
             } else {
                 format!("+{} −{}", f.insertions, f.deletions)
             };
@@ -1096,7 +1172,7 @@ mod unix {
             old_path,
         })?
         else {
-            return Err(anyhow!("意外的回覆").into());
+            return Err(anyhow!(t!("daemon-unexpected", reply = "?")).into());
         };
         if p.has("--json") {
             println!(
@@ -1106,7 +1182,7 @@ mod unix {
             return Ok(code::OK);
         }
         if diff.binary {
-            println!("{path}：二進位檔案");
+            println!("{path}{}{}", t!("colon"), t!("binary-file"));
             return Ok(code::OK);
         }
         for h in &diff.hunks {
@@ -1124,7 +1200,7 @@ mod unix {
             }
         }
         if diff.truncated {
-            println!("（太長，只列出前 {} 行）", plume_git::MAX_DIFF_LINES);
+            println!("{}", t!("diff-truncated", n = plume_git::MAX_DIFF_LINES));
         }
         Ok(code::OK)
     }
@@ -1159,15 +1235,13 @@ mod unix {
             ],
         )?;
         let from = match p.positional.as_slice() {
-            [] => need_own("交出者的會話 ID")?,
+            [] => need_own("cli-what-from-id")?,
             [id] => id
                 .parse()
-                .map_err(|_| usage(format!("會話 ID 要是數字：{id}")))?,
+                .map_err(|_| usage(t!("cli-id-number", id = id)))?,
             _ => return Err(usage("plume handoff [ID] --to ID|claude|codex --task TEXT")),
         };
-        let to = p.value("--to").ok_or_else(|| {
-            usage("要指名接手者：--to <會話 ID>，或 --to claude|codex 開新的代理")
-        })?;
+        let to = p.value("--to").ok_or_else(|| usage(t!("cli-need-to")))?;
         let to = match to.parse::<u64>() {
             Ok(session) => Target::Terminal { session },
             Err(_) => Target::New { agent: to.into() },
@@ -1176,7 +1250,7 @@ mod unix {
         let mut stdin_used = false;
         let mut text = |name: &str| -> Result<Option<String>, Failure> {
             match p.value(name) {
-                Some("-") if stdin_used => Err(usage("只有一個選項可以從標準輸入讀")),
+                Some("-") if stdin_used => Err(usage(t!("cli-one-stdin"))),
                 Some("-") => {
                     stdin_used = true;
                     let mut s = String::new();
@@ -1190,21 +1264,21 @@ mod unix {
         };
         let task = text("--task")?
             .filter(|t| !t.trim().is_empty())
-            .ok_or_else(|| usage("要寫任務：--task TEXT"))?;
+            .ok_or_else(|| usage(t!("cli-need-task")))?;
         let acceptance = text("--accept")?.unwrap_or_default();
         let notes = text("--notes")?;
         let diff = match p.value("--diff").unwrap_or("files") {
             "none" => DiffMode::None,
             "files" => DiffMode::Files,
             "full" => DiffMode::Full,
-            other => return Err(usage(format!("--diff 要是 none、files、full：{other}"))),
+            other => return Err(usage(t!("cli-bad-diff", v = other))),
         };
         let timeout = match p.value("--timeout") {
             Some(v) => Some(Duration::from_secs_f64(
                 v.parse::<f64>()
                     .ok()
                     .filter(|s| *s >= 0.0)
-                    .ok_or_else(|| usage(format!("--timeout 要是秒數：{v}")))?,
+                    .ok_or_else(|| usage(t!("cli-bad-timeout", v = v)))?,
             )),
             None => None,
         };
@@ -1228,7 +1302,7 @@ mod unix {
         let mut c = connect()?;
         if p.has("--preview") {
             let Response::Preview { text } = c.call(Request::HandoffPreview(spec))? else {
-                return Err(anyhow!("意外的回覆").into());
+                return Err(anyhow!(t!("daemon-unexpected", reply = "?")).into());
             };
             if json {
                 println!("{}", json!({ "text": text }));
@@ -1238,22 +1312,26 @@ mod unix {
             return Ok(code::OK);
         }
         let Response::Handoff { handoff, duplicate } = c.call(Request::Handoff(spec))? else {
-            return Err(anyhow!("意外的回覆").into());
+            return Err(anyhow!(t!("daemon-unexpected", reply = "?")).into());
         };
         if !p.has("--wait") {
             if json {
                 println!("{}", json!({ "handoff": handoff, "duplicate": duplicate }));
             } else if duplicate {
                 println!(
-                    "已經有同樣的交接 {}（{}；同一個終端、同一個基準提交），沒有開新的",
-                    handoff.label(),
-                    handoff.state.name()
+                    "{}",
+                    t!(
+                        "cli-handoff-duplicate",
+                        label = handoff.label(),
+                        state = handoff.state.name()
+                    )
                 );
             } else {
                 println!(
-                    "{} {}：{}",
+                    "{} {}{}{}",
                     handoff.label(),
                     handoff.state.name(),
+                    t!("colon"),
                     describe(&handoff)
                 );
             }
@@ -1261,14 +1339,17 @@ mod unix {
         }
         if !json {
             eprintln!(
-                "{} {}{}，等它做完…",
-                handoff.label(),
-                handoff.state.name(),
-                if duplicate {
-                    "（已經有同樣的交接，等那一張）"
-                } else {
-                    ""
-                }
+                "{}",
+                t!(
+                    "cli-handoff-waiting",
+                    label = handoff.label(),
+                    state = handoff.state.name(),
+                    dup = if duplicate {
+                        t!("cli-waiting-existing")
+                    } else {
+                        String::new()
+                    }
+                )
             );
         }
         wait_handoff(&mut c, *handoff, timeout, json)
@@ -1277,14 +1358,18 @@ mod unix {
     /// 「交給 codex（新終端）· 唯讀 · 2 個檔案 · +13 −3」。
     fn describe(h: &plume_handoff::Handoff) -> String {
         let to = match (&h.to, h.to_session) {
-            (plume_handoff::Target::Terminal { session }, _) => format!("交給終端 {session}"),
-            (plume_handoff::Target::New { agent }, Some(s)) => format!("交給 {agent}（終端 {s}）"),
-            (plume_handoff::Target::New { agent }, None) => format!("交給新的 {agent}"),
+            (plume_handoff::Target::Terminal { session }, _) => {
+                t!("cli-to-terminal", id = *session)
+            }
+            (plume_handoff::Target::New { agent }, Some(s)) => {
+                t!("cli-to-agent-in", agent = agent, id = s)
+            }
+            (plume_handoff::Target::New { agent }, None) => t!("cli-to-new", agent = agent),
         };
         let mut parts = vec![to];
         parts.push(match h.permission {
-            plume_handoff::Permission::ReadOnly => "唯讀".into(),
-            plume_handoff::Permission::Write => "可寫".into(),
+            plume_handoff::Permission::ReadOnly => t!("perm-read-only"),
+            plume_handoff::Permission::Write => t!("perm-write"),
         });
         if let Some(w) = &h.worktree {
             parts.push(w.stat.to_string());
@@ -1306,7 +1391,11 @@ mod unix {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 return Err(Failure(
                     code::TIMEOUT,
-                    anyhow!("逾時，{} 還在{}", h.label(), h.state.name()),
+                    anyhow!(t!(
+                        "cli-timeout-handoff",
+                        label = h.label(),
+                        state = h.state.name()
+                    )),
                 ));
             }
             match c.recv() {
@@ -1333,10 +1422,7 @@ mod unix {
         match h.state {
             State::Done => {
                 if !json {
-                    println!(
-                        "{}",
-                        h.result.as_deref().unwrap_or("（接手者沒有留下回覆）")
-                    );
+                    println!("{}", h.result.clone().unwrap_or_else(|| t!("cli-no-reply")));
                 }
                 Ok(code::OK)
             }
@@ -1346,7 +1432,7 @@ mod unix {
                 h.state.name(),
                 h.error
                     .as_deref()
-                    .map(|e| format!("：{e}"))
+                    .map(|e| format!("{}{e}", t!("colon")))
                     .unwrap_or_default()
             )
             .into()),
@@ -1356,25 +1442,28 @@ mod unix {
     fn handoff_act(action: plume_ipc::HandoffAction, args: &[String]) -> Result<i32, Failure> {
         let p = Parsed::new(args, &[], &["--json"])?;
         let [label] = p.positional.as_slice() else {
-            return Err(usage("要指名交接，例如 h-3（plume handoffs 的 ID 欄）"));
+            return Err(usage(t!("cli-need-handoff")));
         };
         let id = plume_handoff::parse_label(label)
-            .ok_or_else(|| usage(format!("{label} 不是交接編號：交接編號長得像 h-3")))?;
+            .ok_or_else(|| usage(t!("cli-bad-handoff", v = label)))?;
         let mut c = connect()?;
         let Response::Handoff { handoff, duplicate } = c.call(Request::HandoffAct {
             handoff: id,
             action,
         })?
         else {
-            return Err(anyhow!("意外的回覆").into());
+            return Err(anyhow!(t!("daemon-unexpected", reply = "?")).into());
         };
         if p.has("--json") {
             println!("{}", json!({ "handoff": handoff, "duplicate": duplicate }));
         } else if duplicate {
             println!(
-                "已經有同樣的交接 {}（{}），沒有再送",
-                handoff.label(),
-                handoff.state.name()
+                "{}",
+                t!(
+                    "cli-handoff-duplicate-resend",
+                    label = handoff.label(),
+                    state = handoff.state.name()
+                )
             );
         } else {
             println!("{} {}", handoff.label(), handoff.state.name());
@@ -1397,22 +1486,21 @@ mod unix {
         )?;
         let (from, rest) = match p.positional.first().map(|a| a.parse::<u64>()) {
             Some(Ok(id)) => (id, &p.positional[1..]),
-            _ => (need_own("來源終端的會話 ID")?, p.positional.as_slice()),
+            _ => (need_own("cli-what-source-id")?, p.positional.as_slice()),
         };
         let task = match p.value("--task") {
             Some(t) if !rest.is_empty() => {
-                return Err(usage(format!(
-                    "任務給了兩次：--task {t:?} 與 {:?}",
-                    rest.join(" ")
+                return Err(usage(t!(
+                    "cli-task-twice",
+                    a = format!("{t:?}"),
+                    b = format!("{:?}", rest.join(" "))
                 )));
             }
             Some(t) => t.to_owned(),
             None => rest.join(" "),
         };
         if task.trim().is_empty() {
-            return Err(usage(
-                "要寫任務：plume parallel \"實作分頁 API\" --agents claude,codex",
-            ));
+            return Err(usage(t!("cli-need-parallel-task")));
         }
         let agents: Vec<String> = p
             .value("--agents")
@@ -1426,7 +1514,7 @@ mod unix {
                 v.parse::<f64>()
                     .ok()
                     .filter(|s| *s >= 0.0)
-                    .ok_or_else(|| usage(format!("--timeout 要是秒數：{v}")))?,
+                    .ok_or_else(|| usage(t!("cli-bad-timeout", v = v)))?,
             )),
             None => None,
         };
@@ -1439,7 +1527,7 @@ mod unix {
         let json = p.has("--json");
         let mut c = connect()?;
         let Response::Run { run } = c.call(Request::Parallel(spec))? else {
-            return Err(anyhow!("意外的回覆").into());
+            return Err(anyhow!(t!("daemon-unexpected", reply = "?")).into());
         };
         if !p.has("--wait") {
             if json {
@@ -1451,15 +1539,18 @@ mod unix {
         }
         if !json {
             started(&run);
-            eprintln!("等每個代理做完…");
+            eprintln!("{}", t!("cli-waiting-all"));
         }
         wait_run(&mut c, *run, timeout, json)
     }
 
     fn started(run: &plume_handoff::Run) {
-        println!("{} 開始：{}", run.label(), run.task);
+        println!(
+            "{}",
+            t!("cli-run-started", run = run.label(), task = &run.task)
+        );
         if let Some(n) = &run.note {
-            println!("注意：{n}");
+            println!("{}", t!("run-note", note = n));
         }
         for (i, l) in run.lanes.iter().enumerate() {
             println!(
@@ -1489,7 +1580,11 @@ mod unix {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 return Err(Failure(
                     code::TIMEOUT,
-                    anyhow!("逾時，{} 還沒全部做完\n{}", run.label(), run.compare()),
+                    anyhow!(t!(
+                        "cli-timeout-run",
+                        run = run.label(),
+                        compare = run.compare()
+                    )),
                 ));
             }
             match c.recv() {
@@ -1514,10 +1609,7 @@ mod unix {
             );
         } else {
             print!("{}", run.compare());
-            println!(
-                "採用其中一個：plume parallel adopt {} <編號或代理>",
-                run.label()
-            );
+            println!("{}", t!("cli-adopt-hint", run = run.label()));
         }
         if run
             .lanes
@@ -1526,7 +1618,7 @@ mod unix {
         {
             Ok(code::OK)
         } else {
-            Err(anyhow!("{} 沒有一個代理做完", run.label()).into())
+            Err(anyhow!(t!("cli-run-none-done", run = run.label())).into())
         }
     }
 
@@ -1535,7 +1627,7 @@ mod unix {
         match plume_ipc::connect(&plume_ipc::socket_path(), "cli") {
             Ok(mut c) => match c.call(Request::Runs)? {
                 Response::Runs { runs } => Ok(runs),
-                other => Err(anyhow!("意外的回覆：{other:?}").into()),
+                other => Err(anyhow!(t!("daemon-unexpected", reply = format!("{other:?}"))).into()),
             },
             Err(_) => Ok(Vec::new()),
         }
@@ -1586,7 +1678,7 @@ mod unix {
 
     fn pick_run(label: &str) -> Result<u64, Failure> {
         plume_handoff::run::parse_run_label(label)
-            .ok_or_else(|| usage(format!("{label} 不是並行執行的編號：長得像 p-3")))
+            .ok_or_else(|| usage(t!("cli-bad-run", v = label)))
     }
 
     fn run_show(args: &[String]) -> Result<i32, Failure> {
@@ -1598,7 +1690,7 @@ mod unix {
         let run = list_runs()?
             .into_iter()
             .find(|r| r.id == id)
-            .ok_or_else(|| anyhow!("沒有並行執行 p-{id}"))?;
+            .ok_or_else(|| anyhow!(t!("cli-no-run", id = id)))?;
         if p.has("--json") {
             println!(
                 "{}",
@@ -1637,24 +1729,24 @@ mod unix {
             action: action.1,
         })?
         else {
-            return Err(anyhow!("意外的回覆").into());
+            return Err(anyhow!(t!("daemon-unexpected", reply = "?")).into());
         };
         if p.has("--json") {
             println!("{}", json!({ "run": run }));
         } else if adopt {
             let l = &run.lanes[run.adopted.unwrap_or(0)];
             println!(
-                "{}：採用 {}，它的變更已經套到 {}（還沒提交）",
-                run.label(),
-                l.name,
-                run.root.display()
+                "{}",
+                t!(
+                    "cli-adopted",
+                    run = run.label(),
+                    lane = &l.name,
+                    root = run.root.display().to_string()
+                )
             );
-            println!(
-                "不要了的 worktree 與分支：plume parallel clean {}",
-                run.label()
-            );
+            println!("{}", t!("cli-clean-hint", run = run.label()));
         } else {
-            println!("{}：worktree 與分支已經清掉", run.label());
+            println!("{}", t!("cli-cleaned", run = run.label()));
         }
         Ok(code::OK)
     }
@@ -1677,19 +1769,14 @@ mod unix {
             words => words.join(" "),
         };
         if text.trim().is_empty() {
-            return Err(usage(
-                "要寫廣播的內容：plume broadcast \"等 main rebase 完再繼續\"",
-            ));
+            return Err(usage(t!("cli-need-broadcast")));
         }
         let to = match p.value("--to") {
             Some(list) => list
                 .split(',')
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
-                .map(|s| {
-                    s.parse::<u64>()
-                        .map_err(|_| usage(format!("--to 要是會話 ID，用逗號分開：{s}")))
-                })
+                .map(|s| s.parse::<u64>().map_err(|_| usage(t!("cli-bad-to", v = s))))
                 .collect::<Result<Vec<_>, _>>()?,
             None => Vec::new(),
         };
@@ -1704,13 +1791,14 @@ mod unix {
         };
         let json = p.has("--json");
         let mut c = connect()?;
-        let call =
-            |c: &mut plume_ipc::Client, dry_run| -> Result<Vec<plume_ipc::Delivery>, Failure> {
-                match c.call(Request::Broadcast(spec(dry_run)))? {
-                    Response::Broadcast { deliveries } => Ok(deliveries),
-                    other => Err(anyhow!("意外的回覆：{other:?}").into()),
-                }
-            };
+        let call = |c: &mut plume_ipc::Client,
+                    dry_run|
+         -> Result<Vec<plume_ipc::Delivery>, Failure> {
+            match c.call(Request::Broadcast(spec(dry_run)))? {
+                Response::Broadcast { deliveries } => Ok(deliveries),
+                other => Err(anyhow!(t!("daemon-unexpected", reply = format!("{other:?}"))).into()),
+            }
+        };
         let list = |ds: &[plume_ipc::Delivery], out: &mut dyn Write| {
             for d in ds {
                 let _ = writeln!(
@@ -1720,8 +1808,8 @@ mod unix {
                     d.agent.as_deref().unwrap_or("—"),
                     d.state.as_str(),
                     match &d.reason {
-                        None => "送".to_string(),
-                        Some(r) => format!("不送：{r}"),
+                        None => t!("cli-send"),
+                        Some(r) => t!("tutti-skip-why", why = r),
                     }
                 );
             }
@@ -1732,17 +1820,21 @@ mod unix {
             if json {
                 println!("{}", json!({ "deliveries": plan }));
             } else {
-                println!("會送給 {n} 個終端：");
+                println!("{}", t!("cli-would-send", n = n));
                 list(&plan, &mut std::io::stdout());
             }
             return Ok(code::OK);
         }
         if n == 0 {
-            let mut msg = String::from("沒有可以送的終端");
+            let mut msg = t!("cli-no-targets");
             if !plan.is_empty() {
                 let mut buf = Vec::new();
                 list(&plan, &mut buf);
-                msg.push_str(&format!("：\n{}", String::from_utf8_lossy(&buf).trim_end()));
+                msg.push_str(&format!(
+                    "{}\n{}",
+                    t!("colon"),
+                    String::from_utf8_lossy(&buf).trim_end()
+                ));
             }
             return Err(anyhow!(msg).into());
         }
@@ -1750,22 +1842,22 @@ mod unix {
             if !std::io::stdin().is_terminal() {
                 let mut buf = Vec::new();
                 list(&plan, &mut buf);
-                return Err(usage(format!(
-                    "廣播要先確認收件者：\n{}\n確認後加 --yes",
-                    String::from_utf8_lossy(&buf).trim_end()
+                return Err(usage(t!(
+                    "cli-confirm-recipients",
+                    list = String::from_utf8_lossy(&buf).trim_end()
                 )));
             }
             let mut err = std::io::stderr();
-            let _ = writeln!(err, "廣播給 {n} 個終端：");
+            let _ = writeln!(err, "{}", t!("cli-broadcast-to", n = n));
             list(&plan, &mut err);
-            let _ = write!(err, "「{}」\n送出？[y/N] ", text.trim());
+            let _ = write!(err, "{}", t!("cli-send-prompt", text = text.trim()));
             let _ = err.flush();
             let mut answer = String::new();
             std::io::stdin()
                 .read_line(&mut answer)
                 .map_err(anyhow::Error::from)?;
             if !matches!(answer.trim(), "y" | "Y" | "yes") {
-                eprintln!("沒有送");
+                eprintln!("{}", t!("cli-not-sent"));
                 return Ok(code::ERROR);
             }
         }
@@ -1778,12 +1870,22 @@ mod unix {
                 .filter(|d| d.send)
                 .map(|d| d.session.to_string())
                 .collect();
-            println!("送給了 {} 個終端（{}）", sent.len(), sent.join("、"));
+            println!(
+                "{}",
+                t!(
+                    "cli-sent",
+                    n = sent.len(),
+                    list = sent.join(&t!("list-sep"))
+                )
+            );
             for d in done.iter().filter(|d| !d.send) {
                 println!(
-                    "  {} 沒送：{}",
-                    d.session,
-                    d.reason.as_deref().unwrap_or("")
+                    "  {}",
+                    t!(
+                        "cli-skipped",
+                        id = d.session,
+                        why = d.reason.as_deref().unwrap_or("")
+                    )
                 );
             }
         }
@@ -1796,7 +1898,11 @@ mod unix {
         let list = match plume_ipc::connect(&plume_ipc::socket_path(), "cli") {
             Ok(mut c) => match c.call(Request::Handoffs)? {
                 Response::Handoffs { handoffs } => handoffs,
-                other => return Err(anyhow!("意外的回覆：{other:?}").into()),
+                other => {
+                    return Err(
+                        anyhow!(t!("daemon-unexpected", reply = format!("{other:?}"))).into(),
+                    );
+                }
             },
             Err(e) => super::no_daemon_is_empty(e)?,
         };
@@ -1847,10 +1953,10 @@ mod unix {
     fn answer(args: &[String], allow: bool) -> Result<i32, Failure> {
         let p = Parsed::new(args, &[], &[])?;
         let [request] = p.positional.as_slice() else {
-            return Err(usage("要指名一個請求，例如 q-3（plume ls 的 AGENT 欄）"));
+            return Err(usage(t!("cli-need-request")));
         };
         if !request.starts_with("q-") {
-            return Err(usage(format!("{request} 不是請求編號：請求編號長得像 q-3")));
+            return Err(usage(t!("cli-bad-request", v = request)));
         }
         let mut c = connect()?;
         match c.call(Request::Answer {
@@ -1861,8 +1967,8 @@ mod unix {
             Response::Answered {
                 session,
                 closed: false,
-            } => Err(anyhow!("送出了按鍵，但對話框還在：到終端 {session} 看看").into()),
-            other => Err(anyhow!("意外的回覆：{other:?}").into()),
+            } => Err(anyhow!(t!("cli-prompt-still-there", id = session)).into()),
+            other => Err(anyhow!(t!("daemon-unexpected", reply = format!("{other:?}"))).into()),
         }
     }
 
@@ -1877,7 +1983,7 @@ mod unix {
             .ok_or_else(|| usage("plume integrate claude|codex"))?;
         let home = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
-            .ok_or_else(|| anyhow!("沒有 HOME"))?;
+            .ok_or_else(|| anyhow!(t!("cli-no-home")))?;
         let paths = ig::Paths::of(agent, &home, |k| std::env::var(k).ok());
         let fail = |e: ig::anyhow_lite::Error| Failure(code::ERROR, anyhow!("{e}"));
         let name = match agent {
@@ -1888,33 +1994,39 @@ mod unix {
         if p.has("--status") {
             let (n, skill) = ig::status_files(&paths).map_err(fail)?;
             println!(
-                "{name}：{}（{}）；技能文件{}",
-                if n > 0 {
-                    format!("裝了 {n} 個 Plume 的 hook")
-                } else {
-                    "沒有裝 Plume 的 hook".into()
-                },
-                paths.hooks.display(),
-                if skill { "在" } else { "不在" }
+                "{}",
+                t!(
+                    "cli-integrate-status",
+                    name = name,
+                    n = n,
+                    path = paths.hooks.display().to_string(),
+                    skill = if skill { "yes" } else { "no" }
+                )
             );
             return Ok(code::OK);
         }
         if p.has("--uninstall") {
             let o = ig::uninstall_files(&paths, dry).map_err(fail)?;
             println!(
-                "{}從 {} 拿掉 {} 個 Plume 的 hook{}",
-                if dry { "（試跑）會" } else { "" },
-                o.hooks_file.display(),
-                o.hooks,
+                "{}{}",
+                t!(
+                    "cli-uninstalled",
+                    dry = if dry { "yes" } else { "no" },
+                    path = o.hooks_file.display().to_string(),
+                    n = o.hooks
+                ),
                 o.backup
-                    .map(|b| format!("（原檔備份在 {}）", b.display()))
+                    .map(|b| t!("cli-backup", path = b.display().to_string()))
                     .unwrap_or_default()
             );
             if let Some(s) = o.skill {
                 println!(
-                    "{}刪掉技能文件 {}",
-                    if dry { "（試跑）會" } else { "" },
-                    s.display()
+                    "{}",
+                    t!(
+                        "cli-skill-removed",
+                        dry = if dry { "yes" } else { "no" },
+                        path = s.display().to_string()
+                    )
                 );
             }
             return Ok(code::OK);
@@ -1925,33 +2037,30 @@ mod unix {
         let (o, text) = ig::install_files(agent, &paths, &plume, dry).map_err(fail)?;
         if dry {
             println!(
-                "（試跑：沒有寫入任何檔案）{} 會變成：\n{text}",
-                o.hooks_file.display()
+                "{}\n{text}",
+                t!("cli-dry-run", path = o.hooks_file.display().to_string())
             );
             return Ok(code::OK);
         }
         println!(
-            "已在 {} 加入 {} 個 hook{}",
-            o.hooks_file.display(),
-            o.hooks,
+            "{}{}",
+            t!(
+                "hooks-added",
+                path = o.hooks_file.display().to_string(),
+                n = o.hooks
+            ),
             o.backup
-                .map(|b| format!("（原檔備份在 {}）", b.display()))
+                .map(|b| t!("cli-backup", path = b.display().to_string()))
                 .unwrap_or_default()
         );
         if let Some(s) = o.skill {
-            println!("技能文件：{}", s.display());
+            println!("{}", t!("cli-skill-file", path = s.display().to_string()));
         }
         match agent {
-            Agent::Claude => {
-                println!("重新開始 claude 後生效。在 Plume 以外的終端裡，這些 hook 什麼都不做。")
-            }
-            Agent::Codex => println!(
-                "Codex 只執行信任過的 hook：下次啟動 Codex 時選「Trust all and continue」（或在 Codex 裡輸入 /hooks），信任這 {} 個 hook。\n\
-                 不在 Plume 裡的 Codex 也會跑這些 hook（Codex 在共用的背景服務裡跑 hook），plume 找不到它的終端就什麼都不記。",
-                o.hooks
-            ),
+            Agent::Claude => println!("{}", t!("cli-claude-restart")),
+            Agent::Codex => println!("{}", t!("cli-codex-trust", n = o.hooks)),
         }
-        println!("拿掉：plume integrate {} --uninstall", agent.name());
+        println!("{}", t!("cli-uninstall-hint", agent = agent.name()));
         Ok(code::OK)
     }
 
@@ -2015,6 +2124,18 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 英文說明和中文說明列出同樣的命令（`plume 命令 --help` 兩種語言都找得到段落）。
+    #[test]
+    fn english_help_lists_the_same_commands() {
+        let entries = |h: &str| {
+            h.lines()
+                .filter(|l| l.starts_with("  plume "))
+                .map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(entries(HELP), entries(HELP_EN));
+    }
 
     #[test]
     fn each_command_has_its_own_help() {

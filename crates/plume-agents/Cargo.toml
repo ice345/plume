@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+plume-i18n.workspace = true
 serde.workspace = true
 # preserve_order：改寫代理的設定檔時保留原來的鍵順序。
 serde_json = { workspace = true, features = ["preserve_order"] }

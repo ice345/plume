@@ -20,6 +20,7 @@ use gpui::{
     SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use plume_handoff::{DiffMode, Handoff, Permission, Run, RunSpec, Spec, State, Target};
+use plume_i18n::t;
 use plume_kit::field::{Field, FieldEvent};
 use plume_kit::plume_theme::{SHAPE, UiTokens, fonts};
 use plume_kit::{QuietButton, Segmented, Tone, color, hair, heading, panel_shadows};
@@ -92,8 +93,8 @@ impl Prefill {
     /// 「交給另一個代理審閱」：唯讀。
     pub fn review() -> Self {
         Self {
-            task: "審閱這個工作目錄相對基準提交的變更".into(),
-            accept: "列出錯誤、遺漏的測試與風險，各附檔案與行號；沒有問題就說沒有".into(),
+            task: t!("review-task"),
+            accept: t!("review-accept"),
             permission: Permission::ReadOnly,
             parallel: false,
         }
@@ -130,9 +131,9 @@ impl Sheet {
         cx: &mut Context<Self>,
     ) -> Self {
         let hint = if prefill.parallel {
-            "要每個代理做什麼"
+            t!("hint-task-parallel")
         } else {
-            "要接手者做什麼"
+            t!("hint-task")
         };
         let task = cx.new(|cx| {
             let mut f = Field::new(hint, cx);
@@ -142,7 +143,7 @@ impl Sheet {
             f
         });
         let accept = cx.new(|cx| {
-            let mut f = Field::new("怎樣算做完（可以不寫）", cx);
+            let mut f = Field::new(t!("hint-accept"), cx);
             if !prefill.accept.is_empty() {
                 f.set_text(prefill.accept.clone(), cx);
             }
@@ -243,9 +244,9 @@ impl Sheet {
         }
         if let Some(spec) = self.run_spec(cx) {
             self.error = if spec.agents.is_empty() {
-                Some("至少選一個代理".into())
+                Some(t!("err-pick-agent").into())
             } else if spec.task.is_empty() {
-                Some("要寫任務".into())
+                Some(t!("err-need-task").into())
             } else {
                 None
             };
@@ -266,7 +267,7 @@ impl Sheet {
     fn valid(&mut self, cx: &mut Context<Self>) -> Option<Spec> {
         let spec = self.spec(cx)?;
         if spec.task.is_empty() {
-            self.error = Some("要寫任務".into());
+            self.error = Some(t!("err-need-task").into());
             cx.notify();
             return None;
         }
@@ -292,9 +293,10 @@ impl Sheet {
 
     pub(crate) fn row(
         t: &UiTokens,
-        label: &'static str,
+        label: impl Into<SharedString>,
         body: impl IntoElement,
     ) -> impl IntoElement {
+        let label = label.into();
         div()
             .flex()
             .items_center()
@@ -358,7 +360,7 @@ impl Render for Sheet {
         });
         let diff = Segmented::new(
             "handoff-diff",
-            ["不帶變更", "檔案清單", "完整 diff"],
+            [t!("diff-none"), t!("diff-files"), t!("diff-full")],
             match self.diff {
                 DiffMode::None => 0,
                 DiffMode::Files => 1,
@@ -370,13 +372,13 @@ impl Render for Sheet {
         })));
         let summary = Segmented::new(
             "handoff-summary",
-            ["帶上最後的回覆", "不帶"],
+            [t!("summary-include"), t!("summary-skip")],
             if self.summary { 0 } else { 1 },
         )
         .on_select(set(Rc::new(|s, i| s.summary = i == 0)));
         let permission = Segmented::new(
             "handoff-permission",
-            ["唯讀", "可以修改檔案"],
+            [t!("perm-read-only"), t!("perm-write-files")],
             match self.permission {
                 Permission::ReadOnly => 0,
                 Permission::Write => 1,
@@ -431,9 +433,9 @@ impl Render for Sheet {
                     .when(self.error.is_none(), |d| {
                         d.text_color(color(c.ink_soft))
                             .child(match (parallel, self.dirty) {
-                                (true, true) => "沒提交的變更不會帶進 worktree（從目前的提交開出）",
-                                (true, false) => "各自一個 worktree；做完在「交接」分頁比較、採用",
-                                _ => "接手者空下來時才送；做完時它的回覆寫回交接單",
+                                (true, true) => t!("note-dirty"),
+                                (true, false) => t!("note-parallel"),
+                                _ => t!("note-handoff"),
                             })
                     }),
             )
@@ -442,9 +444,9 @@ impl Render for Sheet {
                     QuietButton::new(
                         "handoff-preview-btn",
                         if self.previewing {
-                            "預覽中…"
+                            t!("previewing")
                         } else {
-                            "預覽全文"
+                            t!("preview")
                         },
                     )
                     .ghost()
@@ -454,7 +456,7 @@ impl Render for Sheet {
                 )
             })
             .child(
-                QuietButton::new("handoff-cancel", "取消")
+                QuietButton::new("handoff-cancel", t!("cancel"))
                     .ghost()
                     .keys("Esc")
                     .on_click(move |_, _, cx| {
@@ -465,10 +467,10 @@ impl Render for Sheet {
                 QuietButton::new(
                     "handoff-send",
                     match (self.sending, parallel) {
-                        (true, true) => "開 worktree 中…",
-                        (true, false) => "送出中…",
-                        (false, true) => "開始",
-                        (false, false) => "送出",
+                        (true, true) => t!("opening-worktrees"),
+                        (true, false) => t!("sending"),
+                        (false, true) => t!("start"),
+                        (false, false) => t!("send"),
                     },
                 )
                 .keys("⌘↵")
@@ -505,9 +507,9 @@ impl Render for Sheet {
                     .child(heading(
                         t,
                         if parallel {
-                            "並行執行"
+                            t!("title-parallel")
                         } else {
-                            "交接單"
+                            t!("title-handoff")
                         },
                         18.0,
                     ))
@@ -516,15 +518,15 @@ impl Render for Sheet {
                             .text_size(px(12.0))
                             .text_color(color(c.ink_soft))
                             .child(if parallel {
-                                "同一個任務交給幾個代理，做完比較"
+                                t!("subtitle-parallel")
                             } else {
-                                "交給另一個代理，不用複製貼上"
+                                t!("subtitle-handoff")
                             }),
                     ),
             )
             .child(Self::row(
                 t,
-                "從",
+                t!("row-from"),
                 div()
                     .text_size(px(13.0))
                     .text_color(color(c.ink_body))
@@ -534,18 +536,18 @@ impl Render for Sheet {
                     .child(self.from_label.clone()),
             ))
             .map(|d| match lanes {
-                Some(lanes) => d.child(Self::row(t, "代理", lanes)),
-                None => d.child(Self::row(t, "交給", to)),
+                Some(lanes) => d.child(Self::row(t, t!("row-agents"), lanes)),
+                None => d.child(Self::row(t, t!("row-to"), to)),
             })
-            .child(Self::row(t, "任務", field(&self.task)))
-            .child(Self::row(t, "驗收", field(&self.accept)))
+            .child(Self::row(t, t!("row-task"), field(&self.task)))
+            .child(Self::row(t, t!("row-accept"), field(&self.accept)))
             .when(!parallel, |d| {
                 d.child(Self::row(
                     t,
-                    "帶上",
+                    t!("row-include"),
                     div().flex().gap(px(8.0)).child(diff).child(summary),
                 ))
-                .child(Self::row(t, "權限", permission))
+                .child(Self::row(t, t!("row-permission"), permission))
             })
             .children(preview)
             .child(footer)
@@ -564,22 +566,19 @@ fn tone(s: State) -> Tone {
 /// 「終端 1 的 claude → 新的 codex（終端 4）· 唯讀 · 5 個檔案 · +20 −5」。
 pub fn route(h: &Handoff) -> String {
     let from = match &h.from.agent {
-        Some(a) => format!("終端 {} 的 {a}", h.from.session),
-        None => format!("終端 {}", h.from.session),
+        Some(a) => t!("route-from-agent", id = h.from.session, agent = a),
+        None => t!("route-terminal", id = h.from.session),
     };
     let to = match (&h.to, h.to_session) {
-        (Target::Terminal { session }, _) => format!("終端 {session}"),
-        (Target::New { agent }, Some(s)) => format!("新的 {agent}（終端 {s}）"),
-        (Target::New { agent }, None) => format!("新的 {agent}"),
+        (Target::Terminal { session }, _) => t!("route-terminal", id = *session),
+        (Target::New { agent }, Some(s)) => t!("route-new-in", agent = agent, id = s),
+        (Target::New { agent }, None) => t!("new-agent", agent = agent),
     };
     let mut parts = vec![format!("{from} → {to}")];
-    parts.push(
-        match h.permission {
-            Permission::ReadOnly => "唯讀",
-            Permission::Write => "可以修改",
-        }
-        .into(),
-    );
+    parts.push(match h.permission {
+        Permission::ReadOnly => t!("perm-read-only"),
+        Permission::Write => t!("perm-write"),
+    });
     if let Some(w) = &h.worktree {
         parts.push(w.stat.to_string());
     }
@@ -619,13 +618,13 @@ type Setter = Rc<dyn Fn(&mut Sheet, usize)>;
 /// 並行執行的狀態：清掉了、採用了哪個、還在做、做完了。
 fn run_status(r: &Run) -> (String, Tone) {
     if r.cleaned {
-        ("已清掉".into(), Tone::Quiet)
+        (t!("run-cleaned"), Tone::Quiet)
     } else if let Some(l) = r.adopted.and_then(|i| r.lanes.get(i)) {
-        (format!("採用了 {}", l.name), Tone::Quiet)
+        (t!("run-adopted-lane", lane = &l.name), Tone::Quiet)
     } else if r.lanes.iter().any(|l| l.state.active()) {
-        ("進行中".into(), Tone::Now)
+        (t!("run-active"), Tone::Now)
     } else {
-        ("做完了，選一個採用".into(), Tone::Now)
+        (t!("run-pick-one"), Tone::Now)
     }
 }
 
@@ -633,13 +632,13 @@ fn run_status(r: &Run) -> (String, Tone) {
 pub fn lane_meta(l: &plume_handoff::Lane) -> String {
     let mut parts = Vec::new();
     if let Some(t) = l.tests {
-        parts.push(format!("測試 {}/{}", t.passed, t.total));
+        parts.push(t!("lane-tests", passed = t.passed, total = t.total));
     }
     parts.push(match &l.stat {
-        Some(s) if s.files == 0 => "沒有變更".into(),
+        Some(s) if s.files == 0 => t!("lane-no-changes"),
         Some(s) => s.to_string(),
-        None if l.state.finished() => "變更不明".into(),
-        None => "還在做".into(),
+        None if l.state.finished() => t!("lane-changes-unknown"),
+        None => t!("lane-working"),
     });
     if let Some(ms) = l.took {
         parts.push(plume_handoff::run::duration(ms));
@@ -657,7 +656,7 @@ fn render_run(
 ) -> impl IntoElement {
     let c = t.color;
     let id = r.id;
-    let button = |a: RunCardAction, key: String, label: &'static str, primary: bool| {
+    let button = |a: RunCardAction, key: String, label: String, primary: bool| {
         let on_run = on_run.clone();
         let b = QuietButton::new(SharedString::from(format!("run-{id}-{key}")), label);
         let b = if primary { b } else { b.ghost() };
@@ -665,9 +664,9 @@ fn render_run(
     };
     let (status, status_tone) = run_status(r);
     let base = &r.base[..r.base.len().min(7)];
-    let mut meta = format!("終端 {} · 基準 {base}", r.from.session);
+    let mut meta = t!("run-meta", id = r.from.session, base = base);
     if let Some(b) = &r.branch {
-        meta.push_str(&format!("（{b}）"));
+        meta.push_str(&t!("run-branch", branch = b));
     }
     let lanes = r.lanes.iter().enumerate().map(|(i, l)| {
         let to_session = handoffs
@@ -684,7 +683,7 @@ fn render_run(
             actions.push(button(
                 RunCardAction::Go(i),
                 format!("go-{i}"),
-                "前往",
+                t!("prompt-go"),
                 false,
             ));
         }
@@ -692,7 +691,7 @@ fn render_run(
             actions.push(button(
                 RunCardAction::Adopt(i),
                 format!("adopt-{i}"),
-                "採用",
+                t!("adopt"),
                 true,
             ));
         }
@@ -761,7 +760,7 @@ fn render_run(
                         .text_size(px(12.0))
                         .line_height(px(18.0))
                         .text_color(color(c.state_error))
-                        .child("還沒採用任何一個：清掉會丟掉每個 lane 的變更與分支。"),
+                        .child(t!("clean-warning")),
                 )
                 .child(
                     div()
@@ -770,13 +769,13 @@ fn render_run(
                         .child(button(
                             RunCardAction::ConfirmClean,
                             "confirm".into(),
-                            "確定清掉",
+                            t!("clean-confirm"),
                             true,
                         ))
                         .child(button(
                             RunCardAction::KeepClean,
                             "keep".into(),
-                            "算了",
+                            t!("clean-keep"),
                             false,
                         )),
                 ),
@@ -785,7 +784,7 @@ fn render_run(
         Some(div().mt(px(10.0)).flex().child(button(
             RunCardAction::Clean,
             "clean".into(),
-            "清掉 worktree",
+            t!("clean-worktrees"),
             false,
         )))
     };
@@ -812,7 +811,7 @@ fn render_run(
                     div()
                         .text_size(px(12.0))
                         .text_color(color(c.ink_soft))
-                        .child("並行執行"),
+                        .child(t!("title-parallel")),
                 ),
         )
         .child(
@@ -841,7 +840,7 @@ fn render_run(
                         .text_size(px(12.0))
                         .line_height(px(18.0))
                         .text_color(color(c.ink_soft))
-                        .child(format!("注意：{n}"))
+                        .child(t!("run-note", note = n))
                 }),
         )
         .child(
@@ -874,10 +873,10 @@ pub fn render_list(
     let list: Vec<&Handoff> = all.iter().copied().filter(|h| h.run.is_none()).collect();
     let mut summary = Vec::new();
     if !list.is_empty() {
-        summary.push(format!("{} 張交接單", list.len()));
+        summary.push(t!("handoff-count", n = list.len()));
     }
     if !runs.is_empty() {
-        summary.push(format!("{} 次並行執行", runs.len()));
+        summary.push(t!("run-count", n = runs.len()));
     }
     let empty = summary.is_empty();
     let head = div()
@@ -893,32 +892,36 @@ pub fn render_list(
                 .text_size(px(13.0))
                 .text_color(color(c.ink_soft))
                 .child(if empty {
-                    "還沒有交接".to_string()
+                    t!("inspector-handoffs-none")
                 } else {
                     summary.join(" · ")
                 }),
         )
         .child(
-            QuietButton::new("handoff-new", "交接…")
+            QuietButton::new("handoff-new", t!("cmd-handoff"))
                 .keys("⌘⇧H")
                 .on_click(move |_, w, cx| on_new(w, cx)),
         );
     let cards = list.iter().map(|h| {
         let id = h.id;
-        let act = |a: CardAction, label: &'static str, primary: bool| {
+        let act = |a: CardAction, label: String, primary: bool| {
             let on_action = on_action.clone();
-            let b = QuietButton::new(SharedString::from(format!("handoff-{id}-{label}")), label);
+            let b = QuietButton::new(SharedString::from(format!("handoff-{id}-{a:?}")), label);
             let b = if primary { b } else { b.ghost() };
             b.on_click(move |_, w, cx| on_action(id, a, w, cx))
         };
         let mut actions = Vec::new();
         if h.to_session.is_some() && !matches!(h.state, State::Draft | State::Queued) {
-            actions.push(act(CardAction::Go, "前往", false));
+            actions.push(act(CardAction::Go, t!("prompt-go"), false));
         }
         match h.state {
-            State::Draft => actions.push(act(CardAction::Send, "送出", true)),
-            State::Queued | State::Sent => actions.push(act(CardAction::Cancel, "取消", false)),
-            State::Failed | State::Cancelled => actions.push(act(CardAction::Retry, "重試", false)),
+            State::Draft => actions.push(act(CardAction::Send, t!("send"), true)),
+            State::Queued | State::Sent => {
+                actions.push(act(CardAction::Cancel, t!("cancel"), false))
+            }
+            State::Failed | State::Cancelled => {
+                actions.push(act(CardAction::Retry, t!("retry"), false))
+            }
             _ => {}
         }
         let quote = |text: String, line: gpui::Hsla, ink: gpui::Hsla| {
@@ -932,7 +935,7 @@ pub fn render_list(
                 .text_color(ink)
                 .child(text)
         };
-        let attempt = (h.attempt > 1).then(|| format!("第 {} 次", h.attempt));
+        let attempt = (h.attempt > 1).then(|| t!("attempt", n = h.attempt));
         div()
             .id(("handoff-card", id))
             .px(px(16.0))
@@ -1014,7 +1017,7 @@ pub fn render_list(
                             .text_size(px(13.0))
                             .line_height(px(20.0))
                             .text_color(color(c.ink_soft))
-                            .child("把一段工作交給另一個代理時，交接單會放在這裡：排隊、進行、做完時它的回覆。"),
+                            .child(t!("handoffs-empty-long")),
                     )
                 }),
         )

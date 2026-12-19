@@ -19,6 +19,7 @@ use gpui::{
 
 use crate::highlight::{self, Tok};
 use plume_git::{Changes, FileDiff, LineKind, Status};
+use plume_i18n::t;
 use plume_kit::plume_theme::UiTokens;
 use plume_kit::plume_theme::fonts;
 use plume_kit::{QuietButton, color, hair, numeral};
@@ -122,13 +123,13 @@ pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpe
             .into_any_element()
     };
     if let Some(e) = &p.error {
-        return note(format!("讀不到變更：{e}").into());
+        return note(t!("changes-error", e = e.to_string()).into());
     }
     let (Some(root), Some(ch)) = (&p.root, &p.changes) else {
         return note(if p.loading || p.session.is_none() {
             "".into()
         } else {
-            "這個終端不在 git 倉庫裡。在倉庫裡工作時，相對 HEAD 的變更會在這裡依檔案列出。".into()
+            t!("changes-not-git").into()
         });
     };
     let name = root
@@ -137,8 +138,8 @@ pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpe
         .unwrap_or_else(|| root.display().to_string());
     let at = match (&ch.head.branch, &ch.head.sha) {
         (Some(b), _) => b.clone(),
-        (None, Some(sha)) => format!("分離 {}", &sha[..sha.len().min(7)]),
-        (None, None) => "還沒有提交".into(),
+        (None, Some(sha)) => t!("changes-detached", sha = &sha[..sha.len().min(7)]),
+        (None, None) => t!("changes-no-commits"),
     };
     let stat = ch.stat();
     let head = div()
@@ -180,7 +181,7 @@ pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpe
                 .flex()
                 .gap(px(10.0))
                 .items_baseline()
-                .child(numeral(t, format!("{} 個檔案", stat.files), 13.0))
+                .child(numeral(t, t!("files-count", n = stat.files), 13.0))
                 .child(counts(t, term, stat.insertions, stat.deletions, false)),
         );
     if ch.files.is_empty() {
@@ -188,7 +189,7 @@ pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpe
             .flex()
             .flex_col()
             .child(head)
-            .child(note("相對 HEAD 沒有變更。".into()))
+            .child(note(t!("changes-none").into()))
             .into_any_element();
     }
     let rows = ch.files.iter().enumerate().map(|(i, f)| {
@@ -270,7 +271,7 @@ pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpe
 /// 「+12 −3」：數字用襯線斜體，增刪用終端主題的綠與紅。
 fn counts(t: &UiTokens, term: &TerminalTheme, ins: u32, del: u32, binary: bool) -> AnyElement {
     if binary {
-        return numeral(t, "二進位", 12.0).into_any_element();
+        return numeral(t, t!("binary"), 12.0).into_any_element();
     }
     div()
         .flex()
@@ -304,7 +305,7 @@ pub fn render_diff(o: &Open, t: &UiTokens, term: &TerminalTheme, on_back: OnBack
         .border_b_1()
         .border_color(hair(t))
         .child(
-            QuietButton::new("diff-back", "← 變更")
+            QuietButton::new("diff-back", format!("← {}", t!("tab-changes")))
                 .ghost()
                 .on_click(move |_, w, cx| on_back(w, cx)),
         )
@@ -328,12 +329,12 @@ pub fn render_diff(o: &Open, t: &UiTokens, term: &TerminalTheme, on_back: OnBack
             .child(text)
     };
     let body: AnyElement = if let Some(e) = &o.error {
-        note(format!("讀不到 diff：{e}").into()).into_any_element()
+        note(t!("diff-error", e = e.to_string()).into()).into_any_element()
     } else if o.binary {
-        note("二進位檔案，不顯示內容。".into()).into_any_element()
+        note(t!("diff-binary").into()).into_any_element()
     } else if let Some(rows) = &o.rows {
         if rows.is_empty() {
-            note("相對 HEAD 沒有差異。".into()).into_any_element()
+            note(t!("diff-no-difference").into()).into_any_element()
         } else {
             diff_lines(rows.clone(), t, term).into_any_element()
         }
@@ -356,7 +357,7 @@ pub fn render_diff(o: &Open, t: &UiTokens, term: &TerminalTheme, on_back: OnBack
                     .border_color(hair(t))
                     .text_size(px(12.0))
                     .text_color(color(t.color.ink_soft))
-                    .child(format!("太長，只列出前 {} 行。", plume_git::MAX_DIFF_LINES)),
+                    .child(t!("diff-truncated", n = plume_git::MAX_DIFF_LINES)),
             )
         })
         .into_any_element()

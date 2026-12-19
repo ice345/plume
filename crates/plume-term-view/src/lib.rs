@@ -774,10 +774,7 @@ impl TerminalView {
             }
             Ok(PasteOutcome::NeedsConfirmation) => {
                 self.pending_paste = Some((text, Instant::now()));
-                self.show_notice(
-                    "這段文字含換行，貼上後可能直接執行。4 秒內再按一次 ⌘V 確認。",
-                    cx,
-                );
+                self.show_notice(plume_i18n::t!("paste-confirm"), cx);
             }
             Err(e) => log::warn!("paste: {e:#}"),
         }
@@ -805,7 +802,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn show_notice(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    fn show_notice(&mut self, text: String, cx: &mut Context<Self>) {
         let text = SharedString::from(text);
         self.notice = Some(text.clone());
         cx.spawn(async move |this, cx| {
@@ -897,7 +894,7 @@ impl TerminalView {
             window.focus(&bar.field.focus_handle(cx), cx);
             return;
         }
-        let field = cx.new(|cx| Field::new("搜尋（含捲動紀錄）", cx));
+        let field = cx.new(|cx| Field::new(plume_i18n::t!("find-hint"), cx));
         let sub = cx.subscribe_in(&field, window, Self::on_find_field);
         window.focus(&field.focus_handle(cx), cx);
         self.find = Some(FindBar {
@@ -966,9 +963,9 @@ impl TerminalView {
         let t = plume_kit::tokens(cx);
         let c = t.color;
         let text = match (status.total, status.current) {
-            (0, _) => "沒有符合".to_string(),
+            (0, _) => plume_i18n::t!("find-none"),
             (n, Some(k)) => format!("{k} / {n}"),
-            (n, None) => format!("{n} 個"),
+            (n, None) => plume_i18n::t!("find-count", n = n),
         };
         Some(
             div()

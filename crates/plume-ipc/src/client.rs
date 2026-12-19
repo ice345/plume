@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use plume_i18n::t;
 
 use crate::{Call, Decoder, Envelope, PROTOCOL, Reply, Request, Response, ServerMessage, sibling};
 
@@ -33,19 +34,19 @@ pub struct ProtocolMismatch {
     pub message: String,
 }
 
+/// daemon 說協議版本不符時的字樣（中文是舊版 plumed 與中文介面；英文是英文介面）。
+/// 和 plume-i18n 的 `d-protocol` 對得上（plume-i18n 的測試檢查）。
+pub const MISMATCH: [&str; 2] = ["協議版本不符", "Protocol mismatch"];
+
 impl std::fmt::Display for ProtocolMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}。在跑的 plumed 是別的版本（通常是更新前的舊版）",
-            self.message
-        )?;
         match self.daemon_pid {
             Some(pid) => write!(
                 f,
-                "，結束它再試：kill {pid}（它裡面在跑的程式重新啟動後會是「待續」）"
+                "{}",
+                t!("ipc-mismatch-pid", message = &self.message, pid = pid)
             ),
-            None => write!(f, "，結束它再試"),
+            None => write!(f, "{}", t!("ipc-mismatch", message = &self.message)),
         }
     }
 }
@@ -110,7 +111,7 @@ pub fn connect_timeout(path: &Path, client: &str, timeout: Duration) -> Result<C
 
 fn connect_with(path: &Path, client: &str, timeout: Option<Duration>) -> Result<Client> {
     let stream = UnixStream::connect(path)
-        .with_context(|| format!("無法連上 plumed（{}）", path.display()))?;
+        .with_context(|| t!("ipc-cant-connect", path = path.display().to_string()))?;
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
     let daemon_pid = peer_pid(&stream);
@@ -128,7 +129,8 @@ fn connect_with(path: &Path, client: &str, timeout: Option<Duration>) -> Result<
         client: client.into(),
     });
     let hello = match hello {
-        Err(e) if format!("{e}").contains("協議版本不符") => {
+        // 舊版 plumed 只會說中文；新版照它自己的介面語言。
+        Err(e) if MISMATCH.iter().any(|m| format!("{e}").contains(m)) => {
             return Err(ProtocolMismatch {
                 daemon_pid,
                 message: format!("{e}"),
@@ -149,7 +151,7 @@ fn connect_with(path: &Path, client: &str, timeout: Option<Duration>) -> Result<
             c.storage = storage;
             Ok(c)
         }
-        other => bail!("握手時收到意外的回覆：{other:?}"),
+        other => bail!(t!("ipc-bad-hello", reply = format!("{other:?}"))),
     }
 }
 
@@ -173,7 +175,7 @@ pub fn ensure_daemon(path: &Path, daemon_exe: &Path, client: &str) -> Result<Cli
         .create(true)
         .append(true)
         .open(&log_path)
-        .with_context(|| format!("無法開啟 {}", log_path.display()))?;
+        .with_context(|| t!("ipc-cant-open", path = log_path.display().to_string()))?;
     std::process::Command::new(daemon_exe)
         .env("PLUME_SOCKET", path)
         .stdin(std::process::Stdio::null())
@@ -181,13 +183,13 @@ pub fn ensure_daemon(path: &Path, daemon_exe: &Path, client: &str) -> Result<Cli
         .stderr(log)
         .process_group(0)
         .spawn()
-        .with_context(|| format!("無法啟動 {}", daemon_exe.display()))?;
+        .with_context(|| t!("ipc-cant-start", path = daemon_exe.display().to_string()))?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match connect(path, client) {
             Ok(c) => return Ok(c),
             Err(e) if Instant::now() >= deadline => {
-                return Err(e.context("plumed 啟動後 5 秒內沒有回應"));
+                return Err(e.context(t!("ipc-start-timeout")));
             }
             Err(_) => std::thread::sleep(Duration::from_millis(30)),
         }
@@ -201,7 +203,7 @@ pub fn private_dir(dir: &Path) -> Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(dir)
-        .with_context(|| format!("無法建立 {}", dir.display()))?;
+        .with_context(|| t!("ipc-cant-create", path = dir.display().to_string()))?;
     // 目錄可能早就存在（例如 Application Support/Plume 也放別的東西）：權限補成 0700。
     let mode = std::fs::metadata(dir)?.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
@@ -214,7 +216,7 @@ impl Client {
     pub fn send(&mut self, env: &Envelope) -> Result<()> {
         self.stream
             .write_all(&env.to_vec())
-            .context("寫入 plumed 失敗")
+            .context(t!("daemon-write-failed"))
     }
 
     /// 呼叫並等待回覆。等待中收到的事件與幀留給 [`Client::recv`]。
@@ -226,7 +228,7 @@ impl Client {
             let env = self.read_envelope()?;
             if let Envelope::Control(bytes) = &env {
                 let msg: ServerMessage =
-                    serde_json::from_slice(bytes).context("plumed 送來無法解析的控制訊息")?;
+                    serde_json::from_slice(bytes).context(t!("ipc-bad-message"))?;
                 if let ServerMessage::Reply { id: rid, result } = msg
                     && rid == id
                 {
@@ -270,9 +272,9 @@ impl Client {
             if let Some(e) = self.decoder.next_envelope()? {
                 return Ok(e);
             }
-            let n = self.stream.read(&mut buf).context("讀取 plumed 失敗")?;
+            let n = self.stream.read(&mut buf).context(t!("ipc-read-failed"))?;
             if n == 0 {
-                bail!("plumed 關閉了連線");
+                bail!(t!("ipc-closed"));
             }
             self.decoder.push(&buf[..n]);
         }

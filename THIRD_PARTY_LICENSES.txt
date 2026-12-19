@@ -93,6 +93,9 @@ filedescriptor 0.8.3 — MIT — https://github.com/wezterm/wezterm
 flate2 1.1.11 — MIT OR Apache-2.0（採 MIT） — https://github.com/rust-lang/flate2-rs
 float-cmp 0.9.0 — MIT — https://github.com/mikedilger/float-cmp
 float-ord 0.3.2 — MIT / Apache-2.0（採 MIT） — https://github.com/notriddle/rust-float-ord
+fluent-bundle 0.16.0 — Apache-2.0 OR MIT（採 MIT） — https://github.com/projectfluent/fluent-rs
+fluent-langneg 0.13.1 — Apache-2.0 OR MIT（採 MIT） — https://github.com/projectfluent/fluent-langneg-rs
+fluent-syntax 0.12.0 — Apache-2.0 OR MIT（採 MIT） — https://github.com/projectfluent/fluent-rs
 flume 0.12.0 — Apache-2.0/MIT（採 MIT） — https://github.com/zesterer/flume
 foldhash 0.2.0 — Zlib — https://github.com/orlp/foldhash
 font-types 0.12.7 — MIT OR Apache-2.0（採 MIT） — https://github.com/googlefonts/fontations
@@ -155,6 +158,8 @@ imagesize 0.15.0 — MIT — https://github.com/Roughsketch/imagesize
 imgref 1.12.3 — CC0-1.0 OR Apache-2.0（採 Apache-2.0） — https://github.com/kornelski/imgref
 indexmap 2.15.0 — Apache-2.0 OR MIT（採 MIT） — https://github.com/indexmap-rs/indexmap
 int-enum 1.3.0 — MIT OR Apache-2.0（採 MIT） — https://github.com/Juici/int-enum-rs
+intl-memoizer 0.5.3 — Apache-2.0 OR MIT（採 MIT） — https://github.com/projectfluent/fluent-rs
+intl_pluralrules 7.0.2 — Apache-2.0/MIT（採 MIT） — https://github.com/zbraniecki/pluralrules
 inventory 0.3.25 — MIT OR Apache-2.0（採 MIT） — https://github.com/dtolnay/inventory
 itertools 0.14.0 — MIT OR Apache-2.0（採 MIT） — https://github.com/rust-itertools/itertools
 itoa 1.0.19 — MIT OR Apache-2.0（採 MIT） — https://github.com/dtolnay/itoa
@@ -276,6 +281,7 @@ schemars 1.2.3 — MIT — https://github.com/GREsau/schemars
 schemars_derive 1.2.3 — MIT — https://github.com/GREsau/schemars
 scopeguard 1.2.0 — MIT OR Apache-2.0（採 MIT） — https://github.com/bluss/scopeguard
 seahash 4.1.0 — MIT — https://gitlab.redox-os.org/redox-os/seahash
+self_cell 1.3.0 — Apache-2.0 OR GPL-2.0-only（採 Apache-2.0） — https://github.com/Voultapher/self_cell
 semver 1.0.28 — MIT OR Apache-2.0（採 MIT） — https://github.com/dtolnay/semver
 serde 1.0.230 — MIT OR Apache-2.0（採 MIT） — https://github.com/serde-rs/serde
 serde_core 1.0.230 — MIT OR Apache-2.0（採 MIT） — https://github.com/serde-rs/serde
@@ -327,6 +333,9 @@ toml_datetime 0.6.11 — MIT OR Apache-2.0（採 MIT） — https://github.com/t
 toml_edit 0.22.27 — MIT OR Apache-2.0（採 MIT） — https://github.com/toml-rs/toml
 toml_write 0.1.2 — MIT OR Apache-2.0（採 MIT） — https://github.com/toml-rs/toml
 ttf-parser 0.25.1 — MIT OR Apache-2.0（採 MIT） — https://github.com/harfbuzz/ttf-parser
+type-map 0.5.1 — MIT/Apache-2.0（採 MIT） — https://github.com/kardeiz/type-map
+unic-langid 0.9.6 — MIT OR Apache-2.0（採 MIT） — https://github.com/zbraniecki/unic-locale
+unic-langid-impl 0.9.6 — MIT OR Apache-2.0（採 MIT） — https://github.com/zbraniecki/unic-locale
 unicode-bidi 0.3.18 — MIT OR Apache-2.0（採 MIT） — https://github.com/servo/unicode-bidi
 unicode-ident 1.0.27 — (MIT OR Apache-2.0) AND Unicode-3.0（採 MIT AND Unicode-3.0） — https://github.com/dtolnay/unicode-ident
 unicode-script 0.5.9 — MIT OR Apache-2.0（採 MIT） — https://github.com/unicode-rs/unicode-script
@@ -371,7 +380,7 @@ zune-jpeg 0.5.15 — MIT OR Apache-2.0 OR Zlib（採 MIT） — https://github.c
 
 以下元件的套件沒有附授權檔，用的是 SPDX 標準文字，著作權人取自它的 Cargo.toml：
 These packages ship without a license file; the SPDX text is used with the authors from Cargo.toml:
-accesskit 0.24.1, accesskit_consumer 0.38.0, accesskit_macos 0.26.3, block2 0.5.1, block2 0.6.2, dispatch2 0.3.1, lyon_geom 1.0.20, lyon_path 1.0.19, objc-sys 0.3.5, objc2 0.5.3, objc2 0.6.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-core-data 0.2.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.2.2, objc2-core-text 0.3.2, objc2-core-video 0.3.2, objc2-encode 4.1.0, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-io-surface 0.3.2, objc2-metal 0.2.2, objc2-metal 0.3.2, objc2-quartz-core 0.2.2, objc2-quartz-core 0.3.2, objc2-security 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-user-notifications 0.3.2, pathfinder_geometry 0.5.1, pathfinder_simd 0.5.7, profiling 1.0.18, profiling-procmacros 1.0.18, seahash 4.1.0, svg_fmt 0.4.5, taffy 0.16.1, zune-inflate 0.2.54
+accesskit 0.24.1, accesskit_consumer 0.38.0, accesskit_macos 0.26.3, block2 0.5.1, block2 0.6.2, dispatch2 0.3.1, fluent-langneg 0.13.1, intl_pluralrules 7.0.2, lyon_geom 1.0.20, lyon_path 1.0.19, objc-sys 0.3.5, objc2 0.5.3, objc2 0.6.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-core-data 0.2.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.2.2, objc2-core-text 0.3.2, objc2-core-video 0.3.2, objc2-encode 4.1.0, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-io-surface 0.3.2, objc2-metal 0.2.2, objc2-metal 0.3.2, objc2-quartz-core 0.2.2, objc2-quartz-core 0.3.2, objc2-security 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-user-notifications 0.3.2, pathfinder_geometry 0.5.1, pathfinder_simd 0.5.7, profiling 1.0.18, profiling-procmacros 1.0.18, seahash 4.1.0, svg_fmt 0.4.5, taffy 0.16.1, zune-inflate 0.2.54
 
 授權全文 / License texts
 ------------------------
@@ -421,7 +430,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-用於 / Used by: adler2 2.0.1, allocator-api2 0.2.22, anyhow 1.0.105, async-channel 2.5.0, async-task 4.8.0, concurrent-queue 2.5.0, displaydoc 0.2.7, dyn-clone 1.0.20, enumn 0.1.14, event-listener 5.4.2, event-listener-strategy 0.5.4, flume 0.12.0, int-enum 1.3.0, inventory 0.3.25, itoa 1.0.19, lazy_static 1.5.1, once_cell 1.21.4, parking 2.2.1, paste 1.0.15, pastey 0.1.1, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.4, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.30.0, serde_json 1.0.157, smol_str 0.3.7, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, unicode-ident 1.0.27, waker-fn 1.2.0, zed-font-kit 0.3.0, zmij 1.0.23
+用於 / Used by: adler2 2.0.1, allocator-api2 0.2.22, anyhow 1.0.105, async-channel 2.5.0, async-task 4.8.0, concurrent-queue 2.5.0, displaydoc 0.2.7, dyn-clone 1.0.20, enumn 0.1.14, event-listener 5.4.2, event-listener-strategy 0.5.4, flume 0.12.0, int-enum 1.3.0, inventory 0.3.25, itoa 1.0.19, lazy_static 1.5.1, once_cell 1.21.4, parking 2.2.1, paste 1.0.15, pastey 0.1.1, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.4, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.30.0, serde_json 1.0.157, smol_str 0.3.7, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, unic-langid 0.9.6, unic-langid-impl 0.9.6, unicode-ident 1.0.27, waker-fn 1.2.0, zed-font-kit 0.3.0, zmij 1.0.23
 ========================================================================
 
 Permission is hereby granted, free of charge, to any
@@ -1655,6 +1664,44 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
+用於 / Used by: fluent-bundle 0.16.0, fluent-syntax 0.12.0, intl-memoizer 0.5.3
+========================================================================
+
+Copyright 2017 Mozilla
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+========================================================================
+用於 / Used by: fluent-langneg 0.13.1
+========================================================================
+
+MIT License
+
+Copyright (c) Zibi Braniecki
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+========================================================================
 用於 / Used by: foldhash 0.2.0
 ========================================================================
 
@@ -2501,7 +2548,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-用於 / Used by: imgref 1.12.3
+用於 / Used by: imgref 1.12.3, self_cell 1.3.0
 ========================================================================
 
                                  Apache License
@@ -2735,6 +2782,20 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+========================================================================
+用於 / Used by: intl_pluralrules 7.0.2
+========================================================================
+
+MIT License
+
+Copyright (c) Kekoa Riggin, Zibi Braniecki
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
 用於 / Used by: kurbo 0.13.1, polycool 0.4.0
@@ -5789,6 +5850,90 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+========================================================================
+用於 / Used by: type-map 0.5.1
+========================================================================
+
+Copyright (c) 2022 Jacob Brown
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+---
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+---
+
+Copyright (c) 2017-NOW Actix Team
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ========================================================================
 用於 / Used by: unicode-ident 1.0.27

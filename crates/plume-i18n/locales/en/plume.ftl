@@ -1,0 +1,647 @@
+# English. Keys follow zh-TW/plume.ftl (a test checks both have the same keys).
+
+## 命令面板
+group-terminal = Terminal
+group-agent = Agents
+group-layout = Layout
+group-edit = Edit
+group-light = Light
+group-plume = Plume
+cmd-new-pane = New Terminal
+cmd-close-pane = Close Terminal
+cmd-next-pane = Next Terminal
+cmd-prev-pane = Previous Terminal
+cmd-handoff = Hand Off…
+cmd-review = Ask Another Agent to Review
+cmd-parallel = Run in Parallel…
+cmd-broadcast = Broadcast…
+cmd-go-to-request = Go to the Terminal That Needs You
+layout-solo = Solo
+layout-duet = Side by Side
+layout-grid = Grid
+cmd-copy = Copy
+cmd-paste = Paste
+cmd-select-all = Select All
+cmd-find = Find
+light-morning = Morning
+light-afternoon = Afternoon
+light-night = Night
+cmd-licenses = Third-Party Licenses
+cmd-settings = Settings…
+cmd-welcome = Getting Started
+cmd-quit = Quit Plume
+palette-hint = Type a command: grid, new terminal, night…
+palette-none = No matching commands
+palette-keys = ↑↓ select · Enter run · Esc close
+
+## 主視窗
+terminal = Terminal
+workspace = Workspace
+list-sep = ,{" "}
+err-no-daemon = Not connected to plumed
+err-own-path = Can't find Plume's own path: { $e }
+err-open-terminal = Couldn't open a terminal: { $e }
+hooks-codex-trust = { $m }. Next time Codex starts it will ask whether to trust these hooks: choose Trust
+use-this-folder = Use This Folder
+err-save-light = Couldn't save the light to the config file: { $e }
+restarting-daemon = Restarting plumed…
+err-old-daemon-alive = The old plumed (pid { $pid }) did not exit
+reconnected =
+    Reconnected to plumed and reattached { $n ->
+        [one] 1 terminal
+       *[other] { $n } terminals
+    } (plumed pid { $pid })
+config-warning = Settings: { $w }
+config-warnings = Settings have { $n } problems. First: { $w }
+pane-label = Terminal { $n }
+new-agent = New { $agent }
+not-to-self = {" "}(not sent to itself)
+broadcast-none = Broadcast not sent: no agent would receive it
+broadcast-sent = Broadcast sent to { $to }
+broadcast-skipped = {" "}({ $n } skipped)
+recipient-session = Terminal { $id } · { $agent }
+handoff-duplicate-kept = The same handoff already exists: { $label } ({ $state }). No new one was opened
+handoff-duplicate = The same handoff already exists: { $label } ({ $state })
+run-adopted = { $run }: adopted the changes from { $lane }
+prompt-still-there = Sent the key, but the prompt is still there. Check the terminal
+reason-permission = Needs your approval
+reason-permission-long = Wants permission for an action
+reason-question = Has a question for you
+reason-login = Needs you to sign in
+prompt-go = Go
+prompt-deny = Deny
+prompt-allow = Allow
+prompt-more = { $request } · { $n } more
+state-needs-you = Needs you
+state-running = Working
+state-done = Done
+state-idle = Idle
+state-errored = Failed
+state-pending = Paused
+state-exited = Exited
+state-exited-code = Exited { $code }
+needs-you-count = { $n } need you
+running-count = { $n } working
+hint-resume = {" "}· Enter resumes { $name }
+hint-restart = {" "}· Enter restarts
+meta-resume = Enter resumes the { $name } session
+plan-progress = Plan { $done } / { $total }
+meta-plan = Plan { $plan }
+meta-tests = Tests { $tests }
+meta-failures = { $n } failures in a row
+activity-ago = { $act } ({ $min } min ago)
+inspector-changes-need-daemon = Changes need plumed: terminals running inside the GUI process don't track the git working tree.
+inspector-handoffs-empty = No handoffs yet. When you hand a piece of work to another agent, the handoff appears here.
+inspector-notes-empty = This workspace's notes and shared context go here, and are attached to every handoff.
+inspector-changes-none = No tracked changes
+inspector-handoffs-none = No handoffs yet
+inspector-notes-none = No notes yet
+tab-changes = Changes
+tab-handoffs = Handoffs
+tab-notes = Notes
+tab-start = Start
+status-this-mac = This Mac
+status-window-only = This window only
+status-counts =
+    { $terminals ->
+        [one] 1 terminal
+       *[other] { $terminals } terminals
+    } · { $agents ->
+        [one] 1 agent
+       *[other] { $agents } agents
+    } · focus { $focus }
+status-daemon-unreachable = Can't reach plumed · click to retry ({ $e })
+status-daemon-reconnecting = Lost the connection to plumed. Reconnecting…
+status-daemon-old = plumed is an older version · click to restart it (running programs will pause)
+status-local-only = Terminals run inside Plume and end when it closes · not connected to plumed ({ $why })
+status-theme = Interface { $light } · Terminal { $term }
+status-hint-palette = Commands
+status-hint-new = New
+status-hint-next = Next
+
+## 設定檔
+cfg-no-home = Can't find the home folder; using the default settings
+cfg-unreadable = { $path }: can't be read ({ $e }); using the default settings
+cfg-bad-toml = TOML syntax error; using the default settings: { $e }
+cfg-unknown-section = Unknown section [{ $section }]
+cfg-not-a-section = [{ $section }] should be a section
+cfg-wrong-type = { $key } has the wrong type; keeping the default
+cfg-out-of-range = { $key } = { $v } is outside { $min }–{ $max }; keeping the default
+cfg-no-such-value = { $key } = "{ $v }" doesn't exist (choices: { $choices })
+cfg-unknown-key = Unknown setting { $key }
+cfg-edit-bad-toml = The config file isn't valid TOML, so it was left unchanged: { $e }
+cfg-edit-not-section = { $section } in the config file isn't a section, so it was left unchanged
+cfg-cant-create = Couldn't create { $path }: { $e }
+cfg-cant-write = Couldn't write { $path }: { $e }
+cfg-cant-read = Couldn't read { $path }: { $e }
+
+## 啟動
+err-own-path-short = Can't find Plume's own path
+err-not-found = Can't find { $path }
+keys-unknown-action = [keys] "{ $keys }": unknown action { $action }
+keys-bad-keys = [keys] "{ $keys }": invalid keys ({ $e })
+
+## 設定
+err-own-path-or-home = Can't find Plume's own path or the home folder
+err-no-config-path = Can't find where the config file goes
+cli-linked = Linked into { $path }: other terminal apps can use plume too
+config-opened = Opened the config file in your text editor. Changes apply within a second of saving
+err-cant-open = Couldn't open { $path }
+agent-missing = { $cmd } not found. To install:
+copy = Copy
+agent-known = Integrated
+agent-hooks-elsewhere = The hooks point to another plume (moved, or replaced by the app)
+update = Update
+agent-unknown = Not integrated: Plume can't see when it needs you or is done
+agent-integrate = Integrate
+cli-everywhere = Other terminal apps can use plume too ({ $path })
+cli-other = The plume on your PATH is a different one ({ $path }); Plume's terminals use this one
+cli-only-inside = plume works in Plume's terminals, but other terminal apps can't find it yet
+cli-link-to = Link into { $path }
+cli-manual = Other terminal apps can't find plume yet. Run this in a terminal (asks for your password):
+light-auto = Auto
+off = Off
+on = On
+theme-follow = Follow light
+theme-light = Light
+theme-afternoon = Afternoon
+theme-dark = Dark
+checking = Checking…
+settings-title = Settings
+settings-subtitle = Changes apply at once and are saved to the config file
+section-general = General
+row-language = Language
+language-system = System
+section-appearance = Appearance
+row-light = Light
+row-terminal-theme = Terminal colors
+row-font-size = Font size
+row-sound = Sound
+sound-note = A soft tap when an agent needs you, a close when a handoff is done; at most two every 10 seconds
+section-agents = Agents
+section-agents-note = Once integrated, Plume knows at once when an agent needs you, finishes or fails (adds hooks to the agent's config)
+section-cli = Command line
+section-config-file = Config file
+section-config-file-note = Fonts, line height, ligatures, key bindings and more
+row-location = Location
+open = Open
+done = Done
+hooks-added =
+    Added { $n ->
+        [one] 1 hook
+       *[other] { $n } hooks
+    } to { $path }
+err-not-found-e = Can't find { $path }: { $e }
+
+## 開始使用
+duration-s = { $s } s
+duration-ms = { $m } min { $s } s
+not-found = Not found
+welcome-integrate = Integrate
+welcome-step-agents = Let Plume recognize your agents
+welcome-agents-why = Once integrated, Plume knows at once when an agent needs you, finishes or fails.
+welcome-step-project = Choose a project
+welcome-change-folder = Change…
+welcome-git = A git repository: handoffs include what the agent changed.
+welcome-not-git = Not a git repository: handoffs still work but won't include changes. A repository is recommended.
+welcome-two-same = two { $agent } sessions
+welcome-two = { $a } and { $b }
+welcome-two-agents = two agents
+welcome-step-open = Open two agents side by side
+welcome-both-running = Both agents are running.
+welcome-open-how = Open { $names } in this project, each in its own terminal: one writes, one reviews.
+welcome-open = Open Side by Side
+welcome-step-handoff = Your first handoff
+welcome-handoff-done = The handoff is done, and the review was pasted back to the first agent.
+welcome-handoff-how = Ask the first agent for something small, such as "add an install section to the README". Then hand it to the other agent for review:
+welcome-own-handoff-keys = To write your own handoff: { $keys }, or "Hand Off…" in the command palette.
+welcome-own-handoff = To write your own handoff: "Hand Off…" in the command palette.
+welcome-finished = All done in { $time }
+welcome-next = Next: ⌘K lists every command; Run in Parallel lets several agents each try, then you compare; ⌘, opens Settings.
+welcome-close = Close Guide
+welcome-title = Getting Started
+welcome-subtitle = Start two agents and finish your first handoff, in about 5 minutes.
+welcome-skip = Skip Guide
+
+## 交接
+review-task = Review the changes in this working tree against the base commit
+review-accept = List bugs, missing tests and risks, each with file and line; if there are none, say so
+hint-task-parallel = What each agent should do
+hint-task = What the receiving agent should do
+hint-accept = What counts as done (optional)
+err-pick-agent = Choose at least one agent
+err-need-task = Write a task
+diff-none = No changes
+diff-files = File list
+diff-full = Full diff
+summary-include = Include last reply
+summary-skip = Leave out
+perm-read-only = Read-only
+perm-write-files = Can edit files
+perm-write = Can edit
+note-dirty = Uncommitted changes aren't carried into the worktrees (they start from the current commit)
+note-parallel = Each gets its own worktree; compare and adopt in the Handoffs tab when done
+note-handoff = Sent when the receiver is free; its reply is written back to the handoff when it's done
+previewing = Previewing…
+preview = Preview Full Text
+cancel = Cancel
+opening-worktrees = Opening worktrees…
+sending = Sending…
+start = Start
+send = Send
+retry = Retry
+adopt = Adopt
+title-parallel = Parallel Run
+title-handoff = Handoff
+subtitle-parallel = Give the same task to several agents, then compare
+subtitle-handoff = Pass work to another agent, no copy and paste
+row-from = From
+row-agents = Agents
+row-to = To
+row-task = Task
+row-accept = Done when
+row-include = Include
+row-permission = Permission
+route-from-agent = { $agent } in terminal { $id }
+route-terminal = terminal { $id }
+route-new-in = new { $agent } (terminal { $id })
+run-cleaned = Cleaned up
+run-adopted-lane = Adopted { $lane }
+run-active = In progress
+run-pick-one = Done. Pick one to adopt
+lane-tests = Tests { $passed }/{ $total }
+lane-no-changes = No changes
+lane-changes-unknown = Changes unknown
+lane-working = Still working
+run-meta = Terminal { $id } · base { $base }
+run-branch = {" "}({ $branch })
+clean-warning = Nothing adopted yet: cleaning up discards every lane's changes and branch.
+clean-confirm = Clean Up
+clean-keep = Keep
+clean-worktrees = Clean Up Worktrees
+run-note = Note: { $note }
+handoff-count =
+    { $n ->
+        [one] 1 handoff
+       *[other] { $n } handoffs
+    }
+run-count =
+    { $n ->
+        [one] 1 parallel run
+       *[other] { $n } parallel runs
+    }
+attempt = Attempt { $n }
+handoffs-empty-long = When you hand work to another agent, the handoff appears here: queued, in progress, and the agent's reply when done.
+
+## 廣播
+tutti-all-agents = All agents
+tutti-hint = What to tell every agent
+tutti-need-text = Write a message
+tutti-no-recipients = No agent would receive it
+tutti-finding = Finding recipients…
+tutti-no-others = No other terminal has an agent open
+tutti-will-receive = Will receive
+tutti-skip-why = Skipped: { $why }
+tutti-skip = Skipped
+tutti-note = Pasted into each agent's input and sent with Enter; recorded in the audit log
+tutti-send-to = Send to { $n }
+tutti-title = Broadcast
+tutti-subtitle = Tell several agents the same thing
+row-message = Message
+row-recipients = Recipients
+
+## 變更
+changes-error = Couldn't read the changes: { $e }
+changes-not-git = This terminal isn't in a git repository. When you work in one, changes against HEAD are listed here by file.
+changes-detached = detached { $sha }
+changes-no-commits = No commits yet
+files-count =
+    { $n ->
+        [one] 1 file
+       *[other] { $n } files
+    }
+changes-none = No changes against HEAD.
+binary = binary
+diff-error = Couldn't read the diff: { $e }
+diff-binary = Binary file; contents not shown.
+diff-no-difference = No differences against HEAD.
+diff-truncated = Too long; showing the first { $n } lines.
+
+## 連線
+daemon-no-answer = plumed didn't answer
+daemon-unexpected = Unexpected reply: { $reply }
+daemon-write-failed = Couldn't write to plumed
+ipc-mismatch-pid = { $message }. The running plumed is a different version (usually an older one from before an update). End it and try again: kill { $pid } (programs running in it will be paused after the restart)
+ipc-mismatch = { $message }. The running plumed is a different version (usually an older one from before an update). End it and try again
+ipc-cant-connect = Couldn't connect to plumed ({ $path })
+ipc-bad-hello = Unexpected reply to hello: { $reply }
+ipc-cant-open = Couldn't open { $path }
+ipc-cant-start = Couldn't start { $path }
+ipc-start-timeout = plumed didn't respond within 5 seconds of starting
+ipc-bad-message = plumed sent a control message that could not be parsed
+ipc-read-failed = Couldn't read from plumed
+ipc-closed = plumed closed the connection
+ipc-cant-create = Couldn't create { $path }
+
+## 命令列
+colon = :{" "}
+cli-no-command-near = plume: no command named { $cmd }. Did you mean plume { $near }? (plume help lists all commands)
+cli-no-command = plume: no command named { $cmd } (plume help lists all commands)
+cli-windows-daemon = plumed for Windows is not available yet
+cli-usage = { $msg } (add --help for usage)
+cli-needs-value = { $flag } needs a value
+cli-unknown-option = Unknown option { $flag }
+cli-need-id = A session ID is required
+cli-id-number = A session ID must be a number: { $id }
+cli-no-daemon = plumed is not running
+cli-no-session = No session { $id }
+cli-bad-size = --size should look like 120x40: { $v }
+cli-nothing-to-send = Nothing to send
+cli-not-running = Nothing is running in session { $id } ({ $state }; plume resume { $id } starts it again)
+cli-no-screen = No screen received within 5 seconds
+cli-bad-timeout = --timeout must be a number of seconds: { $v }
+cli-exited-without-text = The program exited ({ $code }) without "{ $text }" appearing on screen
+cli-timeout-text = Timed out: "{ $text }" did not appear on screen
+cli-session-closed = The session was closed
+cli-bad-until = --until must be idle, working, blocked, done or errored: { $v }
+cli-timeout-agent = Timed out: the agent is still { $state }
+cli-exited-before = The program exited before the agent reached { $until }
+cli-timeout-running = Timed out: the program is still running
+cli-need-own = { $what } is required (not inside a Plume terminal)
+cli-what-id = A session ID
+cli-what-from-id = The sending agent's session ID
+cli-what-source-id = The source terminal's session ID
+cli-bad-value = Invalid value for { $flag }: { $v }
+cli-not-git = Terminal { $id } isn't in a git repository
+binary-file = binary file
+cli-need-to = Name the receiver: --to <session ID>, or --to claude|codex to start a new agent
+cli-one-stdin = Only one option can read from standard input
+cli-need-task = A task is required: --task TEXT
+cli-bad-diff = --diff must be none, files or full: { $v }
+cli-handoff-duplicate = The same handoff already exists: { $label } ({ $state }; same terminal, same base commit). No new one was opened
+cli-handoff-waiting = { $label } { $state }{ $dup }. Waiting for it to finish…
+cli-waiting-existing = {" "}(the same handoff already exists; waiting for that one)
+cli-to-terminal = to terminal { $id }
+cli-to-agent-in = to { $agent } (terminal { $id })
+cli-to-new = to a new { $agent }
+cli-timeout-handoff = Timed out: { $label } is still { $state }
+cli-no-reply = (the receiver didn't leave a reply)
+cli-need-handoff = Name a handoff, such as h-3 (the ID column of plume handoffs)
+cli-bad-handoff = { $v } isn't a handoff ID. Handoff IDs look like h-3
+cli-handoff-duplicate-resend = The same handoff already exists: { $label } ({ $state }). Not sent again
+cli-task-twice = The task was given twice: --task { $a } and { $b }
+cli-need-parallel-task = A task is required: plume parallel "Add a pagination API" --agents claude,codex
+cli-waiting-all = Waiting for every agent to finish…
+cli-run-started = { $run } started: { $task }
+cli-timeout-run =
+    Timed out: { $run } is not finished yet
+    { $compare }
+cli-adopt-hint = Adopt one: plume parallel adopt { $run } <number or agent>
+cli-run-none-done = No agent finished { $run }
+cli-bad-run = { $v } isn't a parallel run ID. They look like p-3
+cli-no-run = No parallel run p-{ $id }
+cli-adopted = { $run }: adopted { $lane }; its changes were applied to { $root } (not committed)
+cli-clean-hint = To remove the worktrees and branches: plume parallel clean { $run }
+cli-cleaned = { $run }: worktrees and branches removed
+cli-need-broadcast = Write what to broadcast: plume broadcast "Wait for the main rebase before continuing"
+cli-bad-to = --to must be session IDs separated by commas: { $v }
+cli-send = send
+cli-would-send =
+    Would send to { $n ->
+        [one] 1 terminal
+       *[other] { $n } terminals
+    }:
+cli-no-targets = No terminal to send to
+cli-confirm-recipients =
+    Confirm the recipients before broadcasting:
+    { $list }
+    Then add --yes
+cli-broadcast-to =
+    Broadcast to { $n ->
+        [one] 1 terminal
+       *[other] { $n } terminals
+    }:
+cli-send-prompt =
+    "{ $text }"
+    Send? [y/N]{" "}
+cli-not-sent = Not sent
+cli-sent =
+    Sent to { $n ->
+        [one] 1 terminal
+       *[other] { $n } terminals
+    } ({ $list })
+cli-skipped = { $id } skipped: { $why }
+cli-need-request = Name a request, such as q-3 (the AGENT column of plume ls)
+cli-bad-request = { $v } isn't a request ID. Request IDs look like q-3
+cli-prompt-still-there = Sent the key, but the prompt is still there. Check terminal { $id }
+cli-no-home = HOME is not set
+cli-integrate-status =
+    { $name }: { $n ->
+        [0] no Plume hooks installed
+        [one] 1 Plume hook installed
+       *[other] { $n } Plume hooks installed
+    } ({ $path }); skill file { $skill ->
+        [yes] present
+       *[no] missing
+    }
+cli-uninstalled =
+    { $dry ->
+        [yes] (dry run) Would remove
+       *[no] Removed
+    } { $n ->
+        [one] 1 Plume hook
+       *[other] { $n } Plume hooks
+    } from { $path }
+cli-backup = {" "}(backup of the original at { $path })
+cli-skill-removed =
+    { $dry ->
+        [yes] (dry run) Would delete
+       *[no] Deleted
+    } the skill file { $path }
+cli-dry-run = (dry run: nothing was written) { $path } would become:
+cli-skill-file = Skill file: { $path }
+cli-claude-restart = Takes effect when claude restarts. Outside Plume terminals these hooks do nothing.
+cli-codex-trust =
+    Codex runs only trusted hooks: next time Codex starts, choose "Trust all and continue" (or type /hooks in Codex) to trust these { $n } hooks.
+    Codex outside Plume runs these hooks too (Codex runs hooks in a shared background service); when plume can't find its terminal it records nothing.
+cli-uninstall-hint = To remove: plume integrate { $agent } --uninstall
+
+## plumed
+agent = the agent
+d-already-running = plumed is already running ({ $path })
+d-no-request = No pending request { $request } (it may have been answered already)
+d-not-permission =
+    { $request } isn't a permission request (it's { $kind ->
+        [question] a question
+        [login] a sign-in
+       *[other] something else
+    }). Answer it in terminal { $id }
+d-terminal-silent = Terminal { $id } didn't respond
+d-no-dialog = No { $agent } permission prompt is visible in terminal { $id }, so no keys were sent. Answer it in the terminal
+d-no-keys =
+    The { $agent } detection rules don't say how to { $allow ->
+        [yes] allow
+       *[no] deny
+    }. Answer it in the terminal
+d-protocol = Protocol mismatch: plumed is { $daemon }, the client is { $client }
+d-hello-first = The first call must be hello
+d-bad-call = Couldn't parse the call: { $e }
+d-hello-twice = Already said hello
+d-already-attached = Already attached to session { $id }
+d-not-attached = Not attached to session { $id }
+d-session-ended = Session { $id } has ended
+d-screen-only = Only plumed itself reports screen detections
+d-no-reporter = Can't find the reporter's terminal
+d-wrong-uid = Refused a connection from uid { $uid }
+d-handoff-restarted = plumed restarted and the handoff was interrupted
+d-not-to-self = Can't hand off to itself
+d-no-agent-in = No agent in terminal { $id }. To hand off to a new agent, name claude or codex
+d-unknown-agent = Don't know how to start { $agent }
+d-no-handoff = No handoff h-{ $id }
+d-not-draft = { $label } isn't a draft (use retry for failed or cancelled ones)
+d-cant-retry = { $label } is { $state } and can't be retried
+d-receiver-gone = The receiving terminal { $id } is gone
+d-receiver-ended = The receiving terminal { $id } has ended
+d-receiver-no-agent = The receiving terminal { $id } no longer has an agent
+d-receiver-stopped-err = The receiving agent stopped: { $e }
+d-receiver-stopped-hooks = The receiving agent stopped without reporting a result (Plume isn't receiving its hooks? plume integrate { $agent })
+d-receiver-stopped = The receiving agent stopped without reporting a result
+d-receiver-exited = The receiving terminal exited
+d-need-agents = Name the agents (for example claude,codex)
+d-max-lanes = At most { $n } agents at a time
+d-unknown-cwd = Don't know which folder terminal { $id } is in
+d-run-not-git = { $path } isn't in a git repository. Parallel runs need worktrees
+d-run-no-commit = The repository has no commits yet. Worktrees start from a commit
+d-branch-exists = Branch { $branch } already exists
+d-worktree-failed = Couldn't open the worktree for { $lane }
+d-dirty-note = The original working tree has uncommitted changes ({ $stat }). The worktrees start from { $short } without them
+d-run-cleaned = The worktrees of { $run } were already removed
+d-no-longer-git = { $path } is no longer a git repository
+d-no-lane = { $run } has no { $lane }. Use 1–{ $n } or an agent name
+d-already-adopted = { $run } already adopted { $lane }
+d-adopt-wait = { $lane } is { $state }. Wait until it finishes to adopt it
+d-worktree-gone = The worktree for { $lane } is gone
+d-lane-no-changes = { $lane } has no changes
+d-clean-wait = { $lane } is still { $state }. Wait until it finishes (or cancel it) before cleaning up
+d-clean-force = Nothing adopted yet: cleaning up discards every lane's changes (add --force if you're sure)
+d-terminal-lane = terminal { $id } ({ $lane })
+d-clean-open = { $list } still open in the worktrees. Close them first (⌘W or plume kill ID), or add --force to clean up anyway (those terminals will be left in folders that no longer exist)
+d-clean-partial = Some could not be removed: { $errors }
+d-tutti-too-long = A broadcast can be at most { $n } characters
+d-no-terminal = No terminal { $id }
+d-skip-pending = paused
+d-skip-ended = ended
+d-skip-no-agent = no agent (pasting into a shell would run it as a command)
+d-skip-other-agent = not { $agent }
+d-skip-blocked = waiting for your answer (pasting would answer the prompt)
+d-tutti-tag = Plume broadcast
+store-full = The disk is full: terminal scrollback and handoffs can't be saved, so the latest content will be missing after plumed restarts
+store-no-permission = No permission to write the database: terminal scrollback and handoffs can't be saved ({ $path })
+store-failed = Couldn't save to the database ({ $e })
+store-open-full = The disk is full and the database can't be opened: terminals and handoffs won't be saved this time ({ $path })
+store-open-no-permission = No permission to open the database: terminals and handoffs won't be saved this time ({ $path })
+store-open-failed = Couldn't open the database: terminals and handoffs won't be saved this time ({ $e })
+store-newer = The database is version { $version }, newer than this Plume ({ $schema }). Please update Plume
+
+## 交接單（給代理）
+hs-draft = draft
+hs-queued = queued
+hs-sent = sent
+hs-running = running
+hs-done = done
+hs-failed = failed
+hs-cancelled = cancelled
+h-refused = The handoff is { $state } and can't be { $action }
+h-act-send = sent
+h-act-cancel = cancelled
+h-err-errored = The receiving agent ran into an error
+h-err-interrupted = The receiving agent was interrupted
+h-err-exited = The receiving agent exited
+p-head-lane = [Plume parallel run { $run } · { $label }] { $who } handed you a piece of work. Do it in your own worktree.
+p-head-lanes = [Plume parallel run { $run } · { $label }] { $who } also gave the same task to { $others }, each in its own worktree. When you are all done, the user will compare the results and adopt one.
+p-head = [Plume handoff { $label }] { $who } handed you a piece of work.
+p-task = Task
+p-accept = Done when
+p-folder = Working folder
+p-lane-branch = Branch { $branch }, started from commit { $head }, is yours alone. Don't switch branches or push; committing is optional (the comparison looks at all changes against { $head }).
+p-branch = Branch { $branch }, base commit { $head } (`git diff { $head }` shows every change)
+p-detached = Detached HEAD, base commit { $head } (`git diff { $head }` shows every change)
+p-no-changes = Changes: none (the working tree matches the base commit)
+p-changes = Changes: { $stat }
+p-more-files = …and { $n } more files
+p-not-git = { $path } (not a git repository)
+p-last-reply = The sender's last reply
+p-output = Terminal output
+p-notes = Notes
+p-diff = Full diff
+p-diff-truncated = (only the first { $n } of { $total } lines; use git diff for the rest)
+p-permission = Permission
+p-read-only = Read-only: only read files and run commands that don't change files. Don't modify, create or delete files.
+p-write = You may modify files in this working folder.
+p-summarize = When done, summarize the result in a few sentences. The summary is written back to the handoff.
+duration-hm = { $h } h { $m } min
+run-base = base { $base }
+col-agent = AGENT
+col-state = STATE
+col-tests = TESTS
+col-changes = CHANGES
+col-time = TIME
+p-file = { $status } { $name } ({ $counts })
+
+## 代理狀態
+a-new-prompt = Got a new prompt
+a-subagent-type = Started a subagent ({ $kind })
+a-subagent = Started a subagent
+a-subagent-what = Started a subagent: { $what }
+a-compact = Compacting context
+a-denied = Denied. Waiting for your next prompt
+a-interrupted = Interrupted. Waiting for your next prompt
+a-running = Running { $what }
+a-running-command = Running a command
+a-editing = Editing { $what }
+a-writing = Writing { $what }
+a-patching = Editing files
+a-reading = Reading { $what }
+a-searching = Searching { $what }
+a-finding = Finding files { $what }
+a-web-fetch = Reading a web page
+a-web-search = Searching the web { $what }
+a-plan = Updating the plan
+a-using = Using { $what }
+a-approve-plan = Approve the plan
+a-tool = Tool
+
+## 通知
+n-agent = The agent
+n-exited-working = { $agent } exited while working
+n-question = { $agent } has a question for you
+n-login = { $agent } needs you to sign in
+n-permission = { $agent } needs your permission
+n-done = { $agent } is done
+n-errored-detail = { $agent } ran into an error: { $detail }
+n-errored = { $agent } ran into an error
+n-many = { $n } terminals have updates
+
+## git
+g-added = added
+g-modified = modified
+g-deleted = deleted
+g-renamed = renamed
+g-copied = copied
+g-type-changed = type changed
+g-untracked = untracked
+g-conflicted = conflicted
+g-not-installed = git not found (install git first)
+g-cant-run = Couldn't run git: { $e }
+g-failed = git failed ({ $code }): { $e }
+g-not-worktree = { $path } isn't a working tree
+
+## 終端
+paste-confirm = This text contains line breaks and may run as soon as it is pasted. Press ⌘V again within 4 seconds to confirm.
+find-hint = Find (including scrollback)
+find-none = No matches
+find-count =
+    { $n ->
+        [one] 1 match
+       *[other] { $n } matches
+    }

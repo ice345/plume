@@ -29,6 +29,8 @@ plumed — Plume 的常駐程序：持有所有終端，GUI 與 plume 命令列�
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // 錯誤訊息與交給代理的文字照介面語言（設定檔改了會在下一個呼叫時重新決定）。
+    plume_config::apply_language();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("plumed {}", env!("CARGO_PKG_VERSION"));
         return;
@@ -95,7 +97,7 @@ mod unix {
         }
         let path = plume_ipc::socket_path();
         let daemon = match Daemon::bind(&path) {
-            Ok(d) => d,
+            Ok(d) => d.follow_language(),
             Err(BindError::AlreadyRunning(p)) => {
                 log::info!("plumed 已經在跑（{}），這個程序結束", p.display());
                 return 0;

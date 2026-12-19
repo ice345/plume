@@ -167,10 +167,20 @@ pub fn cli_link(plume: &Path, path: &[PathBuf], home: &Path) -> CliLink {
 
 /// 把 plume 連結到 `target`（[`CliLink::Can`] 給的位置）。
 pub fn link_cli(plume: &Path, target: &Path) -> Result<(), String> {
-    let me =
-        std::fs::canonicalize(plume).map_err(|e| format!("找不到 {}：{e}", plume.display()))?;
-    std::os::unix::fs::symlink(&me, target)
-        .map_err(|e| format!("無法建立 {}：{e}", target.display()))
+    let me = std::fs::canonicalize(plume).map_err(|e| {
+        plume_i18n::t!(
+            "err-not-found-e",
+            path = plume.display().to_string(),
+            e = e.to_string()
+        )
+    })?;
+    std::os::unix::fs::symlink(&me, target).map_err(|e| {
+        plume_i18n::t!(
+            "cfg-cant-create",
+            path = target.display().to_string(),
+            e = e.to_string()
+        )
+    })
 }
 
 /// 讓 Plume 認得這個代理（裝上 hook 與技能，和 `plume integrate` 一樣）。回傳給人看的結果。
@@ -178,10 +188,10 @@ pub fn integrate(agent: Agent, plume: &Path, home: &Path) -> Result<String, Stri
     let plume = std::fs::canonicalize(plume).map_err(|e| e.to_string())?;
     let paths = ig::Paths::of(agent, home, |k| std::env::var(k).ok());
     let (o, _) = ig::install_files(agent, &paths, &plume, false).map_err(|e| e.to_string())?;
-    Ok(format!(
-        "已在 {} 加入 {} 個 hook",
-        o.hooks_file.display(),
-        o.hooks
+    Ok(plume_i18n::t!(
+        "hooks-added",
+        path = o.hooks_file.display().to_string(),
+        n = o.hooks
     ))
 }
 

@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use plume_i18n::t;
+
 enum Cause {
     Full,
     Permission,
@@ -33,21 +35,21 @@ fn cause(e: &anyhow::Error) -> Cause {
 
 /// 寫入失敗的原因。
 pub fn write_problem(db: Option<&Path>, what: &str, e: &anyhow::Error) -> String {
-    let at = db.map_or_else(String::new, |p| format!("（{}）", p.display()));
+    let at = db.map_or_else(String::new, |p| p.display().to_string());
     match cause(e) {
-        Cause::Full => "磁碟滿了：終端的回滾與交接存不下來，plumed 重啟後會少掉最近的內容".into(),
-        Cause::Permission => format!("沒有權限寫入資料庫：終端的回滾與交接存不下來{at}"),
-        Cause::Other => format!("存不下來：{what}失敗（{e:#}）"),
+        Cause::Full => t!("store-full"),
+        Cause::Permission => t!("store-no-permission", path = at),
+        Cause::Other => t!("store-failed", what = what, e = format!("{e:#}")),
     }
 }
 
 /// 資料庫打不開（這次完全不會保存）。
 pub fn open_problem(db: &Path, e: &anyhow::Error) -> String {
-    let at = db.display();
+    let at = db.display().to_string();
     match cause(e) {
-        Cause::Full => format!("磁碟滿了，打不開資料庫：這次不會保存終端與交接（{at}）"),
-        Cause::Permission => format!("沒有權限開啟資料庫：這次不會保存終端與交接（{at}）"),
-        Cause::Other => format!("打不開資料庫：這次不會保存終端與交接（{e:#}）"),
+        Cause::Full => t!("store-open-full", path = at),
+        Cause::Permission => t!("store-open-no-permission", path = at),
+        Cause::Other => t!("store-open-failed", e = format!("{e:#}")),
     }
 }
 

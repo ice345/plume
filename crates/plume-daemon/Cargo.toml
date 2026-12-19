@@ -20,6 +20,8 @@ plume-store.workspace = true
 plume-pty.workspace = true
 plume-git.workspace = true
 plume-handoff.workspace = true
+plume-config.workspace = true
+plume-i18n.workspace = true
 async-channel.workspace = true
 anyhow.workspace = true
 log = { workspace = true, features = ["std"] }

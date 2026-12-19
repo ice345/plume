@@ -17,6 +17,8 @@ mod changes;
 mod cli;
 mod handoffs;
 mod highlight;
+mod lang;
+pub(crate) use lang::light_name;
 #[cfg(unix)]
 mod settings;
 #[cfg(unix)]
@@ -109,14 +111,17 @@ fn connect_daemon(bench: bool) -> Result<Connected, Option<(String, Option<u32>)
         return Err(None);
     }
     let Some(plumed) = plumed_path() else {
-        return Err(Some(("找不到 plume 自己的路徑".into(), None)));
+        return Err(Some((plume_i18n::t!("err-own-path-short"), None)));
     };
     if !plumed.exists() {
         log::warn!(
             "找不到 {}：會話改在 Plume 裡跑，關掉就結束（`cargo build -p plume-daemon` 可以編出來）",
             plumed.display()
         );
-        return Err(Some((format!("找不到 {}", plumed.display()), None)));
+        return Err(Some((
+            plume_i18n::t!("err-not-found", path = plumed.display().to_string()),
+            None,
+        )));
     }
     remote::Remote::connect(&plume_ipc::socket_path(), &plumed).map_err(|e| {
         log::error!("連不上 plumed，會話改在 Plume 裡跑：{e:#}");
@@ -296,7 +301,11 @@ pub(crate) fn bind_keys(
     let mut hints = std::collections::HashMap::new();
     for ((context, keys), name) in map {
         let Ok(action) = cx.build_action(&name, None) else {
-            warnings.push(format!("[keys] \"{keys}\"：不認得的動作 {name}"));
+            warnings.push(plume_i18n::t!(
+                "keys-unknown-action",
+                keys = &keys,
+                action = &name
+            ));
             continue;
         };
         let predicate = (!context.is_empty()).then(|| {
@@ -309,7 +318,11 @@ pub(crate) fn bind_keys(
                 bindings.push(b);
                 hints.entry(name).or_insert(keys);
             }
-            Err(e) => warnings.push(format!("[keys] \"{keys}\"：按鍵寫法不對（{e}）")),
+            Err(e) => warnings.push(plume_i18n::t!(
+                "keys-bad-keys",
+                keys = &keys,
+                e = e.to_string()
+            )),
         }
     }
     cx.bind_keys(bindings);
@@ -320,9 +333,14 @@ pub(crate) fn bind_keys(
 fn main() {
     // `plume ls`、`plume spawn` 等：命令列，不開視窗。
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // 命令列的訊息：設定檔，沒設就跟著終端機的 LANG。
+    let language = plume_config::load().config.ui.language;
+    plume_i18n::set_language(plume_i18n::resolve_cli(language));
     if let Some(code) = cli::run(&argv) {
         std::process::exit(code);
     }
+    // 視窗：設定檔，沒設就跟著 macOS 的偏好語言。
+    lang::apply(language);
     // 主執行緒在 macOS 的回呼裡 panic 時無法 unwind，程序直接中止，預設也不印 backtrace：
     // 一律印出來，才查得到是哪裡。
     let default_hook = std::panic::take_hook();

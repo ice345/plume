@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use plume_agents::AgentState;
+use plume_i18n::t;
 use plume_ipc::{BroadcastSpec, Delivery, Response};
 
 use super::handoff::{SUBMIT_DELAY, paste_bytes};
@@ -23,10 +24,10 @@ impl State {
         let text = spec.text.trim();
         // 只看收件者（GUI 在寫內容之前就列出來）時可以還沒有內容。
         if text.is_empty() && !spec.dry_run {
-            bail!("廣播要寫內容");
+            bail!(t!("tutti-need-text"));
         }
         if text.chars().count() > MAX_TEXT {
-            bail!("廣播最多 {MAX_TEXT} 個字");
+            bail!(t!("d-tutti-too-long", n = MAX_TEXT));
         }
         let all = spec.to.is_empty();
         let ids: Vec<u64> = if all {
@@ -45,7 +46,7 @@ impl State {
             let e = match self.entry(id) {
                 Ok(e) => e,
                 Err(_) if all => continue,
-                Err(_) => bail!("沒有終端 {id}"),
+                Err(_) => bail!(t!("d-no-terminal", id = id)),
             };
             let status = e.agent.lock().unwrap().arbiter.status().clone();
             let other_agent = spec
@@ -58,18 +59,18 @@ impl State {
             }
             let st = e.session.status();
             let reason = if st.pending {
-                Some("待續中".to_string())
+                Some(t!("d-skip-pending"))
             } else if st.exit_code.is_some() {
-                Some("已經結束".to_string())
+                Some(t!("d-skip-ended"))
             } else if status.agent.is_none() {
-                Some("沒有代理（貼進 shell 會被當成命令執行）".to_string())
+                Some(t!("d-skip-no-agent"))
             } else if other_agent {
-                Some(format!(
-                    "不是 {}",
-                    spec.agent.as_deref().unwrap_or_default()
+                Some(t!(
+                    "d-skip-other-agent",
+                    agent = spec.agent.as_deref().unwrap_or_default()
                 ))
             } else if status.state == AgentState::Blocked {
-                Some("在等你回答（貼上會回答對話框）".to_string())
+                Some(t!("d-skip-blocked"))
             } else {
                 None
             };
@@ -93,13 +94,13 @@ impl State {
                 .ok()
                 .and_then(|e| e.agent.lock().unwrap().arbiter.status().agent.clone());
             match agent {
-                Some(a) => format!("終端 {id} 的 {a}"),
-                None => format!("終端 {id}"),
+                Some(a) => t!("route-from-agent", id = id, agent = a),
+                None => t!("route-terminal", id = id),
             }
         });
         let message = match &from {
-            Some(f) => format!("[Plume 廣播 · {f}] {text}"),
-            None => format!("[Plume 廣播] {text}"),
+            Some(f) => format!("[{} · {f}] {text}", t!("d-tutti-tag")),
+            None => format!("[{}] {text}", t!("d-tutti-tag")),
         };
         let bytes = paste_bytes(&message);
         for e in &targets {

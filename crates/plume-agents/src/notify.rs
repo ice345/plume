@@ -10,6 +10,8 @@
 
 use std::collections::HashMap;
 
+use plume_i18n::{Arg, t, tr};
+
 use crate::{AgentState, AgentStatus, BlockReason};
 
 /// 合併視窗。
@@ -50,8 +52,8 @@ pub struct Policy {
     since: Option<u64>,
 }
 
-fn name(s: &AgentStatus) -> &str {
-    s.agent.as_deref().unwrap_or("代理")
+fn name(s: &AgentStatus) -> String {
+    s.agent.clone().unwrap_or_else(|| t!("n-agent"))
 }
 
 impl Policy {
@@ -70,19 +72,19 @@ impl Policy {
             && let Some(agent) = &was.agent
             && matches!(was.state, AgentState::Working | AgentState::Blocked)
         {
-            return self.coalesce(session, format!("{agent} 在工作中結束了"), now);
+            return self.coalesce(session, t!("n-exited-working", agent = agent), now);
         }
         match status.state {
             AgentState::Blocked
                 if was.request != status.request || was.state != AgentState::Blocked =>
             {
-                let what = match status.reason {
-                    Some(BlockReason::Question) => "有問題要問你",
-                    Some(BlockReason::Login) => "要你登入",
-                    _ => "要你允許",
+                let key = match status.reason {
+                    Some(BlockReason::Question) => "n-question",
+                    Some(BlockReason::Login) => "n-login",
+                    _ => "n-permission",
                 };
                 Next::Now(Notice {
-                    title: format!("{} {what}", name(status)),
+                    title: tr(key, &[("agent", Arg::from(name(status)))]),
                     body: status.detail.clone().unwrap_or_default(),
                     urgent: true,
                     session,
@@ -90,10 +92,10 @@ impl Policy {
             }
             AgentState::Done | AgentState::Errored if was.state != status.state => {
                 let line = match status.state {
-                    AgentState::Done => format!("{} 完成了", name(status)),
+                    AgentState::Done => t!("n-done", agent = name(status)),
                     _ => match &status.detail {
-                        Some(d) => format!("{} 出錯了：{d}", name(status)),
-                        None => format!("{} 出錯了", name(status)),
+                        Some(d) => t!("n-errored-detail", agent = name(status), detail = d),
+                        None => t!("n-errored", agent = name(status)),
                     },
                 };
                 self.coalesce(session, line, now)
@@ -127,7 +129,7 @@ impl Policy {
                 session,
             },
             many => Notice {
-                title: format!("{} 個終端有新狀態", many.len()),
+                title: t!("n-many", n = many.len()),
                 body: many
                     .iter()
                     .map(|(_, l)| l.as_str())

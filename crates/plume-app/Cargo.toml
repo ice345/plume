@@ -22,6 +22,7 @@ plume-kit.workspace = true
 plume-agents.workspace = true
 plume-git.workspace = true
 plume-handoff.workspace = true
+plume-i18n.workspace = true
 # 協議的型別（廣播、並行執行的動作）在 GUI 裡也用；連線（client）只在 unix。
 plume-ipc.workspace = true
 gpui.workspace = true

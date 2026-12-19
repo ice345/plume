@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use plume_git::{DiffStat, FileChange};
+use plume_i18n::{t, tr};
 use serde::{Deserialize, Serialize};
 
 pub mod run;
@@ -93,15 +94,15 @@ impl State {
         matches!(self, State::Done | State::Failed | State::Cancelled)
     }
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            State::Draft => "草稿",
-            State::Queued => "排隊中",
-            State::Sent => "已送出",
-            State::Running => "進行中",
-            State::Done => "完成",
-            State::Failed => "失敗",
-            State::Cancelled => "已取消",
+            State::Draft => t!("hs-draft"),
+            State::Queued => t!("hs-queued"),
+            State::Sent => t!("hs-sent"),
+            State::Running => t!("hs-running"),
+            State::Done => t!("hs-done"),
+            State::Failed => t!("hs-failed"),
+            State::Cancelled => t!("hs-cancelled"),
         }
     }
 }
@@ -252,7 +253,15 @@ pub struct Refused {
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "交接{}，不能{}", self.state.name(), self.action)
+        write!(
+            f,
+            "{}",
+            t!(
+                "h-refused",
+                state = self.state.name(),
+                action = tr(self.action, &[])
+            )
+        )
     }
 }
 
@@ -358,7 +367,7 @@ impl Handoff {
                     self.to_session = None;
                 }
             }
-            _ => return Err(self.refuse("送出")),
+            _ => return Err(self.refuse("h-act-send")),
         }
         self.state = State::Queued;
         self.updated = now;
@@ -368,7 +377,7 @@ impl Handoff {
     /// 草稿、排隊中、已送出（接手者還沒開始）可以取消；進行中要在接手者的終端裡中斷它。
     pub fn cancel(&mut self, now: u64) -> Result<(), Refused> {
         if !matches!(self.state, State::Draft | State::Queued | State::Sent) {
-            return Err(self.refuse("取消"));
+            return Err(self.refuse("h-act-cancel"));
         }
         self.state = State::Cancelled;
         self.updated = now;
@@ -378,7 +387,7 @@ impl Handoff {
     /// 全文送到了接手的終端。
     pub fn sent(&mut self, session: u64, now: u64) -> Result<(), Refused> {
         if self.state != State::Queued {
-            return Err(self.refuse("送出"));
+            return Err(self.refuse("h-act-send"));
         }
         self.state = State::Sent;
         self.to_session = Some(session);
@@ -410,19 +419,15 @@ impl Handoff {
             }
             (State::Sent | State::Running, Seen::Error { detail }) if fresh => {
                 self.state = State::Failed;
-                self.error = Some(detail.clone().unwrap_or_else(|| "接手的代理出錯了".into()));
+                self.error = Some(detail.clone().unwrap_or_else(|| t!("h-err-errored")));
             }
             (State::Running, Seen::Stopped { detail }) => {
                 self.state = State::Failed;
-                self.error = Some(
-                    detail
-                        .clone()
-                        .unwrap_or_else(|| "接手的代理被中斷了".into()),
-                );
+                self.error = Some(detail.clone().unwrap_or_else(|| t!("h-err-interrupted")));
             }
             (State::Running, Seen::Gone) => {
                 self.state = State::Failed;
-                self.error = Some("接手的代理結束了".into());
+                self.error = Some(t!("h-err-exited"));
             }
             _ => {}
         }
@@ -438,100 +443,118 @@ impl Handoff {
     pub fn prompt(&self, diff: Option<&str>) -> String {
         let mut out = String::new();
         let who = match &self.from.agent {
-            Some(a) => format!("終端 {} 的 {a}", self.from.session),
-            None => format!("終端 {}", self.from.session),
+            Some(a) => t!("route-from-agent", id = self.from.session, agent = a),
+            None => t!("route-terminal", id = self.from.session),
         };
         match &self.run {
             Some(r) if r.others.is_empty() => {
                 let _ = writeln!(
                     out,
-                    "[Plume 並行執行 {} · {}] {who} 把一段工作交給你，在你自己的 worktree 裡做。",
-                    run::run_label(r.id),
-                    self.label()
+                    "{}",
+                    t!(
+                        "p-head-lane",
+                        run = run::run_label(r.id),
+                        label = self.label(),
+                        who = &who
+                    )
                 );
             }
             Some(r) => {
                 let _ = writeln!(
                     out,
-                    "[Plume 並行執行 {} · {}] {who} 把同一個任務也交給了 {}，各自在自己的 worktree 裡做；\
-                     做完後使用者會比較結果，採用其中一個。",
-                    run::run_label(r.id),
-                    self.label(),
-                    r.others.join("、")
+                    "{}",
+                    t!(
+                        "p-head-lanes",
+                        run = run::run_label(r.id),
+                        label = self.label(),
+                        who = &who,
+                        others = r.others.join(&t!("list-sep"))
+                    )
                 );
             }
             None => {
-                let _ = writeln!(
-                    out,
-                    "[Plume 交接 {}] {who} 把一段工作交給你。",
-                    self.label()
-                );
+                let _ = writeln!(out, "{}", t!("p-head", label = self.label(), who = &who));
             }
         }
-        let _ = write!(out, "\n## 任務\n{}\n", self.task);
+        let _ = write!(out, "\n## {}\n{}\n", t!("p-task"), self.task);
         if !self.acceptance.is_empty() {
-            let _ = write!(out, "\n## 驗收條件\n{}\n", self.acceptance);
+            let _ = write!(out, "\n## {}\n{}\n", t!("p-accept"), self.acceptance);
         }
         if let Some(w) = &self.worktree {
-            let _ = write!(out, "\n## 工作目錄\n{}\n", w.root.display());
+            let _ = write!(out, "\n## {}\n{}\n", t!("p-folder"), w.root.display());
             let base = match (&w.branch, &w.head) {
                 (Some(b), Some(h)) if self.run.is_some() => {
                     let h = &h[..h.len().min(7)];
-                    format!(
-                        "分支 {b}，從提交 {h} 開出，只給你用。不要切換分支、不要 push；\
-                         可以提交也可以不提交（比較時看的是相對 {h} 的所有變更）。"
-                    )
+                    t!("p-lane-branch", branch = b, head = h)
                 }
                 (Some(b), Some(h)) => {
                     let h = &h[..h.len().min(7)];
-                    format!("分支 {b}，基準提交 {h}（`git diff {h}` 是完整的變更）")
+                    t!("p-branch", branch = b, head = h)
                 }
                 (None, Some(h)) => {
                     let h = &h[..h.len().min(7)];
-                    format!("分離的 HEAD，基準提交 {h}（`git diff {h}` 是完整的變更）")
+                    t!("p-detached", head = h)
                 }
-                (_, None) => "還沒有提交".into(),
+                (_, None) => t!("changes-no-commits"),
             };
             let _ = writeln!(out, "{base}");
             if self.context.diff != DiffMode::None {
                 if w.files.is_empty() {
-                    let _ = writeln!(out, "變更：沒有（工作目錄和基準提交相同）");
+                    let _ = writeln!(out, "{}", t!("p-no-changes"));
                 } else {
-                    let _ = writeln!(out, "變更：{}", w.stat);
+                    let _ = writeln!(out, "{}", t!("p-changes", stat = w.stat.to_string()));
                     for f in w.files.iter().take(MAX_FILES) {
                         let name = match &f.old_path {
                             Some(old) => format!("{old} → {}", f.path),
                             None => f.path.clone(),
                         };
                         let counts = if f.binary {
-                            "二進位".to_string()
+                            t!("binary")
                         } else {
                             format!("+{} −{}", f.insertions, f.deletions)
                         };
-                        let _ = writeln!(out, "- {} {name}（{counts}）", f.status.name());
+                        let _ = writeln!(
+                            out,
+                            "- {}",
+                            t!(
+                                "p-file",
+                                status = f.status.name(),
+                                name = &name,
+                                counts = &counts
+                            )
+                        );
                     }
                     if w.files.len() > MAX_FILES {
-                        let _ = writeln!(out, "- …還有 {} 個檔案", w.files.len() - MAX_FILES);
+                        let _ = writeln!(
+                            out,
+                            "- {}",
+                            t!("p-more-files", n = w.files.len() - MAX_FILES)
+                        );
                     }
                 }
             }
         } else if let Some(cwd) = &self.cwd {
-            let _ = write!(out, "\n## 工作目錄\n{}（不是 git 倉庫）\n", cwd.display());
+            let _ = write!(
+                out,
+                "\n## {}\n{}\n",
+                t!("p-folder"),
+                t!("p-not-git", path = cwd.display().to_string())
+            );
         }
         if let Some(s) = &self.context.summary {
-            let _ = write!(out, "\n## 交出者最後的回覆\n{s}\n");
+            let _ = write!(out, "\n## {}\n{s}\n", t!("p-last-reply"));
         }
         if let Some(s) = &self.context.output {
-            let _ = write!(out, "\n## 終端輸出\n```\n{s}\n```\n");
+            let _ = write!(out, "\n## {}\n```\n{s}\n```\n", t!("p-output"));
         }
         if let Some(s) = &self.context.notes {
-            let _ = write!(out, "\n## 筆記\n{s}\n");
+            let _ = write!(out, "\n## {}\n{s}\n", t!("p-notes"));
         }
         if self.context.diff == DiffMode::Full
             && let Some(d) = diff.map(str::trim_end).filter(|d| !d.is_empty())
         {
             let lines: Vec<&str> = d.lines().collect();
-            let _ = write!(out, "\n## 完整的 diff\n```diff\n");
+            let _ = write!(out, "\n## {}\n```diff\n", t!("p-diff"));
             for l in lines.iter().take(MAX_DIFF_LINES) {
                 let _ = writeln!(out, "{l}");
             }
@@ -539,18 +562,21 @@ impl Handoff {
             if lines.len() > MAX_DIFF_LINES {
                 let _ = writeln!(
                     out,
-                    "（只列出前 {MAX_DIFF_LINES} 行，共 {} 行；其餘用 git diff 看）",
-                    lines.len()
+                    "{}",
+                    t!("p-diff-truncated", n = MAX_DIFF_LINES, total = lines.len())
                 );
             }
         }
-        out.push_str(match self.permission {
-            Permission::ReadOnly => {
-                "\n## 權限\n唯讀：只閱讀檔案、執行不會改變檔案的命令；不要修改、建立或刪除檔案。\n"
+        let _ = write!(
+            out,
+            "\n## {}\n{}\n",
+            t!("p-permission"),
+            match self.permission {
+                Permission::ReadOnly => t!("p-read-only"),
+                Permission::Write => t!("p-write"),
             }
-            Permission::Write => "\n## 權限\n可以修改這個工作目錄裡的檔案。\n",
-        });
-        out.push_str("\n完成時用幾句話總結結果；這段總結會寫回交接單。\n");
+        );
+        let _ = write!(out, "\n{}\n", t!("p-summarize"));
         out
     }
 }

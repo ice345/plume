@@ -8,6 +8,7 @@ use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
+use plume_i18n::{t, tr};
 use plume_ipc::BroadcastSpec;
 use plume_kit::field::{Field, FieldEvent};
 use plume_kit::plume_theme::SHAPE;
@@ -31,9 +32,9 @@ pub enum TuttiEvent {
     Dismiss,
 }
 
-/// 廣播能限定的代理：（顯示的名字、檢測清單的名稱）；第一個是所有的代理。
+/// 廣播能限定的代理：（顯示的名字或它的翻譯鍵、檢測清單的名稱）；第一個是所有的代理。
 const TUTTI_AGENTS: [(&str, Option<&str>); 3] = [
-    ("所有代理", None),
+    ("tutti-all-agents", None),
     ("Claude Code", Some("claude")),
     ("Codex", Some("codex")),
 ];
@@ -67,7 +68,7 @@ impl Tutti {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let text = cx.new(|cx| Field::new("要對每個代理說的話", cx));
+        let text = cx.new(|cx| Field::new(t!("tutti-hint"), cx));
         let subs =
             vec![
                 cx.subscribe_in(&text, window, |this, _, ev: &FieldEvent, _, cx| match ev {
@@ -124,13 +125,13 @@ impl Tutti {
         }
         let spec = self.spec(cx, false);
         self.error = if spec.text.is_empty() {
-            Some("要寫內容".into())
+            Some(t!("tutti-need-text").into())
         } else if !self
             .recipients
             .as_ref()
             .is_some_and(|l| l.iter().any(|r| r.send))
         {
-            Some("沒有會收到的代理".into())
+            Some(t!("tutti-no-recipients").into())
         } else {
             None
         };
@@ -166,18 +167,28 @@ impl Render for Tutti {
                 .ok();
             }
         };
-        let agents =
-            Segmented::new("tutti-agent", TUTTI_AGENTS.map(|(l, _)| l), self.agent).on_select(pick);
+        let agents = Segmented::new(
+            "tutti-agent",
+            TUTTI_AGENTS.map(|(l, a)| {
+                if a.is_none() {
+                    tr(l, &[])
+                } else {
+                    l.to_string()
+                }
+            }),
+            self.agent,
+        )
+        .on_select(pick);
         let list: AnyElement = match &self.recipients {
             None => div()
                 .text_size(px(13.0))
                 .text_color(color(c.ink_soft))
-                .child("找收件者…")
+                .child(t!("tutti-finding"))
                 .into_any_element(),
             Some(l) if l.is_empty() => div()
                 .text_size(px(13.0))
                 .text_color(color(c.ink_soft))
-                .child("沒有其他開著代理的終端")
+                .child(t!("tutti-no-others"))
                 .into_any_element(),
             Some(l) => div()
                 .flex()
@@ -202,9 +213,9 @@ impl Render for Tutti {
                                 .min_w_0()
                                 .text_color(color(if r.send { c.voice_a } else { c.ink_soft }))
                                 .child(match &r.reason {
-                                    _ if r.send => SharedString::from("會收到"),
-                                    Some(why) => format!("不送：{why}").into(),
-                                    None => "不送".into(),
+                                    _ if r.send => SharedString::from(t!("tutti-will-receive")),
+                                    Some(why) => t!("tutti-skip-why", why = why.as_ref()).into(),
+                                    None => t!("tutti-skip").into(),
                                 }),
                         )
                 }))
@@ -229,12 +240,11 @@ impl Render for Tutti {
                         d.text_color(color(c.state_error)).child(e)
                     })
                     .when(self.error.is_none(), |d| {
-                        d.text_color(color(c.ink_soft))
-                            .child("貼進每個代理的輸入框並按 Enter；記進審計日誌")
+                        d.text_color(color(c.ink_soft)).child(t!("tutti-note"))
                     }),
             )
             .child(
-                QuietButton::new("tutti-cancel", "取消")
+                QuietButton::new("tutti-cancel", t!("cancel"))
                     .ghost()
                     .keys("Esc")
                     .on_click(move |_, _, cx| {
@@ -245,9 +255,9 @@ impl Render for Tutti {
                 QuietButton::new(
                     "tutti-send",
                     match (self.sending, count) {
-                        (true, _) => SharedString::from("送出中…"),
-                        (false, Some(n)) if n > 0 => format!("送給 {n} 個").into(),
-                        _ => "送出".into(),
+                        (true, _) => SharedString::from(t!("sending")),
+                        (false, Some(n)) if n > 0 => t!("tutti-send-to", n = n).into(),
+                        _ => t!("send").into(),
                     },
                 )
                 .keys("⌘↵")
@@ -280,17 +290,17 @@ impl Render for Tutti {
                     .items_baseline()
                     .justify_between()
                     .mb(px(8.0))
-                    .child(heading(t, "廣播", 18.0))
+                    .child(heading(t, t!("tutti-title"), 18.0))
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(color(c.ink_soft))
-                            .child("同一句話告訴幾個代理"),
+                            .child(t!("tutti-subtitle")),
                     ),
             )
             .child(Sheet::row(
                 t,
-                "從",
+                t!("row-from"),
                 div()
                     .text_size(px(13.0))
                     .text_color(color(c.ink_body))
@@ -298,7 +308,7 @@ impl Render for Tutti {
             ))
             .child(Sheet::row(
                 t,
-                "內容",
+                t!("row-message"),
                 div()
                     .border_1()
                     .border_color(color(c.line_control))
@@ -306,7 +316,7 @@ impl Render for Tutti {
                     .bg(color(c.surface_card))
                     .child(self.text.clone()),
             ))
-            .child(Sheet::row(t, "收件", agents))
+            .child(Sheet::row(t, t!("row-recipients"), agents))
             .child(
                 div()
                     .mt(px(6.0))

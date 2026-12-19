@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+plume-i18n.workspace = true
 gpui.workspace = true
 plume-theme.workspace = true
 unicode-segmentation.workspace = true
