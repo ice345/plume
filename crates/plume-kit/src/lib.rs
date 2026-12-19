@@ -66,7 +66,7 @@ fn apply_motion(cx: &mut App) {
     cx.set_reduce_motion(system || night);
 }
 
-/// 雙線：計劃線（粉色虛線）在上，實際線（墨色）在下；間距 = (1 − 已完成 / 計劃步驟) × 24px，
+/// 雙線：計劃線（灰色虛線）在上，實際線（墨色）在下；間距 = (1 − 已完成 / 計劃步驟) × 24px，
 /// 實際線的長度是完成的比例。只表達已知計劃：代理加步驟時兩線會再分開。做完時重合並加粗，然後靜止。
 /// 進度變了從 `from` 滑到 `to`（0.4 秒）；`id` 要隨進度改變，動畫才會重新開始。
 pub fn two_lines(t: &UiTokens, id: impl Into<ElementId>, from: f32, to: f32) -> Div {
@@ -93,7 +93,7 @@ pub fn two_lines(t: &UiTokens, id: impl Into<ElementId>, from: f32, to: f32) -> 
                 .top(px(1.0))
                 .border_t_1()
                 .border_dashed()
-                .border_color(color(t.color.voice_b)),
+                .border_color(color(t.color.line_control)),
         )
         .child(actual)
 }
@@ -222,10 +222,26 @@ pub fn paper(t: &UiTokens, size: Size<Pixels>) -> Div {
 
 /// 面板卡片：白紙、髮絲邊框、卡片圓角；聚焦時浮起來。
 pub fn card(t: &UiTokens, focused: bool) -> Div {
+    card_with(t, focused, false)
+}
+
+/// 面板卡片；`needs_you` 時不論焦點都是粉框加一圈粉色的柔光（等你一定要看得到）。
+pub fn card_with(t: &UiTokens, focused: bool, needs_you: bool) -> Div {
     let d = div()
         .border_1()
         .rounded(px(SHAPE.radius_control + 4.0))
         .bg(color(t.color.surface_card));
+    if needs_you {
+        let mut shadows = panel_shadows(t);
+        shadows.push(BoxShadow {
+            color: color(t.color.voice_b).opacity(0.18),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(3.0),
+            inset: false,
+        });
+        return d.border_color(color(t.color.voice_b)).shadow(shadows);
+    }
     // 焦點：淡藍的框加浮起的陰影；其他的只有髮絲框。
     if focused {
         d.border_color(color(t.color.voice_a).opacity(0.45))
@@ -312,6 +328,8 @@ pub struct QuietButton {
     keys: Option<SharedString>,
     ghost: bool,
     primary: bool,
+    /// 主要動作，但用等你的粉色（提示列上的「前往」）。
+    pink: bool,
     small: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
@@ -325,6 +343,7 @@ impl QuietButton {
             keys: None,
             ghost: false,
             primary: false,
+            pink: false,
             small: false,
             disabled: false,
             on_click: None,
@@ -339,6 +358,13 @@ impl QuietButton {
     /// 此刻要做的動作：藍底白字。
     pub fn primary(mut self) -> Self {
         self.primary = true;
+        self
+    }
+
+    /// 和「等你」有關的主要動作：粉底白字。
+    pub fn needs_you(mut self) -> Self {
+        self.primary = true;
+        self.pink = true;
         self
     }
 
@@ -369,13 +395,14 @@ impl RenderOnce for QuietButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
         let c = t.color;
+        let accent = if self.pink { c.voice_b } else { c.voice_a };
         let (bg, border, text) = match (self.disabled, self.primary, self.ghost) {
             (true, _, _) => (
                 transparent_black(),
                 color(c.line_hair),
                 color(c.ink_soft).opacity(0.7),
             ),
-            (false, true, _) => (color(c.voice_a), color(c.voice_a), color(c.surface_card)),
+            (false, true, _) => (color(accent), color(accent), color(c.surface_card)),
             (false, false, true) => (transparent_black(), transparent_black(), color(c.ink_muted)),
             (false, false, false) => (
                 color(c.surface_card),
@@ -418,7 +445,7 @@ impl RenderOnce for QuietButton {
             let (ghost, primary) = (self.ghost, self.primary);
             d = d.cursor_pointer().hover(move |s| {
                 if primary {
-                    s.bg(color(c.voice_a).opacity(0.88))
+                    s.bg(color(accent).opacity(0.88))
                 } else if ghost {
                     s.bg(color(c.surface_glass)).text_color(color(c.ink_body))
                 } else {
@@ -631,26 +658,107 @@ pub fn eyebrow(t: &UiTokens, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// 狀態的小圓點：等你（藍、外圈）、執行中（天藍）、出錯、待續（粉）、其他（灰）。
-pub fn status_dot(t: &UiTokens, tone: Tone, active: bool) -> Div {
+/// 狀態的記號。字、顏色、形狀、動態四重表達（PRODUCT §4）：色盲、黑白、減少動態時都分得出來。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// 等你：粉色實心點加淡粉外環，外環呼吸三次後停。
+    NeedsYou,
+    /// 出錯：三角形裡一個驚嘆號。
+    Error,
+    /// 做完（還沒看）：藍色實心點，名稱變粗。
+    Done,
+    /// 執行中：轉動的細弧。
+    Working,
+    /// 空閒、已結束、沒有代理：空心圓。
+    Idle,
+    /// 待續（重啟後還沒接回）：虛線圈。
+    Pending,
+}
+
+impl Mark {
+    /// 急迫程度：工作區、機器、收件匣彙總時取最急的。
+    pub fn urgency(self) -> u8 {
+        match self {
+            Mark::NeedsYou => 5,
+            Mark::Error => 4,
+            Mark::Done => 3,
+            Mark::Working => 2,
+            Mark::Pending => 1,
+            Mark::Idle => 0,
+        }
+    }
+}
+
+const MARK_ARC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2.6a5.4 5.4 0 1 1-5.4 5.4" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/></svg>"##;
+const MARK_TRIANGLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M8 1.4L15.2 14.6H0.8Z M7.05 5.6H8.95L8.6 10.4H7.4Z M8 11.3A1.05 1.05 0 1 1 8 13.4A1.05 1.05 0 1 1 8 11.3Z"/></svg>"##;
+const MARK_RING: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.9" fill="none" stroke="#000" stroke-width="1.7"/></svg>"##;
+const MARK_DASHED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.2" fill="none" stroke="#000" stroke-width="1.6" stroke-dasharray="2.7 1.9"/></svg>"##;
+
+/// 狀態記號（14px 見方）。`id` 給等你的呼吸用：換一次請求就換一個 id，外環才會再呼吸三次。
+/// 執行中的細弧由 GPU 轉動（不重畫視窗，每秒最多 30 幀）；減少動態效果、夜裡都靜止。
+pub fn status_mark(t: &UiTokens, mark: Mark, id: impl Into<ElementId>) -> gpui::AnyElement {
     let c = t.color;
-    let (fill, ring) = match (tone, active) {
-        (Tone::Now, _) => (c.voice_a, Some(c.voice_a_wash)),
-        (Tone::Error, _) => (c.state_error, None),
-        (Tone::Pending, _) => (c.voice_b, None),
-        (Tone::Quiet, true) => (c.voice_a_sky, None),
-        (Tone::Quiet, false) => (c.line_strong, None),
+    let size = px(14.0);
+    let icon = |data: &'static [u8], fill: Hsla| {
+        gpui::svg()
+            .data(data)
+            .size(size)
+            .flex_none()
+            .text_color(fill)
     };
-    let dot = div().size(px(7.0)).rounded_full().bg(color(fill));
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(13.0))
-        .rounded_full()
-        .when_some(ring, |d, r| d.bg(color(r)))
-        .child(dot)
+    match mark {
+        Mark::NeedsYou => {
+            let pink = color(c.voice_b);
+            let breath = move |d: Div, k: f32| {
+                if k >= 1.0 {
+                    return d;
+                }
+                // 三次：每次外環從點的邊緣擴散 5px、淡到全透明。
+                let phase = (k * 3.0).fract();
+                d.shadow(vec![BoxShadow {
+                    color: pink.opacity(0.45 * (1.0 - phase)),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(5.0 * phase),
+                    inset: false,
+                }])
+            };
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(size)
+                .rounded_full()
+                .bg(pink.opacity(0.2))
+                .child(div().size(px(8.0)).rounded_full().bg(pink).with_animation(
+                    id,
+                    Animation::new(std::time::Duration::from_millis(4800)).with_max_fps(40.0),
+                    breath,
+                ))
+                .into_any_element()
+        }
+        Mark::Done => div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(size)
+            .child(div().size(px(8.0)).rounded_full().bg(color(c.voice_a)))
+            .into_any_element(),
+        Mark::Error => icon(MARK_TRIANGLE, color(c.state_error)).into_any_element(),
+        Mark::Working => icon(MARK_ARC, color(c.voice_a).opacity(0.8))
+            .with_timed_transformation(
+                gpui::TimedTransformation::rotation(
+                    std::time::Duration::from_millis(1200),
+                    gpui::Transformation::default(),
+                )
+                .with_max_fps(30.0),
+            )
+            .into_any_element(),
+        Mark::Idle => icon(MARK_RING, color(c.line_control)).into_any_element(),
+        Mark::Pending => icon(MARK_DASHED, color(c.line_control)).into_any_element(),
+    }
 }
 
 // ---------- 列表 ----------
@@ -660,11 +768,13 @@ pub fn status_dot(t: &UiTokens, tone: Tone, active: bool) -> Div {
 pub enum Tone {
     /// 一般：灰。
     Quiet,
-    /// 需要你：藍、粗。
+    /// 此刻、做完：藍、粗。
     Now,
+    /// 等你：粉、粗。粉色只代表「需要你」。
+    NeedsYou,
     /// 出錯：錯誤色。
     Error,
-    /// 待續：粉（粉只用在計劃線、引文、待續三處）。
+    /// 待續：灰。
     Pending,
 }
 
@@ -691,6 +801,7 @@ pub struct Row {
     index: SharedString,
     name: SharedString,
     status: Option<(SharedString, Tone)>,
+    mark: Option<(Mark, ElementId)>,
     meta: Option<SharedString>,
     trail: Vec<Tick>,
     current: bool,
@@ -708,6 +819,7 @@ impl Row {
             index: index.into(),
             name: name.into(),
             status: None,
+            mark: None,
             meta: None,
             trail: Vec::new(),
             current: false,
@@ -722,6 +834,13 @@ impl Row {
 
     pub fn meta(mut self, text: impl Into<SharedString>) -> Self {
         self.meta = Some(text.into());
+        self
+    }
+
+    /// 名稱前的狀態記號。等你的列是粉底加左邊的粉條；做完的名稱變粗。
+    /// `id` 見 [`status_mark`]。
+    pub fn mark(mut self, mark: Mark, id: impl Into<ElementId>) -> Self {
+        self.mark = Some((mark, id.into()));
         self
     }
 
@@ -755,11 +874,14 @@ pub fn status_text(t: &UiTokens, text: impl Into<SharedString>, tone: Tone) -> D
         Tone::Now => d
             .text_color(color(c.voice_a))
             .font_weight(FontWeight::SEMIBOLD),
+        Tone::NeedsYou => d
+            .text_color(color(c.voice_b))
+            .font_weight(FontWeight::SEMIBOLD),
         Tone::Error => d
             .text_color(color(c.state_error))
             .font_weight(FontWeight::MEDIUM),
         Tone::Pending => d
-            .text_color(color(c.voice_b))
+            .text_color(color(c.ink_muted))
             .font_weight(FontWeight::MEDIUM),
     }
 }
@@ -768,14 +890,22 @@ impl RenderOnce for Row {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
         let c = t.color;
+        let kind = self.mark.as_ref().map(|(m, _)| *m);
+        let needs_you = kind == Some(Mark::NeedsYou);
         let mut d = div()
             .id(self.id)
             .flex()
             .gap(px(8.0))
             .w_full()
             .py(px(7.0))
-            .pl(px(8.0))
+            .pl(px(6.0))
             .pr(px(10.0))
+            .border_l_2()
+            .border_color(if needs_you {
+                color(c.voice_b)
+            } else {
+                transparent_black()
+            })
             .rounded(px(SHAPE.radius_control))
             .cursor_pointer()
             .child(
@@ -794,14 +924,19 @@ impl RenderOnce for Row {
                     .child(
                         div()
                             .flex()
-                            .items_baseline()
-                            .gap(px(8.0))
+                            .items_center()
+                            .gap(px(7.0))
+                            .children(self.mark.map(|(m, id)| status_mark(t, m, id)))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(if kind == Some(Mark::Done) || needs_you {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
                                     .text_color(color(c.ink_body))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
@@ -856,7 +991,9 @@ impl RenderOnce for Row {
                         )
                     }),
             );
-        d = if self.current {
+        d = if needs_you {
+            d.bg(color(c.voice_b_wash))
+        } else if self.current {
             d.bg(color(c.surface_mist))
         } else {
             d.hover(move |s| s.bg(color(c.surface_glass)))
@@ -889,6 +1026,21 @@ mod tests {
         let h = tint(Rgb(0x2a6fa8).alpha(0.3));
         assert!((h.a - 0.3).abs() < 1e-6);
         assert!((color(Rgb(0xffffff)).l - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn needs_you_is_the_most_urgent_mark() {
+        let order = [
+            Mark::NeedsYou,
+            Mark::Error,
+            Mark::Done,
+            Mark::Working,
+            Mark::Pending,
+            Mark::Idle,
+        ];
+        for w in order.windows(2) {
+            assert!(w[0].urgency() > w[1].urgency(), "{:?} > {:?}", w[0], w[1]);
+        }
     }
 
     #[test]

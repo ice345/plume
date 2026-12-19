@@ -740,7 +740,7 @@ fn render_run(
                     .mt(px(4.0))
                     .pl(px(8.0))
                     .border_l_2()
-                    .border_color(color(c.voice_b))
+                    .border_color(color(c.voice_a_sky))
                     .text_size(px(12.0))
                     .line_height(px(18.0))
                     .text_color(color(c.ink_body))
@@ -974,11 +974,11 @@ pub fn render_list(
                     .text_color(color(c.ink_soft))
                     .child(route(h)),
             )
-            // 結果是接手者的話：粉色的引文線（粉只用在計劃線、引文、待續）。
+            // 結果是接手者的話：天藍的引文線（粉色只代表「需要你」）。
             .children(
                 h.result
                     .clone()
-                    .map(|r| quote(clip_lines(&r, 8), color(c.voice_b), color(c.ink_body))),
+                    .map(|r| quote(clip_lines(&r, 8), color(c.voice_a_sky), color(c.ink_body))),
             )
             .children(
                 h.error

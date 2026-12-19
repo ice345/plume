@@ -27,8 +27,8 @@ use gpui::{
 };
 use plume_kit::plume_theme::{Light, fonts};
 use plume_kit::{
-    Command, Palette, PaletteEvent, QuietButton, Row, Segmented, Tabs, Tone, color, hair, numeral,
-    roman,
+    Command, Mark, Palette, PaletteEvent, QuietButton, Row, Segmented, Tabs, Tone, color, hair,
+    numeral, roman,
 };
 use plume_proto::{GridSize, SessionId};
 use plume_pty::Spawn;
@@ -2202,7 +2202,7 @@ impl Workbench {
         let note = self.prompt_note.as_ref().map(|(n, _, e)| (n.clone(), *e));
         let go_keys = hint(cx, "plume::GoToRequest");
         let mut go = QuietButton::new("prompt-go", "前往")
-            .primary()
+            .needs_you()
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(i) = this
                     .panes
@@ -2225,15 +2225,23 @@ impl Workbench {
                 .h(px(44.0))
                 .px(px(14.0))
                 .border_t_1()
-                .border_color(hair(t))
-                .bg(color(c.voice_a_wash).opacity(0.55))
+                .border_color(color(c.voice_b).opacity(0.35))
+                .bg(color(c.voice_b_wash))
                 .text_size(px(13.0))
                 .whitespace_nowrap()
                 .child(
                     div()
+                        .flex()
                         .flex_none()
-                        .text_color(color(c.voice_a))
+                        .items_center()
+                        .gap(px(7.0))
+                        .text_color(color(c.voice_b))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .child(plume_kit::status_mark(
+                            t,
+                            Mark::NeedsYou,
+                            SharedString::from(format!("mark-prompt-{}", a.since)),
+                        ))
                         .child("等你"),
                 )
                 .child(div().flex_none().text_color(color(c.ink_muted)).child(who))
@@ -2384,6 +2392,7 @@ impl Workbench {
                     .flex_shrink(1.0),
             )
             .child(div().flex_1())
+            .children(self.render_waiting_pill(cx))
             .child(
                 // 按在佈局切換上不要變成拖動視窗（拖動一開始，放開滑鼠的事件就被系統拿走，點不到）。
                 div()
@@ -2396,6 +2405,53 @@ impl Workbench {
                             }),
                     ),
             )
+    }
+
+    /// 標題列上的「N 等你」：粉色膠囊，點了到最早的請求（和 ⌘↵ 一樣，不代為回答）。
+    fn render_waiting_pill(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = plume_kit::tokens(cx);
+        let pink = color(t.color.voice_b);
+        let waiting = self
+            .panes
+            .iter()
+            .filter(|p| {
+                self.agents
+                    .get(&p.read(cx).session_id().0)
+                    .is_some_and(|a| a.state == AgentState::Blocked)
+            })
+            .count();
+        let since = self.oldest_request(cx).map(|(_, _, a)| a.since)?;
+        Some(
+            div()
+                .id("waiting-pill")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(7.0))
+                .h(px(24.0))
+                .pl(px(6.0))
+                .pr(px(11.0))
+                .rounded(px(12.0))
+                .bg(color(t.color.voice_b_wash))
+                .border_1()
+                .border_color(pink.opacity(0.35))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pink)
+                .cursor_pointer()
+                .hover(move |s| s.border_color(pink))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.go_to_request(&GoToRequest, window, cx)),
+                )
+                .child(plume_kit::status_mark(
+                    t,
+                    Mark::NeedsYou,
+                    SharedString::from(format!("mark-pill-{since}")),
+                ))
+                .child(format!("{waiting} 等你"))
+                .into_any_element(),
+        )
     }
 
     fn render_side(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2413,11 +2469,7 @@ impl Workbench {
             .values()
             .filter(|a| a.state == AgentState::Blocked)
             .count();
-        let summary = if waiting > 0 {
-            format!("{running} 執行中 · {waiting} 等你")
-        } else {
-            format!("{running} 執行中")
-        };
+        let summary = format!("{running} 執行中");
         let mut list = div()
             .id("side-list")
             .flex()
@@ -2439,6 +2491,10 @@ impl Workbench {
                 None => name,
             };
             let mut row = Row::new(("pane-row", i), roman(i + 1), name)
+                .mark(
+                    s.mark,
+                    SharedString::from(format!("mark-side-{}-{}", v.session_id().0, s.since)),
+                )
                 .status(s.word, s.tone)
                 .trail(trail_ticks(self.agents.get(&v.session_id().0), now_ms()));
             if let Some(m) = s.meta {
@@ -2481,14 +2537,20 @@ impl Workbench {
                             .child(
                                 div()
                                     .ml_auto()
+                                    .flex()
                                     .flex_none()
+                                    .gap(px(4.0))
                                     .text_size(px(12.0))
-                                    .text_color(color(if waiting > 0 {
-                                        t.color.voice_a
-                                    } else {
-                                        t.color.ink_soft
-                                    }))
-                                    .child(summary),
+                                    .text_color(color(t.color.ink_soft))
+                                    .child(summary)
+                                    .when(waiting > 0, |d| {
+                                        d.child("·").child(
+                                            div()
+                                                .text_color(color(t.color.voice_b))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(format!("{waiting} 等你")),
+                                        )
+                                    }),
                             ),
                     ),
             )
@@ -2551,6 +2613,13 @@ impl Workbench {
             (true, None) => " · Enter 重新開始".into(),
             _ => String::new(),
         };
+        let status = pane_status(v, agent, false);
+        let needs_you = status.mark == Mark::NeedsYou;
+        let mark = plume_kit::status_mark(
+            t,
+            status.mark,
+            SharedString::from(format!("mark-pane-{}-{}", v.session_id().0, status.since)),
+        );
         let state = match (v.pending, v.exit_code) {
             (true, _) => Some((format!("待續{hint}"), Tone::Pending)),
             (_, Some(0)) => Some((format!("已結束{hint}"), Tone::Quiet)),
@@ -2558,10 +2627,9 @@ impl Workbench {
             // 有代理時：狀態詞與一行說明（等你時是請求的內容）。
             (_, None) => agent.filter(|a| a.state != AgentState::Unknown).map(|_| {
                 // 計劃進度畫在底部的雙線，這裡不重複。
-                let s = pane_status(v, agent, false);
-                match s.meta {
-                    Some(m) => (format!("{} · {m}", s.word), s.tone),
-                    None => (s.word, s.tone),
+                match &status.meta {
+                    Some(m) => (format!("{} · {m}", status.word), status.tone),
+                    None => (status.word.clone(), status.tone),
                 }
             }),
         };
@@ -2613,7 +2681,7 @@ impl Workbench {
                         .child(format!("計劃 {} / {}", p.done, p.total)),
                 )
         });
-        plume_kit::card(t, focused)
+        plume_kit::card_with(t, focused, needs_you)
             .flex()
             .flex_col()
             .flex_1()
@@ -2628,19 +2696,24 @@ impl Workbench {
                 div()
                     .flex()
                     .flex_none()
-                    .items_baseline()
+                    .items_center()
                     .gap(px(8.0))
                     .px(px(12.0))
-                    .pt(px(7.0))
-                    .pb(px(6.0))
+                    .pt(px(6.0))
+                    .pb(px(5.0))
                     .border_b_1()
                     .border_color(hair(t))
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .child(numeral(t, roman(i + 1), 13.0))
+                    .child(mark)
                     .child(
                         div()
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(if needs_you || status.mark == Mark::Done {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
                             .text_size(px(13.0))
                             .text_color(color(if focused {
                                 t.color.ink_body
@@ -3264,6 +3337,11 @@ impl Workbench {
         let light = plume_kit::light(cx);
         let term = self.spawner.theme.name;
         let agents = self.agents.len();
+        let waiting = self
+            .agents
+            .values()
+            .filter(|a| a.state == AgentState::Blocked)
+            .count();
         let daemon = !matches!(self.spawner.backend, Backend::Local(_));
         let ok = daemon && !self.daemon_lost;
         div()
@@ -3301,6 +3379,15 @@ impl Workbench {
                 self.panes.len(),
                 roman(self.focused + 1)
             ))
+            .when(waiting > 0, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_color(color(t.color.voice_b))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{waiting} 等你")),
+                )
+            })
             .children(self.daemon_lost.then(|| {
                 let retry = cx.listener(|this, _, window, cx| {
                     #[cfg(unix)]
@@ -3682,6 +3769,9 @@ fn resumes<'a>(v: &TerminalView, agent: Option<&'a AgentStatus>) -> Option<&'a s
 struct PaneStatus {
     word: String,
     tone: Tone,
+    mark: Mark,
+    /// 進入這個狀態的時刻：等你的外環每次新的請求呼吸三次。
+    since: u64,
     /// 一行說明：活動、等你的內容、計劃與測試進度。
     meta: Option<String>,
     agent: Option<String>,
@@ -3695,9 +3785,11 @@ fn plan_ratio(p: Option<plume_agents::Progress>) -> Option<f32> {
 
 /// 代理狀態優先；沒有代理時看程式本身（待續、執行中、已結束）。
 fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>, with_plan: bool) -> PaneStatus {
-    let plain = |word: String, tone| PaneStatus {
+    let plain = |word: String, tone, mark| PaneStatus {
         word,
         tone,
+        mark,
+        since: 0,
         meta: None,
         agent: None,
     };
@@ -3705,20 +3797,20 @@ fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>, with_plan: bool) -
         (true, _) => {
             return PaneStatus {
                 meta: resumes(v, agent).map(|n| format!("Enter 接回 {n} 的會話")),
-                ..plain("待續".into(), Tone::Pending)
+                ..plain("待續".into(), Tone::Pending, Mark::Pending)
             };
         }
-        (_, Some(0)) => return plain("已結束".into(), Tone::Quiet),
-        (_, Some(c)) => return plain(format!("已結束 {c}"), Tone::Error),
+        (_, Some(0)) => return plain("已結束".into(), Tone::Quiet, Mark::Idle),
+        (_, Some(c)) => return plain(format!("已結束 {c}"), Tone::Error, Mark::Error),
         _ => {}
     }
     let Some(a) = agent else {
-        return plain("執行中".into(), Tone::Quiet);
+        return plain("執行中".into(), Tone::Quiet, Mark::Idle);
     };
     let (word, tone, lead) = match a.state {
         AgentState::Blocked => (
             "等你",
-            Tone::Now,
+            Tone::NeedsYou,
             a.detail.clone().or_else(|| {
                 a.reason.map(|r| {
                     match r {
@@ -3740,7 +3832,7 @@ fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>, with_plan: bool) -
                 (act, _) => act.clone(),
             }
         }),
-        AgentState::Done => ("已完成", Tone::Quiet, None),
+        AgentState::Done => ("做完", Tone::Now, None),
         AgentState::Idle => ("空閒", Tone::Quiet, a.detail.clone()),
         AgentState::Errored => ("出錯", Tone::Error, a.detail.clone()),
         AgentState::Unknown => ("執行中", Tone::Quiet, a.activity.clone()),
@@ -3758,8 +3850,21 @@ fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>, with_plan: bool) -
     PaneStatus {
         word: word.into(),
         tone,
+        mark: agent_mark(a.state),
+        since: a.since,
         meta: (!parts.is_empty()).then(|| parts.join(" · ")),
         agent: a.agent.clone(),
+    }
+}
+
+/// 代理狀態的記號（PRODUCT §4.2）。認不得的狀態不轉：只有確定在做事時才轉動。
+fn agent_mark(state: AgentState) -> Mark {
+    match state {
+        AgentState::Blocked => Mark::NeedsYou,
+        AgentState::Errored => Mark::Error,
+        AgentState::Done => Mark::Done,
+        AgentState::Working => Mark::Working,
+        AgentState::Idle | AgentState::Unknown => Mark::Idle,
     }
 }
 
@@ -3785,6 +3890,17 @@ impl StatsDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_states_map_to_marks() {
+        assert_eq!(agent_mark(AgentState::Blocked), Mark::NeedsYou);
+        assert_eq!(agent_mark(AgentState::Errored), Mark::Error);
+        assert_eq!(agent_mark(AgentState::Done), Mark::Done);
+        assert_eq!(agent_mark(AgentState::Working), Mark::Working);
+        // 認不得的狀態不轉動：只有確定在做事時才轉。
+        assert_eq!(agent_mark(AgentState::Unknown), Mark::Idle);
+        assert_eq!(agent_mark(AgentState::Idle), Mark::Idle);
+    }
 
     #[test]
     fn stats_deltas_never_go_negative() {
