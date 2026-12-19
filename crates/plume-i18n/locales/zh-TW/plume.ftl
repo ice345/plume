@@ -17,8 +17,6 @@ cmd-parallel = 並行執行…
 cmd-broadcast = 廣播…
 cmd-go-to-request = 前往等你的終端
 layout-solo = 單欄
-layout-duet = 並排
-layout-grid = 網格
 cmd-copy = 複製
 cmd-paste = 貼上
 cmd-select-all = 全選
@@ -708,3 +706,11 @@ cmd-new-tab = 新分頁
 cmd-next-tab = 下一個分頁
 cmd-prev-tab = 上一個分頁
 cmd-move-to-new-tab = 把這個終端移到新分頁
+
+## 自由分割
+layout-split = 分割
+cmd-split-right = 左右分割
+cmd-split-down = 上下分割
+cmd-zoom = 放大或還原這個終端
+cmd-arrange-row = 重新排成並排
+cmd-arrange-grid = 重新排成網格

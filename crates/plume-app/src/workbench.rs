@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use plume_agents::{AgentState, AgentStatus, BlockReason};
 use plume_i18n::{t, tr};
 
+use crate::split::{self, Axis};
 use gpui::{
     App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, FontWeight, Global,
     MouseButton, Pixels, SharedString, StyleRefinement, Subscription, Window, actions, div,
@@ -50,6 +51,9 @@ actions!(
         LayoutSolo,
         LayoutDuet,
         LayoutGrid,
+        SplitRight,
+        SplitDown,
+        ToggleZoom,
         CycleLight,
         LightMorning,
         LightAfternoon,
@@ -216,22 +220,34 @@ fn commands(cx: &App) -> Vec<Command> {
             "blocked waiting permission request approve agent 等你 前往",
         ),
         c(
-            "plume::LayoutSolo",
+            "plume::SplitRight",
             "group-layout",
-            "layout-solo",
-            "solo single layout 單欄",
+            "cmd-split-right",
+            "split right vertical side 分割 左右 並排",
+        ),
+        c(
+            "plume::SplitDown",
+            "group-layout",
+            "cmd-split-down",
+            "split down horizontal below 分割 上下",
+        ),
+        c(
+            "plume::ToggleZoom",
+            "group-layout",
+            "cmd-zoom",
+            "zoom maximize solo single 放大 還原 單欄",
         ),
         c(
             "plume::LayoutDuet",
             "group-layout",
-            "layout-duet",
-            "duet split side divisi layout 並排",
+            "cmd-arrange-row",
+            "arrange side by side row layout 排 並排",
         ),
         c(
             "plume::LayoutGrid",
             "group-layout",
-            "layout-grid",
-            "grid tutti layout 網格",
+            "cmd-arrange-grid",
+            "arrange grid tutti layout 排 網格",
         ),
         c("terminal::Copy", "group-edit", "cmd-copy", "copy 複製"),
         c("terminal::Paste", "group-edit", "cmd-paste", "paste 貼上"),
@@ -293,6 +309,7 @@ fn commands(cx: &App) -> Vec<Command> {
     ]
 }
 
+/// 佈局的動作：單欄（放大焦點終端）、排成並排、排成網格。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
     Solo,
@@ -300,32 +317,29 @@ pub enum Layout {
     Grid,
 }
 
-impl Layout {
-    const ALL: [Layout; 3] = [Layout::Solo, Layout::Duet, Layout::Grid];
-
-    fn label(self) -> String {
-        match self {
-            Layout::Solo => t!("layout-solo"),
-            Layout::Duet => t!("layout-duet"),
-            Layout::Grid => t!("layout-grid"),
-        }
-    }
-
-    /// 使用者沒選過時，依面板數決定。
-    fn auto(n: usize) -> Layout {
-        match n {
-            0 | 1 => Layout::Solo,
-            2 => Layout::Duet,
-            _ => Layout::Grid,
-        }
-    }
-}
-
-/// 一個分頁：一組終端（會話 ID）。名稱沒取就用第一個終端的工作區。
+/// 一個分頁：一組終端，自由分割（B7，見 [`crate::split`]）。名稱沒取就用第一個終端的工作區。
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Tab {
     name: Option<String>,
-    sessions: Vec<u64>,
+    root: Option<split::Node>,
+}
+
+impl Tab {
+    fn with(root: Option<split::Node>) -> Tab {
+        Tab { name: None, root }
+    }
+
+    /// 分頁裡的終端，照畫面的閱讀順序。
+    fn sessions(&self) -> Vec<u64> {
+        self.root
+            .as_ref()
+            .map(|r| r.reading_order())
+            .unwrap_or_default()
+    }
+
+    fn contains(&self, s: u64) -> bool {
+        self.root.as_ref().is_some_and(|r| r.contains(s))
+    }
 }
 
 /// 會話跑在哪裡。
@@ -446,10 +460,10 @@ impl Spawner {
     }
 }
 
-/// 拖曳中的分隔條：第 `index` 條（在第 index 與 index+1 欄／列之間）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 拖曳中的分隔條：分割樹裡 `path` 那個節點的第 `index` 條（在第 index 與 index+1 個子節點之間）。
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SplitDrag {
-    rows: bool,
+    path: Vec<usize>,
     index: usize,
 }
 
@@ -490,15 +504,11 @@ pub struct Workbench {
     pane_ids: Vec<u64>,
     /// 側欄收起的工作區。
     collapsed: std::collections::HashSet<std::path::PathBuf>,
-    /// 並排時的另一個面板：上一個焦點。
+    /// 上一個焦點（關掉終端或切回分頁時回到它）。
     partner: usize,
-    layout: Layout,
-    /// 使用者選過佈局就不再自動切換。
-    layout_chosen: bool,
+    /// 單欄：只畫焦點終端（⌘⇧↵ 切換）；分割的樣子留著，還原時回來。
+    zoomed: bool,
     inspector_tab: usize,
-    /// 欄寬、列高的權重；欄數或列數變了就回到平均。
-    col_weights: Vec<f32>,
-    row_weights: Vec<f32>,
     palette: Option<(Entity<Palette>, Subscription)>,
     /// 打開的交接單（M4-04）。
     sheet: Option<(Entity<crate::handoffs::Sheet>, Subscription)>,
@@ -605,7 +615,6 @@ impl Workbench {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| t!("workspace"));
-        let layout = Layout::auto(panes.len());
         for (j, p) in panes.iter().enumerate() {
             p.update(cx, |v, _| v.set_active(j == 0));
             Self::subscribe(p, cx);
@@ -618,11 +627,8 @@ impl Workbench {
             tab: 0,
             pane_ids: Vec::new(),
             collapsed: Default::default(),
-            layout,
-            layout_chosen: false,
+            zoomed: false,
             inspector_tab: 0,
-            col_weights: Vec::new(),
-            row_weights: Vec::new(),
             palette: None,
             sheet: None,
             tutti: None,
@@ -713,6 +719,29 @@ impl Workbench {
         cx.notify();
     }
 
+    /// 焦點落在工作台這一層（不是終端、也不是哪個輸入框）時，還給焦點終端。
+    fn refocus_if_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(unix)]
+        if self.onboarding.is_some() {
+            return;
+        }
+        if !self.focus.is_focused(window)
+            || self.palette.is_some()
+            || self.sheet.is_some()
+            || self.tutti.is_some()
+            || self.panes.is_empty()
+        {
+            return;
+        }
+        let h = self.panes[self.focused.min(self.panes.len() - 1)]
+            .read(cx)
+            .focus_handle(cx);
+        window.focus(&h, cx);
+        if let Some(p) = self.panes.get(self.focused) {
+            p.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// 同一個分頁裡的下一個、上一個終端。
     fn step_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let in_tab = self.tab_panes();
@@ -733,51 +762,41 @@ impl Workbench {
         self.step_pane(-1, window, cx);
     }
 
-    /// 第 i 個面板在不在目前的分頁裡（還沒分到分頁的新面板算在目前的分頁）。
-    fn in_tab(&self, i: usize) -> bool {
-        match self.pane_ids.get(i) {
-            Some(s) => {
-                self.tabs
-                    .get(self.tab)
-                    .is_some_and(|t| t.sessions.contains(s))
-                    || !self.tabs.iter().any(|t| t.sessions.contains(s))
-            }
-            None => true,
-        }
+    /// 會話所在的面板索引（用畫面開始前對齊的 ID；不必讀面板）。
+    fn index_of(&self, session: u64) -> Option<usize> {
+        self.pane_ids.iter().position(|s| *s == session)
     }
 
-    /// 目前分頁裡的面板（索引由小到大）。
+    /// 目前分頁裡的面板，照畫面的閱讀順序（還沒分到分頁的新面板排在最後）。
     fn tab_panes(&self) -> Vec<usize> {
-        (0..self.panes.len()).filter(|&i| self.in_tab(i)).collect()
+        let mut v: Vec<usize> = self
+            .tabs
+            .get(self.tab)
+            .map(|t| t.sessions())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|s| self.index_of(s))
+            .collect();
+        for (i, s) in self.pane_ids.iter().enumerate() {
+            if !self.tabs.iter().any(|t| t.contains(*s)) {
+                v.push(i);
+            }
+        }
+        v
     }
 
-    /// 目前畫出來的面板（索引由小到大）：目前分頁裡，照佈局。
+    /// 目前畫出來的面板：單欄時只有焦點終端，否則是分頁裡的全部。
     fn visible(&self) -> Vec<usize> {
         let in_tab = self.tab_panes();
-        let Some(&first) = in_tab.first() else {
-            return Vec::new();
-        };
-        let focused = if in_tab.contains(&self.focused) {
-            self.focused
-        } else {
-            first
-        };
-        match self.layout {
-            Layout::Solo => vec![focused],
-            Layout::Duet if in_tab.len() > 1 => {
-                let other = if self.partner != focused && in_tab.contains(&self.partner) {
-                    self.partner
-                } else {
-                    let at = in_tab.iter().position(|&i| i == focused).unwrap_or(0);
-                    in_tab[(at + 1) % in_tab.len()]
-                };
-                let mut v = vec![focused, other];
-                v.sort_unstable();
-                v
-            }
-            Layout::Duet => vec![focused],
-            Layout::Grid => in_tab,
+        if self.zoomed {
+            let focused = if in_tab.contains(&self.focused) {
+                Some(self.focused)
+            } else {
+                in_tab.first().copied()
+            };
+            return focused.into_iter().collect();
         }
+        in_tab
     }
 
     /// 分頁與面板對齊（見 [`tidy_tabs`]）。
@@ -792,7 +811,7 @@ impl Workbench {
     }
 
     fn tab_of(&self, session: u64) -> Option<usize> {
-        self.tabs.iter().position(|t| t.sessions.contains(&session))
+        self.tabs.iter().position(|t| t.contains(session))
     }
 
     /// 分頁的名稱：取過的名稱，否則第一個終端的工作區（同名的加上序號）。
@@ -804,7 +823,7 @@ impl Workbench {
             return n.clone();
         }
         let base = |t: &Tab| {
-            t.sessions
+            t.sessions()
                 .first()
                 .and_then(|s| self.workspace_of(*s))
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -835,16 +854,12 @@ impl Workbench {
         let Some(tab) = self.tabs.get(i) else {
             return;
         };
-        let target = tab
-            .sessions
+        let sessions = tab.sessions();
+        let target = sessions
             .iter()
-            .filter_map(|s| self.pane_ids.iter().position(|x| x == s))
+            .filter_map(|s| self.index_of(*s))
             .find(|&j| j == self.partner)
-            .or_else(|| {
-                tab.sessions
-                    .first()
-                    .and_then(|s| self.pane_ids.iter().position(|x| x == s))
-            });
+            .or_else(|| sessions.first().and_then(|s| self.index_of(*s)));
         self.tab = i;
         if let Some(j) = target {
             self.focus_pane(j, window, cx);
@@ -880,49 +895,62 @@ impl Workbench {
         };
         if self
             .tab_of(s)
-            .is_some_and(|t| self.tabs[t].sessions.len() <= 1)
+            .is_some_and(|t| self.tabs[t].sessions().len() <= 1)
         {
             return;
         }
         for t in &mut self.tabs {
-            t.sessions.retain(|x| *x != s);
+            split::remove(&mut t.root, s);
         }
-        self.tabs.push(Tab {
-            name: None,
-            sessions: vec![s],
-        });
+        self.tabs.push(Tab::with(Some(split::Node::Leaf(s))));
         self.tab = self.tabs.len() - 1;
         let i = self.focused;
         self.focus_pane(i, window, cx);
     }
 
-    fn grid_cols(visible: usize) -> usize {
-        (visible as f64).sqrt().ceil().max(1.0) as usize
-    }
-
-    /// 方向鍵移動焦點：在畫出來的面板之間按位置移動；單欄時等同上一個、下一個。
+    /// 方向鍵移動焦點：往那一邊最近的終端；單欄時等同上一個、下一個。
     fn move_focus(&mut self, dx: isize, dy: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout == Layout::Solo {
+        if self.zoomed {
             self.step_pane(if dx + dy > 0 { 1 } else { -1 }, window, cx);
             return;
         }
-        let vis = self.visible();
-        let cols = if self.layout == Layout::Duet {
-            vis.len()
-        } else {
-            Self::grid_cols(vis.len())
-        } as isize;
-        let Some(at) = vis.iter().position(|&i| i == self.focused) else {
+        let Some(&from) = self.pane_ids.get(self.focused) else {
             return;
         };
-        let (r, c) = (at as isize / cols, at as isize % cols);
-        let (r, c) = (r + dy, c + dx);
-        if c < 0 || c >= cols || r < 0 {
-            return;
+        let target = self
+            .tabs
+            .get(self.tab)
+            .and_then(|t| t.root.as_ref())
+            .and_then(|r| split::neighbor(r, from, dx as i32, dy as i32))
+            .and_then(|s| self.index_of(s));
+        if let Some(i) = target {
+            self.focus_pane(i, window, cx);
         }
-        if let Some(&target) = vis.get((r * cols + c) as usize) {
-            self.focus_pane(target, window, cx);
-        }
+    }
+
+    // ---------- 分割 ----------
+
+    /// 分割焦點終端：在它的工作區開一個新終端，放在右邊（`Row`）或下面（`Column`）。
+    fn split_focused(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self
+            .pane_ids
+            .get(self.focused)
+            .and_then(|s| self.workspace_of(*s).map(|p| p.to_path_buf()));
+        self.zoomed = false;
+        self.open_pane_at(cwd, Some(axis), window, cx);
+    }
+
+    fn split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.split_focused(Axis::Row, window, cx);
+    }
+
+    fn split_down(&mut self, _: &SplitDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.split_focused(Axis::Column, window, cx);
+    }
+
+    fn toggle_zoom(&mut self, _: &ToggleZoom, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoomed = !self.zoomed;
+        cx.notify();
     }
 
     // ---------- 面板 ----------
@@ -936,10 +964,21 @@ impl Workbench {
         self.open_pane(cwd, window, cx);
     }
 
-    /// 開一個登入 shell 的終端，放進目前的分頁。
+    /// 開一個登入 shell 的終端，放進目前的分頁（自動找位置）。
     fn open_pane(
         &mut self,
         cwd: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_pane_at(cwd, None, window, cx);
+    }
+
+    /// 開一個登入 shell 的終端，放進目前的分頁：`split` 有值時分割焦點終端，否則自動找位置。
+    fn open_pane_at(
+        &mut self,
+        cwd: Option<std::path::PathBuf>,
+        split: Option<Axis>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -952,13 +991,18 @@ impl Workbench {
             Ok(pane) => {
                 Self::subscribe(&pane, cx);
                 let session = pane.read(cx).session_id().0;
+                let focused = self.pane_ids.get(self.focused).copied();
                 if let Some(t) = self.tabs.get_mut(self.tab) {
-                    t.sessions.push(session);
+                    let placed = match (split, focused, t.root.as_mut()) {
+                        (Some(axis), Some(f), Some(root)) => root.split(f, session, axis),
+                        _ => false,
+                    };
+                    if !placed {
+                        split::auto_insert(&mut t.root, session, focused);
+                    }
                 }
                 self.panes.push(pane);
-                if !self.layout_chosen {
-                    self.layout = Layout::auto(self.tab_panes().len());
-                }
+                self.tidy_tabs(cx);
                 self.focus_pane(self.panes.len() - 1, window, cx);
             }
             Err(e) => log::error!("無法開新終端：{e:#}"),
@@ -983,9 +1027,6 @@ impl Workbench {
             Ok(pane) => {
                 Self::subscribe(&pane, cx);
                 self.panes.push(pane);
-                if !self.layout_chosen {
-                    self.layout = Layout::auto(self.panes.len());
-                }
                 self.focus_pane(self.panes.len() - 1, window, cx);
             }
             Err(e) => {
@@ -1036,7 +1077,7 @@ impl Workbench {
         // 同一個分頁裡還有別的終端：焦點留在這個分頁。
         let same_tab: Vec<u64> = self
             .tab_of(gone)
-            .map(|t| self.tabs[t].sessions.clone())
+            .map(|t| self.tabs[t].sessions())
             .unwrap_or_default()
             .into_iter()
             .filter(|s| *s != gone)
@@ -1046,7 +1087,7 @@ impl Workbench {
             self.pane_ids.remove(i);
         }
         for t in &mut self.tabs {
-            t.sessions.retain(|s| *s != gone);
+            split::remove(&mut t.root, gone);
         }
         let n = self.panes.len();
         let fix = |j: usize| if j > i { j - 1 } else { j.min(n - 1) };
@@ -1060,9 +1101,6 @@ impl Workbench {
         };
         self.partner = fix(self.partner);
         self.focused = next;
-        if !self.layout_chosen {
-            self.layout = Layout::auto(n);
-        }
         self.focus_pane(next, window, cx);
     }
 
@@ -1415,9 +1453,14 @@ impl Workbench {
         }
         match opened[..] {
             [a, b] => {
-                self.layout = Layout::Duet;
-                self.layout_chosen = true;
-                // 並排的另一個是上一個焦點。
+                // 新的分頁，左右各一個。
+                let ids: Vec<u64> = [a, b]
+                    .iter()
+                    .map(|&i| self.panes[i].read(cx).session_id().0)
+                    .collect();
+                self.tabs.push(Tab::with(split::row(&ids)));
+                self.tab = self.tabs.len() - 1;
+                self.zoomed = false;
                 self.focus_pane(b, window, cx);
                 self.focus_pane(a, window, cx);
             }
@@ -1704,9 +1747,6 @@ impl Workbench {
                             Ok(pane) => {
                                 Self::subscribe(&pane, cx);
                                 wb.panes.push(pane);
-                                if !wb.layout_chosen {
-                                    wb.layout = Layout::auto(wb.panes.len());
-                                }
                                 let focused = wb.focused;
                                 for (j, p) in wb.panes.iter().enumerate() {
                                     p.update(cx, |v, _| v.set_active(j == focused));
@@ -1866,9 +1906,6 @@ impl Workbench {
         drop(std::mem::replace(&mut self.panes, panes));
         self.focused = self.focused.min(n - 1);
         self.partner = self.partner.min(n - 1);
-        if !self.layout_chosen {
-            self.layout = Layout::auto(n);
-        }
         for s in old {
             self.plan_from.remove(&s);
             self.notices.forget(s);
@@ -2760,9 +2797,22 @@ impl Workbench {
 
     // ---------- 佈局與光線 ----------
 
+    /// 單欄：放大焦點終端；並排、網格：把目前分頁重新排過（原來的分割不留）。
     fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
-        self.layout = layout;
-        self.layout_chosen = true;
+        match layout {
+            Layout::Solo => self.zoomed = true,
+            Layout::Duet | Layout::Grid => {
+                self.zoomed = false;
+                if let Some(t) = self.tabs.get_mut(self.tab) {
+                    let ids = t.sessions();
+                    t.root = if layout == Layout::Duet {
+                        split::row(&ids)
+                    } else {
+                        split::grid(&ids)
+                    };
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -2795,10 +2845,7 @@ impl Workbench {
     /// 標題列（和工具列合在一起）：工作區、路徑與焦點終端的分支；右邊是佈局。
     fn render_app_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = plume_kit::tokens(cx);
-        let selected = Layout::ALL
-            .iter()
-            .position(|&l| l == self.layout)
-            .unwrap_or(0);
+        let selected = usize::from(!self.zoomed);
         let wb = cx.entity().downgrade();
         let branch = self
             .focused_session(cx)
@@ -2848,10 +2895,13 @@ impl Workbench {
                 div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        Segmented::new("layout", Layout::ALL.map(Layout::label), selected)
+                        Segmented::new("layout", [t!("layout-solo"), t!("layout-split")], selected)
                             .on_select(move |i, _, cx| {
-                                wb.update(cx, |this, cx| this.set_layout(Layout::ALL[i], cx))
-                                    .ok();
+                                wb.update(cx, |this, cx| {
+                                    this.zoomed = i == 0;
+                                    cx.notify();
+                                })
+                                .ok();
                             }),
                     ),
             )
@@ -3179,13 +3229,7 @@ impl Workbench {
                         }
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .w(px(10.0))
-                            .text_size(px(9.0))
-                            .text_color(color(c.ink_soft))
-                            .child(if open { "▾" } else { "▸" }),
-                    )
+                    .child(plume_kit::chevron(open, color(c.ink_soft)))
                     .child(
                         div()
                             .flex_1()
@@ -3353,7 +3397,82 @@ impl Workbench {
                         .child(t!("plan-progress", done = p.done, total = p.total)),
                 )
         });
+        let group = SharedString::from(format!("pane-{session}"));
+        let header_bg = color(t.color.surface_card);
+        let ink = color(t.color.ink_muted);
+        let tool = |id: &'static str, g: plume_kit::Glyph, tip: String| {
+            div()
+                .id((id, session as usize))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.0))
+                .rounded(px(SHAPE.radius_control - 2.0))
+                .cursor_pointer()
+                .hover(|d| d.bg(color(t.color.surface_mist)))
+                .tooltip(move |_, cx| plume_kit::tooltip(tip.clone(), cx))
+                .child(plume_kit::glyph(g, ink))
+        };
+        let zoom_glyph = if self.zoomed {
+            plume_kit::Glyph::Unzoom
+        } else {
+            plume_kit::Glyph::Zoom
+        };
+        let tools = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .pl(px(8.0))
+            .bg(header_bg)
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            // 按在按鈕上不要先把焦點換過去再動作（動作自己會處理焦點）。
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                tool(
+                    "pane-split-right",
+                    plume_kit::Glyph::SplitRight,
+                    t!("cmd-split-right"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus_pane(i, window, cx);
+                    this.split_focused(Axis::Row, window, cx);
+                })),
+            )
+            .child(
+                tool(
+                    "pane-split-down",
+                    plume_kit::Glyph::SplitDown,
+                    t!("cmd-split-down"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus_pane(i, window, cx);
+                    this.split_focused(Axis::Column, window, cx);
+                })),
+            )
+            .child(
+                tool("pane-zoom", zoom_glyph, t!("cmd-zoom")).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.focus_pane(i, window, cx);
+                        this.zoomed = !this.zoomed;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                tool("pane-close", plume_kit::Glyph::Close, t!("cmd-close-pane")).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.focus_pane(i, window, cx);
+                        this.close_pane(&ClosePane, window, cx);
+                    }),
+                ),
+            );
         plume_kit::card_with(t, focused, needs_you)
+            .group(group)
             .flex()
             .flex_col()
             .flex_1()
@@ -3366,6 +3485,7 @@ impl Workbench {
             )
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_none()
                     .items_center()
@@ -3418,7 +3538,9 @@ impl Workbench {
                                 .overflow_hidden()
                                 .text_ellipsis(),
                         )
-                    })),
+                    }))
+                    // 最後畫：蓋在標題文字上面。
+                    .child(tools),
             )
             // 終端自己留邊距：全螢幕的程式（nvim）有自己的底色時，邊距延伸那個顏色，
             // 不會在終端外面留一圈主題的底色。
@@ -3435,21 +3557,18 @@ impl Workbench {
     /// 佈局存在 plumed（JSON）：daemon 重啟或 Plume 重開後恢復。
     #[cfg(unix)]
     fn layout_json(&self) -> String {
-        let mode = match self.layout {
-            Layout::Solo => "solo",
-            Layout::Duet => "duet",
-            Layout::Grid => "grid",
-        };
         let tabs: Vec<serde_json::Value> = self
             .tabs
             .iter()
-            .map(|t| serde_json::json!({ "name": t.name, "sessions": t.sessions }))
+            .map(|t| {
+                serde_json::json!({
+                    "name": t.name,
+                    "tree": t.root.as_ref().map(|r| r.to_json()),
+                })
+            })
             .collect();
         serde_json::json!({
-            "layout": mode,
-            "chosen": self.layout_chosen,
-            "cols": self.col_weights,
-            "rows": self.row_weights,
+            "zoom": self.zoomed,
             "tabs": tabs,
             "tab": self.tab,
         })
@@ -3462,50 +3581,7 @@ impl Workbench {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
             return;
         };
-        let weights = |key: &str| -> Vec<f32> {
-            v[key]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_f64())
-                        .map(|x| x as f32)
-                        .filter(|x| x.is_finite() && *x > 0.0)
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        if v["chosen"].as_bool() == Some(true) {
-            let mode = match v["layout"].as_str() {
-                Some("solo") => Some(Layout::Solo),
-                Some("duet") => Some(Layout::Duet),
-                Some("grid") => Some(Layout::Grid),
-                _ => None,
-            };
-            if let Some(m) = mode {
-                self.layout = m;
-                self.layout_chosen = true;
-            }
-        }
-        self.col_weights = weights("cols");
-        self.row_weights = weights("rows");
-        // 分頁（B6）：不在的會話由 tidy_tabs 拿掉。
-        if let Some(tabs) = v["tabs"].as_array() {
-            let tabs: Vec<Tab> = tabs
-                .iter()
-                .map(|t| Tab {
-                    name: t["name"].as_str().map(String::from),
-                    sessions: t["sessions"]
-                        .as_array()
-                        .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
-                        .unwrap_or_default(),
-                })
-                .filter(|t| !t.sessions.is_empty())
-                .collect();
-            if !tabs.is_empty() {
-                self.tab = (v["tab"].as_u64().unwrap_or(0) as usize).min(tabs.len() - 1);
-                self.tabs = tabs;
-            }
-        }
+        (self.tabs, self.tab, self.zoomed) = parse_layout(&v);
         self.layout_sent = Some(json.to_string());
     }
 
@@ -3525,32 +3601,29 @@ impl Workbench {
         }
     }
 
-    /// 欄或列的權重；數量對不上（佈局或面板數變了）就是平均。
-    fn weights(&self, rows: bool, n: usize) -> Vec<f32> {
-        let w = if rows {
-            &self.row_weights
-        } else {
-            &self.col_weights
-        };
-        if w.len() == n {
-            w.clone()
-        } else {
-            vec![1.0; n]
-        }
-    }
-
-    /// 面板之間的分隔條：拖曳調整比例，雙擊回到平均。
-    fn render_split(&self, rows: bool, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    /// 分隔條：拖曳調整兩邊的比例，雙擊讓這一層平分。
+    fn render_split(
+        &self,
+        axis: Axis,
+        path: &[usize],
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = plume_kit::tokens(cx);
-        let drag = SplitDrag { rows, index };
+        let drag = SplitDrag {
+            path: path.to_vec(),
+            index,
+        };
+        let group = SharedString::from(format!("split-{path:?}-{index}"));
         let line = div()
             .absolute()
             .bg(color(t.color.line_control))
             .invisible()
-            .group_hover("split", |s| s.visible());
+            .group_hover(group.clone(), |s| s.visible());
+        let at = path.to_vec();
         let bar = div()
-            .id(("split", index + if rows { 1000 } else { 0 }))
-            .group("split")
+            .id(group.clone())
+            .group(group)
             .relative()
             .flex_none()
             .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
@@ -3558,119 +3631,150 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                     if ev.click_count == 2 {
-                        if rows {
-                            this.row_weights.clear();
-                        } else {
-                            this.col_weights.clear();
+                        if let Some(split::Node::Split { children, .. }) = this
+                            .tabs
+                            .get_mut(this.tab)
+                            .and_then(|t| t.root.as_mut())
+                            .and_then(|r| r.at_mut(&at))
+                        {
+                            children.iter_mut().for_each(|c| c.0 = 1.0);
                         }
                         cx.notify();
                     }
                 }),
             );
-        if rows {
-            bar.h(px(SPLIT)).w_full().cursor_row_resize().child(
+        match axis {
+            Axis::Column => bar.h(px(SPLIT)).w_full().cursor_row_resize().child(
                 line.left_0()
                     .right_0()
                     .top(px(SPLIT / 2.0 - 0.5))
                     .h(px(1.0)),
-            )
-        } else {
-            bar.w(px(SPLIT)).h_full().cursor_col_resize().child(
+            ),
+            Axis::Row => bar.w(px(SPLIT)).h_full().cursor_col_resize().child(
                 line.top_0()
                     .bottom_0()
                     .left(px(SPLIT / 2.0 - 0.5))
                     .w(px(1.0)),
-            )
+            ),
         }
     }
 
+    /// 拖分隔條：每一層分割都收得到，只有路徑對得上的那一層照游標重新分配。
     fn on_split_drag(
         &mut self,
+        path: &[usize],
         ev: &DragMoveEvent<SplitDrag>,
-        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let drag = *ev.drag(cx);
-        let vis = self.visible().len();
-        let cols = match self.layout {
-            Layout::Grid => Self::grid_cols(vis),
-            _ => vis.max(1),
+        let drag = ev.drag(cx).clone();
+        if drag.path != path {
+            return;
+        }
+        let Some(split::Node::Split { axis, children }) = self
+            .tabs
+            .get_mut(self.tab)
+            .and_then(|t| t.root.as_mut())
+            .and_then(|r| r.at_mut(path))
+        else {
+            return;
         };
-        let n = if drag.rows {
-            vis.div_ceil(cols).max(1)
-        } else {
-            cols
-        };
-        let mut w = self.weights(drag.rows, n);
+        let mut w: Vec<f32> = children.iter().map(|c| c.0).collect();
         let b = ev.bounds;
         let f = |p: Pixels| f32::from(p);
-        if drag.rows {
-            drag_split(
-                &mut w,
-                drag.index,
-                f(b.origin.y),
-                f(b.size.height),
-                f(ev.event.position.y),
-                MIN_PANE_H,
-            );
-            self.row_weights = w;
-        } else {
-            drag_split(
+        match axis {
+            Axis::Row => drag_split(
                 &mut w,
                 drag.index,
                 f(b.origin.x),
                 f(b.size.width),
                 f(ev.event.position.x),
                 MIN_PANE_W,
-            );
-            self.col_weights = w;
+            ),
+            Axis::Column => drag_split(
+                &mut w,
+                drag.index,
+                f(b.origin.y),
+                f(b.size.height),
+                f(ev.event.position.y),
+                MIN_PANE_H,
+            ),
+        }
+        for (c, x) in children.iter_mut().zip(w) {
+            c.0 = x;
         }
         cx.notify();
     }
 
+    /// 畫分割樹的一個節點：葉子是面板，分割是一列（或一欄）子節點，中間夾著分隔條。
+    fn render_node(
+        &self,
+        node: &split::Node,
+        path: &mut Vec<usize>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        match node {
+            split::Node::Leaf(s) => match self.index_of(*s) {
+                Some(i) => div()
+                    .flex()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.render_pane(i, cx))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+            split::Node::Split { axis, children } => {
+                let here = path.clone();
+                let mut d = div()
+                    .id(SharedString::from(format!("node-{here:?}")))
+                    .flex()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .on_drag_move(
+                        cx.listener(move |this, ev, _, cx| this.on_split_drag(&here, ev, cx)),
+                    );
+                if *axis == Axis::Column {
+                    d = d.flex_col();
+                }
+                for (k, (w, child)) in children.iter().enumerate() {
+                    if k > 0 {
+                        d = d.child(self.render_split(*axis, path, k - 1, cx));
+                    }
+                    path.push(k);
+                    let cell = div()
+                        .flex()
+                        .flex_basis(px(0.0))
+                        .flex_grow(*w)
+                        .min_w_0()
+                        .min_h_0()
+                        .child(self.render_node(child, path, cx));
+                    path.pop();
+                    d = d.child(cell);
+                }
+                d.into_any_element()
+            }
+        }
+    }
+
     fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let vis = self.visible();
-        let cols = match self.layout {
-            Layout::Grid => Self::grid_cols(vis.len()),
-            _ => vis.len().max(1),
-        };
-        let n_rows = vis.len().div_ceil(cols).max(1);
-        let col_w = self.weights(false, cols);
-        let row_w = self.weights(true, n_rows);
-        let mut rows = div()
-            .id("stage-grid")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .on_drag_move(cx.listener(Self::on_split_drag));
-        for (r, chunk) in vis.chunks(cols).enumerate() {
-            if r > 0 {
-                rows = rows.child(self.render_split(true, r - 1, cx));
-            }
-            let mut row = div()
-                .flex()
-                .flex_basis(px(0.0))
-                .flex_grow(row_w[r])
-                .min_h_0();
-            for (c, &weight) in col_w.iter().enumerate() {
-                if c > 0 {
-                    row = row.child(self.render_split(false, c - 1, cx));
-                }
-                // 最後一列不滿：補空位，面板寬度和上面一致。
-                let cell = div()
+        let body = match (
+            self.zoomed,
+            self.tabs.get(self.tab).and_then(|t| t.root.as_ref()),
+        ) {
+            (false, Some(root)) => self.render_node(root, &mut Vec::new(), cx),
+            _ => match vis.first() {
+                Some(&i) => div()
                     .flex()
-                    .flex_basis(px(0.0))
-                    .flex_grow(weight)
+                    .size_full()
                     .min_w_0()
-                    .min_h_0();
-                row = row.child(match chunk.get(c) {
-                    Some(&i) => cell.child(self.render_pane(i, cx)),
-                    None => cell,
-                });
-            }
-            rows = rows.child(row);
-        }
+                    .min_h_0()
+                    .child(self.render_pane(i, cx))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+        };
         div()
             .flex()
             .flex_col()
@@ -3680,7 +3784,7 @@ impl Workbench {
             .p(px(10.0))
             .pt(px(4.0))
             .child(self.render_tabs(cx))
-            .child(rows)
+            .child(div().flex().flex_1().min_h_0().child(body))
     }
 
     /// 分頁列：名稱、終端數、有人等你時的粉點；「+」開新分頁。
@@ -3695,7 +3799,7 @@ impl Workbench {
             .mb(px(6.0));
         for (i, tab) in self.tabs.iter().enumerate() {
             let on = i == self.tab;
-            let waiting = tab.sessions.iter().any(|s| {
+            let waiting = tab.sessions().iter().any(|s| {
                 self.agents
                     .get(s)
                     .is_some_and(|a| a.state == AgentState::Blocked)
@@ -3731,7 +3835,7 @@ impl Workbench {
                             .text_size(px(11.0))
                             .text_color(color(c.ink_soft))
                             .font_weight(FontWeight::NORMAL)
-                            .child(tab.sessions.len().to_string()),
+                            .child(tab.sessions().len().to_string()),
                     )
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.select_tab(i, window, cx)),
@@ -4384,6 +4488,12 @@ impl Render for Workbench {
             .text_size(px(14.0))
             .text_color(color(t.color.ink_body))
             .track_focus(&self.focus)
+            // 點在分隔條、標題列、側欄的空白處：GPUI 會把焦點給這一層（它可以拿焦點），
+            // 終端就收不到鍵盤了。放開滑鼠時還給焦點終端（有浮層時不動，浮層自己管焦點）。
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.refocus_if_lost(window, cx)),
+            )
             .on_action(cx.listener(Self::next_pane))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
@@ -4399,6 +4509,9 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &LayoutSolo, _, cx| this.set_layout(Layout::Solo, cx)))
             .on_action(cx.listener(|this, _: &LayoutDuet, _, cx| this.set_layout(Layout::Duet, cx)))
             .on_action(cx.listener(|this, _: &LayoutGrid, _, cx| this.set_layout(Layout::Grid, cx)))
+            .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::toggle_zoom))
             .on_action(cx.listener(Self::cycle_light))
             .on_action(
                 cx.listener(|this, _: &LightMorning, _, cx| this.choose_light(Light::Morning, cx)),
@@ -4511,24 +4624,30 @@ fn now_ms() -> u64 {
 const TRAIL_WINDOW_MS: u64 = 10 * 60 * 1000;
 
 /// 代理的工具呼叫 → 側欄軌跡上的刻度（最近 10 分鐘；最新且 15 秒內的是藍色）。
-/// 分頁與面板對齊：拿掉已經不在的會話、沒有分頁的會話放進目前的分頁、空的分頁拿掉（至少留一個）；
-/// 焦點終端在別的分頁時切過去。
+/// 分頁與面板對齊：拿掉已經不在（或重複）的會話、沒有分頁的會話自動放進目前的分頁、
+/// 空的分頁拿掉（至少留一個）；焦點終端在別的分頁時切過去。
 fn tidy_tabs(tabs: &mut Vec<Tab>, tab: &mut usize, live: &[u64], focused: Option<u64>) {
+    let mut seen = std::collections::HashSet::new();
     for t in tabs.iter_mut() {
-        t.sessions.retain(|s| live.contains(s));
+        for s in t.sessions() {
+            if !live.contains(&s) || !seen.insert(s) {
+                split::remove(&mut t.root, s);
+            }
+        }
     }
     if tabs.is_empty() {
         tabs.push(Tab::default());
     }
     *tab = (*tab).min(tabs.len() - 1);
     for &s in live {
-        if !tabs.iter().any(|t| t.sessions.contains(&s)) {
-            tabs[*tab].sessions.push(s);
+        if !tabs.iter().any(|t| t.contains(s)) {
+            let prefer = focused.filter(|f| tabs[*tab].contains(*f));
+            split::auto_insert(&mut tabs[*tab].root, s, prefer);
         }
     }
     let mut i = 0;
     while i < tabs.len() && tabs.len() > 1 {
-        if tabs[i].sessions.is_empty() {
+        if tabs[i].root.is_none() {
             tabs.remove(i);
             if *tab > i || *tab == tabs.len() {
                 *tab = tab.saturating_sub(1);
@@ -4538,11 +4657,55 @@ fn tidy_tabs(tabs: &mut Vec<Tab>, tab: &mut usize, live: &[u64], focused: Option
         }
     }
     if let Some(s) = focused
-        && !tabs[*tab].sessions.contains(&s)
-        && let Some(t) = tabs.iter().position(|t| t.sessions.contains(&s))
+        && !tabs[*tab].contains(s)
+        && let Some(t) = tabs.iter().position(|t| t.contains(s))
     {
         *tab = t;
     }
+}
+
+/// 讀回 plumed 存的佈局：分頁與各自的分割樹、目前的分頁、單欄。
+/// 舊的格式也讀得懂：B6 的分頁只有 `sessions`（兩個以下並排，多的排成網格）；
+/// Alpha 沒有分頁（全部由 [`tidy_tabs`] 放進第一個分頁），`layout = "solo"` 是單欄。
+#[cfg(unix)]
+fn parse_layout(v: &serde_json::Value) -> (Vec<Tab>, usize, bool) {
+    let old_mode = if v["chosen"].as_bool() == Some(true) {
+        v["layout"].as_str()
+    } else {
+        None
+    };
+    let zoomed = v["zoom"].as_bool().unwrap_or(old_mode == Some("solo"));
+    let tabs: Vec<Tab> = v["tabs"]
+        .as_array()
+        .map(|tabs| {
+            tabs.iter()
+                .map(|t| {
+                    let root = split::Node::from_json(&t["tree"]).or_else(|| {
+                        let ids: Vec<u64> = t["sessions"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(|x| x.as_u64())
+                            .collect();
+                        if old_mode == Some("duet") {
+                            split::row(&ids)
+                        } else {
+                            split::grid(&ids)
+                        }
+                    });
+                    Tab {
+                        name: t["name"].as_str().map(String::from),
+                        root,
+                    }
+                })
+                .filter(|t| t.root.is_some())
+                .collect()
+        })
+        .unwrap_or_default();
+    if tabs.is_empty() {
+        return (vec![Tab::default()], 0, zoomed);
+    }
+    let tab = (v["tab"].as_u64().unwrap_or(0) as usize).min(tabs.len() - 1);
+    (tabs, tab, zoomed)
 }
 
 fn trail_ticks(agent: Option<&AgentStatus>, now: u64) -> Vec<plume_kit::Tick> {
@@ -4697,10 +4860,7 @@ mod tests {
     use super::*;
 
     fn tab(sessions: &[u64]) -> Tab {
-        Tab {
-            name: None,
-            sessions: sessions.to_vec(),
-        }
+        Tab::with(split::row(sessions))
     }
 
     /// 分頁對齊：關掉的拿掉、新的進目前的分頁、空的分頁拿掉、焦點在別的分頁時跟過去。
@@ -4804,13 +4964,43 @@ mod tests {
         assert!((px[1] - 220.0).abs() < 0.5, "{px:?}");
     }
 
+    /// 讀回存的佈局：新的分割樹、B6 只有 sessions 的分頁、Alpha 沒有分頁。
+    #[cfg(unix)]
     #[test]
-    fn auto_layout_follows_pane_count() {
-        assert_eq!(Layout::auto(1), Layout::Solo);
-        assert_eq!(Layout::auto(2), Layout::Duet);
-        assert_eq!(Layout::auto(5), Layout::Grid);
-        assert_eq!(Workbench::grid_cols(8), 3);
-        assert_eq!(Workbench::grid_cols(4), 2);
-        assert_eq!(Workbench::grid_cols(1), 1);
+    fn saved_layouts_load() {
+        let tree = split::Node::Split {
+            axis: Axis::Row,
+            children: vec![(3.0, split::Node::Leaf(1)), (1.0, split::Node::Leaf(2))],
+        };
+        let v = serde_json::json!({
+            "zoom": true,
+            "tab": 1,
+            "tabs": [
+                { "name": null, "tree": tree.to_json() },
+                { "name": "伺服器", "tree": { "leaf": 3 } },
+                { "name": "空的", "tree": null },
+            ],
+        });
+        let (tabs, tab, zoomed) = parse_layout(&v);
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].root, Some(tree));
+        assert_eq!(tabs[1].name.as_deref(), Some("伺服器"));
+        assert_eq!((tab, zoomed), (1, true));
+
+        // B6：分頁只有 sessions；兩個以下並排，多的排成網格。
+        let v = serde_json::json!({
+            "layout": "grid", "chosen": true, "tab": 9,
+            "tabs": [{ "name": null, "sessions": [1, 2, 3, 4] }, { "name": null, "sessions": [5, 6] }],
+        });
+        let (tabs, tab, zoomed) = parse_layout(&v);
+        assert_eq!(tabs[0].root, split::grid(&[1, 2, 3, 4]));
+        assert_eq!(tabs[1].root, split::row(&[5, 6]));
+        assert_eq!((tab, zoomed), (1, false));
+
+        // Alpha：沒有分頁，單欄。
+        let v = serde_json::json!({ "layout": "solo", "chosen": true, "cols": [1.0, 2.0] });
+        let (tabs, tab, zoomed) = parse_layout(&v);
+        assert_eq!(tabs, vec![Tab::default()]);
+        assert_eq!((tab, zoomed), (0, true));
     }
 }

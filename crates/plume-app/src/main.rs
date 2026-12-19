@@ -33,6 +33,7 @@ mod notify;
 #[cfg(unix)]
 mod remote;
 mod sound;
+mod split;
 mod tutti;
 #[cfg(unix)]
 mod welcome;
@@ -197,6 +198,9 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-enter", "handoff::Send"),
     ("escape", "handoff::Dismiss"),
     ("cmd-t", "plume::NewPane"),
+    ("cmd-d", "plume::SplitRight"),
+    ("cmd-shift-d", "plume::SplitDown"),
+    ("cmd-shift-enter", "plume::ToggleZoom"),
     ("cmd-shift-]", "plume::NextTab"),
     ("cmd-shift-[", "plume::PrevTab"),
     ("cmd-w", "plume::ClosePane"),

@@ -17,8 +17,6 @@ cmd-parallel = Run in Parallel…
 cmd-broadcast = Broadcast…
 cmd-go-to-request = Go to the Terminal That Needs You
 layout-solo = Solo
-layout-duet = Side by Side
-layout-grid = Grid
 cmd-copy = Copy
 cmd-paste = Paste
 cmd-select-all = Select All
@@ -759,3 +757,11 @@ cmd-new-tab = New tab
 cmd-next-tab = Next tab
 cmd-prev-tab = Previous tab
 cmd-move-to-new-tab = Move terminal to new tab
+
+## 自由分割
+layout-split = Split
+cmd-split-right = Split right
+cmd-split-down = Split down
+cmd-zoom = Zoom or restore terminal
+cmd-arrange-row = Arrange side by side
+cmd-arrange-grid = Arrange in a grid

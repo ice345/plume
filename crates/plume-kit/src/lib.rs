@@ -327,6 +327,127 @@ pub fn heading(t: &UiTokens, text: impl Into<SharedString>, size: f32) -> Div {
     title(t, text, (size - 2.0).max(13.0))
 }
 
+/// 滑過按鈕時的小提示（一行字，卡片底色、細框）。
+pub struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(SHAPE.radius_control))
+            .bg(color(t.color.surface_card))
+            .border_1()
+            .border_color(color(t.color.line_hair))
+            .text_size(px(12.0))
+            .text_color(color(t.color.ink_body))
+            .child(self.0.clone())
+    }
+}
+
+pub fn tooltip(text: impl Into<SharedString>, cx: &mut App) -> gpui::AnyView {
+    cx.new(|_| Tip(text.into())).into()
+}
+
+/// 面板標題上的小圖示（12×12 的細線，自己畫，不靠字型）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    /// 左右分割：方框中間一條直線。
+    SplitRight,
+    /// 上下分割：方框中間一條橫線。
+    SplitDown,
+    /// 放大：往兩個角落的折角。
+    Zoom,
+    /// 還原：往中間的折角。
+    Unzoom,
+    /// 關閉：×。
+    Close,
+}
+
+pub fn glyph(g: Glyph, ink: gpui::Hsla) -> impl IntoElement {
+    div().size(px(12.0)).flex_none().child(
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let o = bounds.origin;
+                let p = |x: f32, y: f32| o + point(px(x), px(y));
+                let mut lines: Vec<Vec<(f32, f32)>> = Vec::new();
+                let frame = vec![
+                    (1.5, 1.5),
+                    (10.5, 1.5),
+                    (10.5, 10.5),
+                    (1.5, 10.5),
+                    (1.5, 1.5),
+                ];
+                match g {
+                    Glyph::SplitRight => {
+                        lines.push(frame);
+                        lines.push(vec![(6.0, 1.5), (6.0, 10.5)]);
+                    }
+                    Glyph::SplitDown => {
+                        lines.push(frame);
+                        lines.push(vec![(1.5, 6.0), (10.5, 6.0)]);
+                    }
+                    Glyph::Zoom => {
+                        lines.push(vec![(1.5, 5.0), (1.5, 1.5), (5.0, 1.5)]);
+                        lines.push(vec![(7.0, 10.5), (10.5, 10.5), (10.5, 7.0)]);
+                    }
+                    Glyph::Unzoom => {
+                        lines.push(vec![(5.0, 1.5), (5.0, 5.0), (1.5, 5.0)]);
+                        lines.push(vec![(7.0, 10.5), (7.0, 7.0), (10.5, 7.0)]);
+                    }
+                    Glyph::Close => {
+                        lines.push(vec![(2.5, 2.5), (9.5, 9.5)]);
+                        lines.push(vec![(9.5, 2.5), (2.5, 9.5)]);
+                    }
+                }
+                for l in lines {
+                    let mut b = gpui::PathBuilder::stroke(px(1.2));
+                    for (k, &(x, y)) in l.iter().enumerate() {
+                        if k == 0 {
+                            b.move_to(p(x, y));
+                        } else {
+                            b.line_to(p(x, y));
+                        }
+                    }
+                    if let Ok(path) = b.build() {
+                        window.paint_path(path, ink);
+                    }
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
+/// 收起／展開的箭頭：10×10 的細折線，展開時朝下、收起時朝右。字型裡的 ▾ ▸ 在小字級下只剩一點，所以自己畫。
+pub fn chevron(open: bool, ink: gpui::Hsla) -> impl IntoElement {
+    div().size(px(10.0)).flex_none().child(
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let o = bounds.origin;
+                let p = |x: f32, y: f32| o + point(px(x), px(y));
+                let mut b = gpui::PathBuilder::stroke(px(1.4));
+                if open {
+                    b.move_to(p(2.0, 3.5));
+                    b.line_to(p(5.0, 6.5));
+                    b.line_to(p(8.0, 3.5));
+                } else {
+                    b.move_to(p(3.5, 2.0));
+                    b.line_to(p(6.5, 5.0));
+                    b.line_to(p(3.5, 8.0));
+                }
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, ink);
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
 /// 等寬的小字：路徑、分支、指令。
 pub fn mono(t: &UiTokens, text: impl Into<SharedString>) -> Div {
     div()
@@ -962,9 +1083,11 @@ impl RenderOnce for Row {
             .rounded(px(SHAPE.radius_control))
             .cursor_pointer()
             .child(
+                // VIII 是最寬的序號：放得下，不換行。
                 numeral(t, self.index, 13.0)
-                    .w(px(18.0))
+                    .w(px(26.0))
                     .flex_none()
+                    .whitespace_nowrap()
                     .pt(px(1.0)),
             )
             .child(

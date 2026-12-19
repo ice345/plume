@@ -281,7 +281,6 @@ impl Settings {
     fn items(&mut self, cx: &mut Context<Self>) -> Vec<Item> {
         use Category::*;
         let t = plume_kit::tokens(cx);
-        let c = t.color;
         let light = plume_kit::light(cx);
         let mut items = Vec::new();
 
@@ -375,19 +374,14 @@ impl Settings {
             "font family typeface 字體 字型",
             div()
                 .flex()
-                .items_center()
-                .gap(px(10.0))
+                .flex_col()
+                .gap(px(4.0))
                 .child(
+                    // 欄位自己有框與底色；外面只給寬度，不讓說明擠窄。
                     div()
-                        .w(px(220.0))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .border_1()
-                        .border_color(color(c.line_control))
-                        .rounded(px(SHAPE.radius_control))
-                        .bg(color(c.surface_paper))
+                        .w(px(260.0))
+                        .flex_none()
                         .font_family(fonts::MONO)
-                        .text_size(px(12.0))
                         .child(self.family.clone()),
                 )
                 .child(note(t, t!("font-family-note"))),
@@ -830,18 +824,7 @@ impl Render for Settings {
                     .items_center()
                     .gap(px(12.0))
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .w(px(260.0))
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .border_1()
-                            .border_color(color(c.line_control))
-                            .rounded(px(SHAPE.radius_control))
-                            .bg(color(c.surface_card))
-                            .text_size(px(13.0))
-                            .child(self.search.clone()),
-                    ),
+                    .child(div().w(px(260.0)).flex_none().child(self.search.clone())),
             )
             .child(
                 div()
@@ -985,8 +968,11 @@ fn action_label(action: &str) -> String {
         "plume::ShowWelcome" => "cmd-welcome",
         "plume::ShowLicenses" => "cmd-licenses",
         "plume::LayoutSolo" => "layout-solo",
-        "plume::LayoutDuet" => "layout-duet",
-        "plume::LayoutGrid" => "layout-grid",
+        "plume::LayoutDuet" => "cmd-arrange-row",
+        "plume::LayoutGrid" => "cmd-arrange-grid",
+        "plume::SplitRight" => "cmd-split-right",
+        "plume::SplitDown" => "cmd-split-down",
+        "plume::ToggleZoom" => "cmd-zoom",
         "plume::CycleLight" => "keys-cycle-light",
         "plume::LightMorning" => "light-morning",
         "plume::LightAfternoon" => "light-afternoon",

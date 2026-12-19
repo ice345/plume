@@ -494,7 +494,7 @@ impl Onboarding {
             .child(div().flex_1().min_w_0().child(rows))
             .child(
                 div()
-                    .w(px(260.0))
+                    .w(px(340.0))
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -562,6 +562,8 @@ impl Onboarding {
         let a = theme.ansi;
         div()
             .p(px(12.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
             .rounded(px(SHAPE.radius_panel))
             .border_1()
             .border_color(color(t.color.line_hair))
@@ -1008,11 +1010,18 @@ fn swatches(t: &UiTokens, f: &Found) -> AnyElement {
                 .text_size(px(11.0))
                 .child("Aa"),
         )
+        // 一般 8 色一行、亮色 8 色一行（終端調色盤本來的分法；也比較窄）。
         .child(
             div()
                 .flex()
+                .flex_col()
                 .gap(px(2.0))
-                .children(theme.ansi.iter().map(|c| chip(*c))),
+                .children(theme.ansi.chunks(8).map(|row| {
+                    div()
+                        .flex()
+                        .gap(px(2.0))
+                        .children(row.iter().map(|c| chip(*c)))
+                })),
         )
         .when_some(f.theme.clone(), |d, name| {
             d.child(
