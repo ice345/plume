@@ -276,14 +276,10 @@ fn scope(action: &str) -> &'static str {
     }
 }
 
-/// 合併預設與使用者的鍵位並綁定；回傳寫錯的項目。
-///
-/// 同一個按鍵在不同範圍可以綁不同動作（終端的 ⌘C 與輸入框的 ⌘C）。使用者的鍵位覆蓋同範圍、
-/// 同按鍵的預設；空字串取消這個按鍵在所有範圍的預設。
-pub(crate) fn bind_keys(
-    cx: &mut App,
+/// 合併預設與使用者的鍵位：(範圍, 按鍵, 動作名稱)，照範圍、按鍵排序。設定視窗的鍵盤分類也用它。
+pub(crate) fn key_bindings(
     user: &std::collections::BTreeMap<String, String>,
-) -> Vec<String> {
+) -> Vec<(&'static str, String, String)> {
     let mut map: std::collections::BTreeMap<(&'static str, String), String> = DEFAULT_KEYS
         .iter()
         .chain(plume_kit::field::KEYS)
@@ -296,10 +292,21 @@ pub(crate) fn bind_keys(
             map.insert((scope(action), keys.clone()), action.clone());
         }
     }
+    map.into_iter().map(|((s, k), a)| (s, k, a)).collect()
+}
+
+/// 合併預設與使用者的鍵位並綁定；回傳寫錯的項目。
+///
+/// 同一個按鍵在不同範圍可以綁不同動作（終端的 ⌘C 與輸入框的 ⌘C）。使用者的鍵位覆蓋同範圍、
+/// 同按鍵的預設；空字串取消這個按鍵在所有範圍的預設。
+pub(crate) fn bind_keys(
+    cx: &mut App,
+    user: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     let mut bindings = Vec::new();
     let mut hints = std::collections::HashMap::new();
-    for ((context, keys), name) in map {
+    for (context, keys, name) in key_bindings(user) {
         let Ok(action) = cx.build_action(&name, None) else {
             warnings.push(plume_i18n::t!(
                 "keys-unknown-action",

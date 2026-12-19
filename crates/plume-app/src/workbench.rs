@@ -448,7 +448,12 @@ pub struct Workbench {
     tutti: Option<(Entity<crate::tutti::Tutti>, Subscription)>,
     /// 打開的設定（M5-02）。
     #[cfg(unix)]
-    settings: Option<(Entity<crate::settings::Settings>, Subscription)>,
+    /// 設定視窗（⌘,）：開著時再按一次只把它拿到前面。
+    settings: Option<(
+        gpui::WindowHandle<crate::settings::Settings>,
+        Entity<crate::settings::Settings>,
+        Subscription,
+    )>,
     /// 首次啟動引導（詳情欄的「開始」分頁）。
     #[cfg(unix)]
     welcome: Option<crate::welcome::Guide>,
@@ -458,7 +463,7 @@ pub struct Workbench {
     runs: std::collections::BTreeMap<u64, plume_handoff::Run>,
     /// 等使用者確認清掉的並行執行（還沒採用任何一個）。
     confirm_clean: Option<u64>,
-    /// `PLUME_SHOW=handoffs|sheet|review|preview|parallel|tutti|settings|welcome|welcome-agents`：
+    /// `PLUME_SHOW=handoffs|sheet|review|preview|parallel|tutti|settings|settings-分類|welcome|welcome-agents`：
     /// 打開時切到「交接」分頁、打開交接單、打開審閱的交接單並預覽全文、打開並行執行、打開廣播、
     /// 打開設定、打開引導、打開引導並按「並排打開」（截圖與端到端測試用，不必送按鍵）。
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -809,41 +814,73 @@ impl Workbench {
         }
     }
 
-    /// 打開設定（⌘,）。
+    /// 打開設定視窗（⌘,）；已經開著就拿到前面。
     #[cfg(unix)]
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::settings::{Settings, SettingsEvent};
-        self.sheet = None;
-        self.tutti = None;
-        let config = self.config.clone();
-        let settings = cx.new(|cx| Settings::new(config, cx));
-        let sub = cx.subscribe_in(
-            &settings,
-            window,
-            |this, _, ev: &SettingsEvent, window, cx| match ev {
-                SettingsEvent::Changed => {
-                    this.config_stamp = Self::config_stamp();
-                    this.reload_config(cx);
-                }
-                SettingsEvent::Dismiss => this.close_settings(window, cx),
-            },
-        );
-        window.focus(&settings.focus_handle(cx), cx);
-        self.settings = Some((settings, sub));
-        cx.notify();
-    }
-
-    #[cfg(unix)]
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.take().is_some() {
-            let h = self.panes[self.focused].read(cx).focus_handle(cx);
-            window.focus(&h, cx);
-            // 在設定裡可能讓 Plume 認得了代理：引導重新檢查。
-            if self.welcome.is_some() {
-                self.recheck_welcome(cx);
+    fn open_settings(
+        &mut self,
+        category: Option<crate::settings::Category>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::settings::{Category, Settings, SettingsEvent};
+        if let Some((handle, entity, _)) = &self.settings
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            if let Some(cat) = category {
+                entity.update(cx, |s, cx| s.show(cat, cx));
             }
-            cx.notify();
+            return;
         }
+        let config = self.config.clone();
+        let daemon = match &self.spawner.backend {
+            Backend::Daemon(r) => Some(r.daemon_pid()),
+            Backend::Local(_) => None,
+        };
+        let category = category.unwrap_or(Category::General);
+        let bounds = gpui::Bounds::centered(None, gpui::size(px(860.0), px(600.0)), cx);
+        let opened = cx.open_window(
+            gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(t!("settings-title").into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui::point(px(14.0), px(14.0))),
+                }),
+                window_min_size: Some(gpui::size(px(640.0), px(420.0))),
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| Settings::new(config, daemon, category, window, cx)),
+        );
+        cx.spawn(async move |this, cx| {
+            let handle = match opened.await {
+                Ok(h) => h,
+                Err(e) => {
+                    log::warn!("無法打開設定視窗：{e:#}");
+                    return;
+                }
+            };
+            let Ok(entity) = handle.update(cx, |_, _, cx| cx.entity()) else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                let sub = cx.subscribe(&entity, |this, _, ev: &SettingsEvent, cx| match ev {
+                    SettingsEvent::Changed => {
+                        this.config_stamp = Self::config_stamp();
+                        this.reload_config(cx);
+                    }
+                    // 在設定裡可能讓 Plume 認得了代理：引導重新檢查。
+                    SettingsEvent::Acted => {
+                        if this.welcome.is_some() {
+                            this.recheck_welcome(cx);
+                        }
+                    }
+                });
+                this.settings = Some((handle, entity, sub));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 打開首次啟動引導（第一次連上 plumed 時、命令面板的「開始使用」）。
@@ -1131,7 +1168,15 @@ impl Workbench {
             Some("handoffs") => self.inspector_tab = 1,
             Some("parallel") => self.open_sheet(crate::handoffs::Prefill::parallel(), window, cx),
             Some("tutti") => self.open_tutti(window, cx),
-            Some("settings") => self.open_settings(window, cx),
+            Some("settings") => self.open_settings(None, cx),
+            // settings-terminal 之類：打開那個分類（截圖用）。
+            Some(other)
+                if let Some(cat) = other
+                    .strip_prefix("settings-")
+                    .and_then(crate::settings::Category::from_slug) =>
+            {
+                self.open_settings(Some(cat), cx)
+            }
             Some("welcome") => self.start_welcome(cx),
             // 檢查完代理就「並排打開」（端到端測試用，不必送點擊）。
             Some("welcome-agents") => {
@@ -1418,6 +1463,10 @@ impl Workbench {
             .collect();
         self.storage = r.storage().map(Into::into);
         self.spawner.backend = Backend::Daemon(r.clone());
+        if let Some((_, s, _)) = &self.settings {
+            let pid = r.daemon_pid();
+            s.update(cx, |s, cx| s.set_daemon(Some(pid), cx));
+        }
         let mut list = r.list().unwrap_or_else(|e| {
             log::error!("無法列出會話：{e:#}");
             Vec::new()
@@ -1602,7 +1651,7 @@ impl Workbench {
         }
         self.config = new;
         #[cfg(unix)]
-        if let Some((s, _)) = &self.settings {
+        if let Some((_, s, _)) = &self.settings {
             let config = self.config.clone();
             s.update(cx, |s, cx| s.set_config(config, cx));
         }
@@ -2226,12 +2275,10 @@ impl Workbench {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let what = a.detail.clone().unwrap_or_else(|| {
-            match a.reason {
-                Some(BlockReason::Question) => t!("reason-question"),
-                Some(BlockReason::Login) => t!("reason-login"),
-                _ => t!("reason-permission-long"),
-            }
+        let what = a.detail.clone().unwrap_or_else(|| match a.reason {
+            Some(BlockReason::Question) => t!("reason-question"),
+            Some(BlockReason::Login) => t!("reason-login"),
+            _ => t!("reason-permission-long"),
         });
         let permission = a.reason == Some(BlockReason::Permission) && a.request.is_some();
         let request = a.request.clone().unwrap_or_default();
@@ -3325,18 +3372,6 @@ impl Workbench {
             .child(body)
     }
 
-    #[cfg(unix)]
-    fn settings_overlay(&self) -> Option<gpui::AnyElement> {
-        self.settings
-            .as_ref()
-            .map(|(s, _)| overlay("overlay-settings", s.clone()).into_any_element())
-    }
-
-    #[cfg(not(unix))]
-    fn settings_overlay(&self) -> Option<gpui::AnyElement> {
-        None
-    }
-
     /// 「開始」分頁的內容（引導開著、選了那一頁時）。
     #[cfg(unix)]
     fn render_welcome(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -3694,11 +3729,11 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|this, _: &OpenBroadcast, w, cx| this.open_tutti(w, cx)))
             .on_action(cx.listener(Self::show_licenses))
-            .on_action(cx.listener(|this, _: &OpenSettings, w, cx| {
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 #[cfg(unix)]
-                this.open_settings(w, cx);
+                this.open_settings(None, cx);
                 #[cfg(not(unix))]
-                let _ = (this, w, cx);
+                let _ = (this, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| {
                 #[cfg(unix)]
@@ -3730,7 +3765,6 @@ impl Render for Workbench {
                     .as_ref()
                     .map(|(s, _)| overlay("overlay-tutti", s.clone())),
             )
-            .children(self.settings_overlay())
             .children(
                 self.palette
                     .as_ref()
