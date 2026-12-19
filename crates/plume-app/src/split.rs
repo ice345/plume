@@ -6,6 +6,8 @@
 //! - 只剩一個子節點的分割收起來（關掉一個終端，旁邊的接手它的空間）；
 //! - 這裡只有資料與計算，不碰 GPUI，方便測試。
 
+// 佈局存在 plumed（只有 unix 有），JSON 只在那裡用。
+#[cfg(unix)]
 use serde_json::{Value, json};
 
 /// 排列方向：`Row` 左右（⌘D），`Column` 上下（⌘⇧D）。
@@ -199,7 +201,7 @@ impl Node {
     }
 
     /// 存進 plumed 的佈局 JSON（只有 unix 有 plumed）。
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg(unix)]
     pub fn to_json(&self) -> Value {
         match self {
             Node::Leaf(s) => json!({ "leaf": s }),
@@ -214,7 +216,7 @@ impl Node {
     }
 
     /// 讀回 [`Node::to_json`] 存的樹；看不懂的部分略過（整棵都看不懂就是 None）。
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg(unix)]
     pub fn from_json(v: &Value) -> Option<Node> {
         if let Some(s) = v["leaf"].as_u64() {
             return Some(Node::Leaf(s));
@@ -550,6 +552,7 @@ mod tests {
     }
 
     /// 存進 JSON 再讀回來一樣；看不懂的節點略過。
+    #[cfg(unix)]
     #[test]
     fn json_round_trip() {
         let t = Node::Split {
