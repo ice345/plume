@@ -26,7 +26,7 @@ use gpui::{
     MouseButton, Pixels, SharedString, StyleRefinement, Subscription, Window, actions, div,
     prelude::*, px,
 };
-use plume_kit::plume_theme::{Light, fonts};
+use plume_kit::plume_theme::{Light, SHAPE, fonts};
 use plume_kit::{
     Command, Mark, Palette, PaletteEvent, QuietButton, Row, Segmented, Tabs, Tone, color, hair,
     numeral, roman,
@@ -63,7 +63,11 @@ actions!(
         ShowLicenses,
         OpenSettings,
         ShowWelcome,
-        ShowOnboarding
+        ShowOnboarding,
+        NewTab,
+        NextTab,
+        PrevTab,
+        MoveToNewTab
     ]
 );
 
@@ -156,6 +160,30 @@ fn commands(cx: &App) -> Vec<Command> {
             "group-terminal",
             "cmd-prev-pane",
             "previous focus 上一個",
+        ),
+        c(
+            "plume::NewTab",
+            "group-terminal",
+            "cmd-new-tab",
+            "new tab 新分頁 分頁",
+        ),
+        c(
+            "plume::NextTab",
+            "group-terminal",
+            "cmd-next-tab",
+            "next tab 下一個分頁",
+        ),
+        c(
+            "plume::PrevTab",
+            "group-terminal",
+            "cmd-prev-tab",
+            "previous tab 上一個分頁",
+        ),
+        c(
+            "plume::MoveToNewTab",
+            "group-terminal",
+            "cmd-move-to-new-tab",
+            "move tab split 移到新分頁 分頁",
         ),
         c(
             "plume::OpenHandoff",
@@ -293,6 +321,13 @@ impl Layout {
     }
 }
 
+/// 一個分頁：一組終端（會話 ID）。名稱沒取就用第一個終端的工作區。
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Tab {
+    name: Option<String>,
+    sessions: Vec<u64>,
+}
+
 /// 會話跑在哪裡。
 pub enum Backend {
     /// 在 GUI 程序裡（量測、找不到 plumed 時）：關掉 Plume，會話跟著結束。
@@ -321,6 +356,8 @@ pub struct Spawner {
     pub theme_follows_light: bool,
     pub theme: TerminalTheme,
     pub next_id: u64,
+    /// 每個會話開在哪個資料夾（側欄把終端分到工作區用；倉庫的根由 plumed 的 git 摘要補上）。
+    pub cwds: HashMap<u64, std::path::PathBuf>,
 }
 
 impl Spawner {
@@ -329,6 +366,7 @@ impl Spawner {
         spec: Spawn,
         cx: &mut Context<Workbench>,
     ) -> anyhow::Result<Entity<TerminalView>> {
+        let cwd = spec.cwd.clone();
         let handle = match &self.backend {
             Backend::Local(opts) => {
                 let id = SessionId(self.next_id);
@@ -341,6 +379,9 @@ impl Spawner {
                 r.attach(id)?
             }
         };
+        if let Some(cwd) = cwd {
+            self.cwds.insert(handle.id.0, cwd);
+        }
         Ok(self.view(handle, None, false, cx))
     }
 
@@ -355,6 +396,9 @@ impl Spawner {
             anyhow::bail!(t!("err-no-daemon"));
         };
         let handle = r.attach(info.id)?;
+        if let Some(cwd) = &info.cwd {
+            self.cwds.insert(info.id, cwd.clone());
+        }
         Ok(self.view(handle, info.exit_code, info.pending, cx))
     }
 
@@ -439,6 +483,13 @@ fn drag_split(weights: &mut [f32], index: usize, origin: f32, extent: f32, pos: 
 pub struct Workbench {
     pub panes: Vec<Entity<TerminalView>>,
     pub focused: usize,
+    /// 分頁（B6）：每個終端在剛好一個分頁裡；畫面只畫目前分頁的終端。
+    tabs: Vec<Tab>,
+    tab: usize,
+    /// 每個面板的會話 ID（畫面開始前對齊；沒有 cx 時用）。
+    pane_ids: Vec<u64>,
+    /// 側欄收起的工作區。
+    collapsed: std::collections::HashSet<std::path::PathBuf>,
     /// 並排時的另一個面板：上一個焦點。
     partner: usize,
     layout: Layout,
@@ -563,6 +614,10 @@ impl Workbench {
             partner: if panes.len() > 1 { 1 } else { 0 },
             panes,
             focused: 0,
+            tabs: vec![Tab::default()],
+            tab: 0,
+            pane_ids: Vec::new(),
+            collapsed: Default::default(),
             layout,
             layout_chosen: false,
             inspector_tab: 0,
@@ -633,6 +688,11 @@ impl Workbench {
     pub fn focus_pane(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.focused;
         let i = i % self.panes.len();
+        // 焦點換到別的分頁的終端：跟著切過去。
+        let session = self.panes[i].read(cx).session_id().0;
+        if let Some(t) = self.tab_of(session) {
+            self.tab = t;
+        }
         if i != before {
             self.partner = before;
         }
@@ -653,33 +713,187 @@ impl Workbench {
         cx.notify();
     }
 
+    /// 同一個分頁裡的下一個、上一個終端。
+    fn step_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let in_tab = self.tab_panes();
+        if in_tab.is_empty() {
+            return;
+        }
+        let at = in_tab.iter().position(|&i| i == self.focused).unwrap_or(0) as isize;
+        let n = in_tab.len() as isize;
+        let j = in_tab[((at + step).rem_euclid(n)) as usize];
+        self.focus_pane(j, window, cx);
+    }
+
     fn next_pane(&mut self, _: &NextPane, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_pane(self.focused + 1, window, cx);
+        self.step_pane(1, window, cx);
     }
 
     fn prev_pane(&mut self, _: &PrevPane, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.panes.len();
-        self.focus_pane(self.focused + n - 1, window, cx);
+        self.step_pane(-1, window, cx);
     }
 
-    /// 目前畫出來的面板（索引由小到大）。
+    /// 第 i 個面板在不在目前的分頁裡（還沒分到分頁的新面板算在目前的分頁）。
+    fn in_tab(&self, i: usize) -> bool {
+        match self.pane_ids.get(i) {
+            Some(s) => {
+                self.tabs
+                    .get(self.tab)
+                    .is_some_and(|t| t.sessions.contains(s))
+                    || !self.tabs.iter().any(|t| t.sessions.contains(s))
+            }
+            None => true,
+        }
+    }
+
+    /// 目前分頁裡的面板（索引由小到大）。
+    fn tab_panes(&self) -> Vec<usize> {
+        (0..self.panes.len()).filter(|&i| self.in_tab(i)).collect()
+    }
+
+    /// 目前畫出來的面板（索引由小到大）：目前分頁裡，照佈局。
     fn visible(&self) -> Vec<usize> {
-        let n = self.panes.len();
+        let in_tab = self.tab_panes();
+        let Some(&first) = in_tab.first() else {
+            return Vec::new();
+        };
+        let focused = if in_tab.contains(&self.focused) {
+            self.focused
+        } else {
+            first
+        };
         match self.layout {
-            Layout::Solo => vec![self.focused],
-            Layout::Duet if n > 1 => {
-                let other = if self.partner != self.focused && self.partner < n {
+            Layout::Solo => vec![focused],
+            Layout::Duet if in_tab.len() > 1 => {
+                let other = if self.partner != focused && in_tab.contains(&self.partner) {
                     self.partner
                 } else {
-                    (self.focused + 1) % n
+                    let at = in_tab.iter().position(|&i| i == focused).unwrap_or(0);
+                    in_tab[(at + 1) % in_tab.len()]
                 };
-                let mut v = vec![self.focused, other];
+                let mut v = vec![focused, other];
                 v.sort_unstable();
                 v
             }
-            Layout::Duet => vec![self.focused],
-            Layout::Grid => (0..n).collect(),
+            Layout::Duet => vec![focused],
+            Layout::Grid => in_tab,
         }
+    }
+
+    /// 分頁與面板對齊（見 [`tidy_tabs`]）。
+    fn tidy_tabs(&mut self, cx: &App) {
+        self.pane_ids = self
+            .panes
+            .iter()
+            .map(|p| p.read(cx).session_id().0)
+            .collect();
+        let focused = self.pane_ids.get(self.focused).copied();
+        tidy_tabs(&mut self.tabs, &mut self.tab, &self.pane_ids, focused);
+    }
+
+    fn tab_of(&self, session: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.sessions.contains(&session))
+    }
+
+    /// 分頁的名稱：取過的名稱，否則第一個終端的工作區（同名的加上序號）。
+    fn tab_name(&self, i: usize) -> String {
+        let Some(tab) = self.tabs.get(i) else {
+            return String::new();
+        };
+        if let Some(n) = &tab.name {
+            return n.clone();
+        }
+        let base = |t: &Tab| {
+            t.sessions
+                .first()
+                .and_then(|s| self.workspace_of(*s))
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| t!("terminal"))
+        };
+        let name = base(tab);
+        let same = self.tabs[..i]
+            .iter()
+            .filter(|t| t.name.is_none() && base(t) == name)
+            .count();
+        if same == 0 {
+            name
+        } else {
+            format!("{name} {}", same + 1)
+        }
+    }
+
+    /// 終端所在的工作區：倉庫的根（plumed 的 git 摘要），否則開的資料夾。
+    fn workspace_of(&self, session: u64) -> Option<&std::path::Path> {
+        self.git_info
+            .get(&session)
+            .map(|g| g.root.as_path())
+            .or_else(|| self.spawner.cwds.get(&session).map(|p| p.as_path()))
+    }
+
+    /// 切到第 i 個分頁：焦點到它上次的焦點（或第一個終端）。
+    fn select_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(i) else {
+            return;
+        };
+        let target = tab
+            .sessions
+            .iter()
+            .filter_map(|s| self.pane_ids.iter().position(|x| x == s))
+            .find(|&j| j == self.partner)
+            .or_else(|| {
+                tab.sessions
+                    .first()
+                    .and_then(|s| self.pane_ids.iter().position(|x| x == s))
+            });
+        self.tab = i;
+        if let Some(j) = target {
+            self.focus_pane(j, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.tabs.len();
+        self.select_tab((self.tab + 1) % n, window, cx);
+    }
+
+    fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.tabs.len();
+        self.select_tab((self.tab + n - 1) % n, window, cx);
+    }
+
+    /// 新分頁：開一個終端放進去（在焦點終端的工作區）。
+    fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self
+            .pane_ids
+            .get(self.focused)
+            .and_then(|s| self.workspace_of(*s).map(|p| p.to_path_buf()));
+        self.tabs.push(Tab::default());
+        self.tab = self.tabs.len() - 1;
+        self.open_pane(cwd, window, cx);
+    }
+
+    /// 焦點終端搬到一個新分頁。
+    fn move_to_new_tab(&mut self, _: &MoveToNewTab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&s) = self.pane_ids.get(self.focused) else {
+            return;
+        };
+        if self
+            .tab_of(s)
+            .is_some_and(|t| self.tabs[t].sessions.len() <= 1)
+        {
+            return;
+        }
+        for t in &mut self.tabs {
+            t.sessions.retain(|x| *x != s);
+        }
+        self.tabs.push(Tab {
+            name: None,
+            sessions: vec![s],
+        });
+        self.tab = self.tabs.len() - 1;
+        let i = self.focused;
+        self.focus_pane(i, window, cx);
     }
 
     fn grid_cols(visible: usize) -> usize {
@@ -689,9 +903,7 @@ impl Workbench {
     /// 方向鍵移動焦點：在畫出來的面板之間按位置移動；單欄時等同上一個、下一個。
     fn move_focus(&mut self, dx: isize, dy: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.layout == Layout::Solo {
-            let n = self.panes.len() as isize;
-            let step = if dx + dy > 0 { 1 } else { n - 1 };
-            self.focus_pane((self.focused as isize + step) as usize, window, cx);
+            self.step_pane(if dx + dy > 0 { 1 } else { -1 }, window, cx);
             return;
         }
         let vis = self.visible();
@@ -716,17 +928,36 @@ impl Workbench {
     // ---------- 面板 ----------
 
     fn new_pane(&mut self, _: &NewPane, window: &mut Window, cx: &mut Context<Self>) {
+        // 在焦點終端的工作區開（沒有就是打開 Plume 的資料夾）。
+        let cwd = self
+            .pane_ids
+            .get(self.focused)
+            .and_then(|s| self.workspace_of(*s).map(|p| p.to_path_buf()));
+        self.open_pane(cwd, window, cx);
+    }
+
+    /// 開一個登入 shell 的終端，放進目前的分頁。
+    fn open_pane(
+        &mut self,
+        cwd: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let spec = Spawn::login_shell();
-        let spec = match std::env::current_dir() {
-            Ok(d) => spec.cwd(d),
-            Err(_) => spec,
+        let spec = match cwd.or_else(|| std::env::current_dir().ok()) {
+            Some(d) => spec.cwd(d),
+            None => spec,
         };
         match self.spawner.spawn(spec, cx) {
             Ok(pane) => {
                 Self::subscribe(&pane, cx);
+                let session = pane.read(cx).session_id().0;
+                if let Some(t) = self.tabs.get_mut(self.tab) {
+                    t.sessions.push(session);
+                }
                 self.panes.push(pane);
                 if !self.layout_chosen {
-                    self.layout = Layout::auto(self.panes.len());
+                    self.layout = Layout::auto(self.tab_panes().len());
                 }
                 self.focus_pane(self.panes.len() - 1, window, cx);
             }
@@ -801,11 +1032,29 @@ impl Workbench {
             cx.quit();
             return;
         }
+        let gone = self.panes[i].read(cx).session_id().0;
+        // 同一個分頁裡還有別的終端：焦點留在這個分頁。
+        let same_tab: Vec<u64> = self
+            .tab_of(gone)
+            .map(|t| self.tabs[t].sessions.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| *s != gone)
+            .collect();
         self.panes.remove(i);
+        if i < self.pane_ids.len() {
+            self.pane_ids.remove(i);
+        }
+        for t in &mut self.tabs {
+            t.sessions.retain(|s| *s != gone);
+        }
         let n = self.panes.len();
         let fix = |j: usize| if j > i { j - 1 } else { j.min(n - 1) };
-        let next = if self.partner != i {
+        let in_same = |j: usize| self.pane_ids.get(j).is_some_and(|s| same_tab.contains(s));
+        let next = if self.partner != i && (same_tab.is_empty() || in_same(fix(self.partner))) {
             fix(self.partner)
+        } else if let Some(j) = (0..n).find(|&j| in_same(j)) {
+            j
         } else {
             i.min(n - 1)
         };
@@ -1771,6 +2020,7 @@ impl Workbench {
             let config = self.config.clone();
             s.update(cx, |s, cx| s.set_config(config, cx));
         }
+        #[cfg(unix)]
         if let Some((o, _)) = &self.onboarding {
             let config = self.config.clone();
             o.update(cx, |o, cx| o.set_config(config, cx));
@@ -2654,8 +2904,201 @@ impl Workbench {
         )
     }
 
+    /// 一個終端在側欄的那一列。
+    fn side_row(&self, i: usize, indent: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let v = self.panes[i].read(cx);
+        let name: SharedString = if v.title.is_empty() {
+            t!("terminal").into()
+        } else {
+            v.title.clone()
+        };
+        let s = pane_status(v, self.agents.get(&v.session_id().0), true);
+        let name = match s.agent {
+            Some(a) => format!("{a} · {name}").into(),
+            None => name,
+        };
+        let mut row = Row::new(("pane-row", i), roman(i + 1), name)
+            .mark(
+                s.mark,
+                SharedString::from(format!("mark-side-{}-{}", v.session_id().0, s.since)),
+            )
+            .status(s.word, s.tone)
+            .trail(trail_ticks(self.agents.get(&v.session_id().0), now_ms()));
+        if let Some(m) = s.meta {
+            row = row.meta(m);
+        }
+        div()
+            .when(indent, |d| d.pl(px(12.0)))
+            .child(
+                row.current(i == self.focused).on_click(
+                    cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// 收件匣：所有等你的請求，最急的在上面（等最久的先）。點一下前往；權限請求可以直接允許、拒絕。
+    fn render_inbox(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = plume_kit::tokens(cx);
+        let c = t.color;
+        let mut waiting: Vec<(usize, u64, AgentStatus)> = self
+            .panes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let s = p.read(cx).session_id().0;
+                self.agents
+                    .get(&s)
+                    .filter(|a| a.state == AgentState::Blocked)
+                    .map(|a| (i, s, a.clone()))
+            })
+            .collect();
+        if waiting.is_empty() {
+            return None;
+        }
+        waiting.sort_by_key(|(_, _, a)| a.since);
+        let mut list = div().flex().flex_col().gap(px(2.0));
+        for (i, session, a) in waiting {
+            let who = a.agent.clone().unwrap_or_else(|| t!("terminal"));
+            let what = a.detail.clone().unwrap_or_else(|| match a.reason {
+                Some(BlockReason::Question) => t!("reason-question"),
+                Some(BlockReason::Login) => t!("reason-login"),
+                _ => t!("reason-permission-long"),
+            });
+            let place = self
+                .workspace_of(session)
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let request = (a.reason == Some(BlockReason::Permission))
+                .then(|| a.request.clone())
+                .flatten();
+            let busy = request.is_some() && self.answering == request;
+            list = list.child(
+                div()
+                    .id(("inbox", session))
+                    .group("inbox-row")
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(SHAPE.radius_control))
+                    .border_l_3()
+                    .border_color(color(c.voice_b))
+                    .bg(color(c.voice_b_wash))
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(plume_kit::status_mark(
+                                t,
+                                Mark::NeedsYou,
+                                SharedString::from(format!("mark-inbox-{session}-{}", a.since)),
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color(c.ink_body))
+                                    .child(who),
+                            )
+                            .children(place.map(|p| {
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.0))
+                                    .text_color(color(c.ink_soft))
+                                    .child(p)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .pl(px(20.0))
+                            .text_size(px(12.0))
+                            .text_color(color(c.ink_muted))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(what),
+                    )
+                    .children(request.map(|req| {
+                        let (allow, deny) = (req.clone(), req);
+                        div()
+                            .pl(px(20.0))
+                            .flex()
+                            .gap(px(6.0))
+                            .child(
+                                QuietButton::new(("inbox-allow", session), t!("prompt-allow"))
+                                    .small()
+                                    .needs_you()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.answer_request(allow.clone(), true, cx)
+                                    })),
+                            )
+                            .child(
+                                QuietButton::new(("inbox-deny", session), t!("prompt-deny"))
+                                    .small()
+                                    .ghost()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.answer_request(deny.clone(), false, cx)
+                                    })),
+                            )
+                    })),
+            );
+        }
+        let n = self
+            .agents
+            .values()
+            .filter(|a| a.state == AgentState::Blocked)
+            .count();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .pb(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(8.0))
+                        .child(plume_kit::eyebrow(t, t!("inbox")))
+                        .child(plume_kit::badge(t, n, true)),
+                )
+                .child(list)
+                .into_any_element(),
+        )
+    }
+
+    /// 最急的狀態（工作區、機器的彙總）。
+    fn worst_mark(&self, panes: &[usize], cx: &App) -> Mark {
+        panes
+            .iter()
+            .map(|&i| {
+                let v = self.panes[i].read(cx);
+                pane_status(v, self.agents.get(&v.session_id().0), false).mark
+            })
+            .max_by_key(|m| m.urgency())
+            .unwrap_or(Mark::Idle)
+    }
+
     fn render_side(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = plume_kit::tokens(cx);
+        let c = t.color;
         let running = self
             .panes
             .iter()
@@ -2664,47 +3107,123 @@ impl Workbench {
                 v.exit_code.is_none() && !v.pending
             })
             .count();
-        let waiting = self
-            .agents
-            .values()
-            .filter(|a| a.state == AgentState::Blocked)
-            .count();
         let summary = t!("running-count", n = running);
-        let mut list = div()
+
+        // 工作區：照第一次出現的順序；找不到資料夾的放在最後的「其他」。
+        let mut groups: Vec<(Option<std::path::PathBuf>, Vec<usize>)> = Vec::new();
+        for i in 0..self.panes.len() {
+            let s = self.panes[i].read(cx).session_id().0;
+            let key = self.workspace_of(s).map(|p| p.to_path_buf());
+            match groups.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, v)) => v.push(i),
+                None => groups.push((key, vec![i])),
+            }
+        }
+        groups.sort_by_key(|(k, _)| k.is_none());
+
+        let mut tree = div().flex().flex_col().gap(px(1.0));
+        // 機器（遠端在 1.0；現在只有這台）。
+        let all: Vec<usize> = (0..self.panes.len()).collect();
+        tree = tree.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .pt(px(4.0))
+                .pb(px(4.0))
+                .child(plume_kit::status_mark(
+                    t,
+                    self.worst_mark(&all, cx),
+                    "mark-machine",
+                ))
+                .child(plume_kit::eyebrow(t, t!("this-mac")))
+                .child(
+                    div()
+                        .ml_auto()
+                        .text_size(px(11.0))
+                        .text_color(color(c.ink_soft))
+                        .child(summary),
+                ),
+        );
+        for (key, panes) in groups {
+            let name = key
+                .as_ref()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| t!("other"));
+            let open = key.as_ref().is_none_or(|k| !self.collapsed.contains(k));
+            let mark = self.worst_mark(&panes, cx);
+            let id = SharedString::from(format!(
+                "ws-{}",
+                key.as_ref()
+                    .map(|k| k.display().to_string())
+                    .unwrap_or_default()
+            ));
+            let toggle = key.clone();
+            tree = tree.child(
+                div()
+                    .id(id.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(SHAPE.radius_control))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(color(c.surface_card)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(k) = &toggle
+                            && !this.collapsed.remove(k)
+                        {
+                            this.collapsed.insert(k.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(10.0))
+                            .text_size(px(9.0))
+                            .text_color(color(c.ink_soft))
+                            .child(if open { "▾" } else { "▸" }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(c.ink_body))
+                            .child(name),
+                    )
+                    .when(!open, |d| {
+                        d.child(plume_kit::status_mark(
+                            t,
+                            mark,
+                            SharedString::from(format!("{id}-mark")),
+                        ))
+                    })
+                    .child(plume_kit::badge(t, panes.len(), false)),
+            );
+            if open {
+                for i in panes {
+                    tree = tree.child(self.side_row(i, true, cx));
+                }
+            }
+        }
+
+        let list = div()
             .id("side-list")
             .flex()
             .flex_col()
-            .gap(px(1.0))
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
-        for (i, p) in self.panes.iter().enumerate() {
-            let v = p.read(cx);
-            let name: SharedString = if v.title.is_empty() {
-                t!("terminal").into()
-            } else {
-                v.title.clone()
-            };
-            let s = pane_status(v, self.agents.get(&v.session_id().0), true);
-            let name = match s.agent {
-                Some(a) => format!("{a} · {name}").into(),
-                None => name,
-            };
-            let mut row = Row::new(("pane-row", i), roman(i + 1), name)
-                .mark(
-                    s.mark,
-                    SharedString::from(format!("mark-side-{}-{}", v.session_id().0, s.since)),
-                )
-                .status(s.word, s.tone)
-                .trail(trail_ticks(self.agents.get(&v.session_id().0), now_ms()));
-            if let Some(m) = s.meta {
-                row = row.meta(m);
-            }
-            list =
-                list.child(row.current(i == self.focused).on_click(
-                    cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
-                ));
-        }
+            .overflow_y_scroll()
+            .pt(px(12.0))
+            .children(self.render_inbox(cx))
+            .child(div().px(px(0.0)).child(tree));
         let new_keys = hint(cx, "plume::NewPane");
         div()
             .flex()
@@ -2714,57 +3233,6 @@ impl Workbench {
             .min_h_0()
             .border_r_1()
             .border_color(hair(t))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .px(px(16.0))
-                    .pt(px(14.0))
-                    .pb(px(10.0))
-                    .child(plume_kit::eyebrow(t, t!("workspace")))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(8.0))
-                            .child(
-                                plume_kit::title(t, self.workspace.clone(), 15.0)
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis(),
-                            )
-                            .child(
-                                div()
-                                    .ml_auto()
-                                    .flex()
-                                    .flex_none()
-                                    .gap(px(4.0))
-                                    .text_size(px(12.0))
-                                    .text_color(color(t.color.ink_soft))
-                                    .child(summary)
-                                    .when(waiting > 0, |d| {
-                                        d.child("·").child(
-                                            div()
-                                                .text_color(color(t.color.voice_b))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(t!("needs-you-count", n = waiting)),
-                                        )
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(16.0))
-                    .pt(px(6.0))
-                    .pb(px(4.0))
-                    .child(plume_kit::eyebrow(t, t!("terminal")))
-                    .child(plume_kit::badge(t, self.panes.len(), false)),
-            )
             .child(
                 div()
                     .flex()
@@ -2972,11 +3440,18 @@ impl Workbench {
             Layout::Duet => "duet",
             Layout::Grid => "grid",
         };
+        let tabs: Vec<serde_json::Value> = self
+            .tabs
+            .iter()
+            .map(|t| serde_json::json!({ "name": t.name, "sessions": t.sessions }))
+            .collect();
         serde_json::json!({
             "layout": mode,
             "chosen": self.layout_chosen,
             "cols": self.col_weights,
             "rows": self.row_weights,
+            "tabs": tabs,
+            "tab": self.tab,
         })
         .to_string()
     }
@@ -3013,6 +3488,24 @@ impl Workbench {
         }
         self.col_weights = weights("cols");
         self.row_weights = weights("rows");
+        // 分頁（B6）：不在的會話由 tidy_tabs 拿掉。
+        if let Some(tabs) = v["tabs"].as_array() {
+            let tabs: Vec<Tab> = tabs
+                .iter()
+                .map(|t| Tab {
+                    name: t["name"].as_str().map(String::from),
+                    sessions: t["sessions"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+                        .unwrap_or_default(),
+                })
+                .filter(|t| !t.sessions.is_empty())
+                .collect();
+            if !tabs.is_empty() {
+                self.tab = (v["tab"].as_u64().unwrap_or(0) as usize).min(tabs.len() - 1);
+                self.tabs = tabs;
+            }
+        }
         self.layout_sent = Some(json.to_string());
     }
 
@@ -3185,7 +3678,81 @@ impl Workbench {
             .min_w_0()
             .min_h_0()
             .p(px(10.0))
+            .pt(px(4.0))
+            .child(self.render_tabs(cx))
             .child(rows)
+    }
+
+    /// 分頁列：名稱、終端數、有人等你時的粉點；「+」開新分頁。
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = plume_kit::tokens(cx);
+        let c = t.color;
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .h(px(30.0))
+            .mb(px(6.0));
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let on = i == self.tab;
+            let waiting = tab.sessions.iter().any(|s| {
+                self.agents
+                    .get(s)
+                    .is_some_and(|a| a.state == AgentState::Blocked)
+            });
+            bar = bar.child(
+                div()
+                    .id(("tab", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .h(px(26.0))
+                    .rounded(px(SHAPE.radius_control))
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .when(on, |d| {
+                        d.bg(color(c.surface_card))
+                            .border_1()
+                            .border_color(color(c.line_hair))
+                            .text_color(color(c.ink_body))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!on, |d| {
+                        d.text_color(color(c.ink_muted))
+                            .hover(|d| d.text_color(color(c.ink_body)))
+                    })
+                    .when(waiting, |d| {
+                        d.child(div().size(px(6.0)).rounded_full().bg(color(c.voice_b)))
+                    })
+                    .child(self.tab_name(i))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(color(c.ink_soft))
+                            .font_weight(FontWeight::NORMAL)
+                            .child(tab.sessions.len().to_string()),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.select_tab(i, window, cx)),
+                    ),
+            );
+        }
+        bar.child(
+            div()
+                .id("tab-new")
+                .px(px(8.0))
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .rounded(px(SHAPE.radius_control))
+                .cursor_pointer()
+                .text_size(px(14.0))
+                .text_color(color(c.ink_soft))
+                .hover(|d| d.text_color(color(c.ink_body)))
+                .child("+")
+                .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
+        )
     }
 
     // ---------- 變更（M4-02） ----------
@@ -3801,6 +4368,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames += 1;
+        self.tidy_tabs(cx);
         self.tick(cx);
         self.sync_changes(cx);
         if self.bench.is_some() {
@@ -3817,6 +4385,10 @@ impl Render for Workbench {
             .text_color(color(t.color.ink_body))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::next_pane))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::prev_tab))
+            .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::move_to_new_tab))
             .on_action(cx.listener(Self::prev_pane))
             .on_action(cx.listener(|this, _: &FocusLeft, w, cx| this.move_focus(-1, 0, w, cx)))
             .on_action(cx.listener(|this, _: &FocusRight, w, cx| this.move_focus(1, 0, w, cx)))
@@ -3939,6 +4511,40 @@ fn now_ms() -> u64 {
 const TRAIL_WINDOW_MS: u64 = 10 * 60 * 1000;
 
 /// 代理的工具呼叫 → 側欄軌跡上的刻度（最近 10 分鐘；最新且 15 秒內的是藍色）。
+/// 分頁與面板對齊：拿掉已經不在的會話、沒有分頁的會話放進目前的分頁、空的分頁拿掉（至少留一個）；
+/// 焦點終端在別的分頁時切過去。
+fn tidy_tabs(tabs: &mut Vec<Tab>, tab: &mut usize, live: &[u64], focused: Option<u64>) {
+    for t in tabs.iter_mut() {
+        t.sessions.retain(|s| live.contains(s));
+    }
+    if tabs.is_empty() {
+        tabs.push(Tab::default());
+    }
+    *tab = (*tab).min(tabs.len() - 1);
+    for &s in live {
+        if !tabs.iter().any(|t| t.sessions.contains(&s)) {
+            tabs[*tab].sessions.push(s);
+        }
+    }
+    let mut i = 0;
+    while i < tabs.len() && tabs.len() > 1 {
+        if tabs[i].sessions.is_empty() {
+            tabs.remove(i);
+            if *tab > i || *tab == tabs.len() {
+                *tab = tab.saturating_sub(1);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if let Some(s) = focused
+        && !tabs[*tab].sessions.contains(&s)
+        && let Some(t) = tabs.iter().position(|t| t.sessions.contains(&s))
+    {
+        *tab = t;
+    }
+}
+
 fn trail_ticks(agent: Option<&AgentStatus>, now: u64) -> Vec<plume_kit::Tick> {
     use plume_kit::{Tick, TickKind};
     let Some(a) = agent else { return Vec::new() };
@@ -4089,6 +4695,44 @@ impl StatsDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tab(sessions: &[u64]) -> Tab {
+        Tab {
+            name: None,
+            sessions: sessions.to_vec(),
+        }
+    }
+
+    /// 分頁對齊：關掉的拿掉、新的進目前的分頁、空的分頁拿掉、焦點在別的分頁時跟過去。
+    #[test]
+    fn tabs_follow_the_panes() {
+        // 新開的終端進目前的分頁。
+        let (mut tabs, mut at) = (vec![tab(&[1, 2]), tab(&[3])], 1);
+        tidy_tabs(&mut tabs, &mut at, &[1, 2, 3, 4], Some(4));
+        assert_eq!(tabs, vec![tab(&[1, 2]), tab(&[3, 4])]);
+        assert_eq!(at, 1);
+        // 第二個分頁的終端都關了：分頁拿掉，回到第一個。
+        tidy_tabs(&mut tabs, &mut at, &[1, 2], Some(1));
+        assert_eq!(tabs, vec![tab(&[1, 2])]);
+        assert_eq!(at, 0);
+        // 焦點在別的分頁：切過去。
+        let (mut tabs, mut at) = (vec![tab(&[1]), tab(&[2])], 0);
+        tidy_tabs(&mut tabs, &mut at, &[1, 2], Some(2));
+        assert_eq!(at, 1);
+        // 前面的分頁空了：目前的分頁往前挪，還是同一個。
+        let (mut tabs, mut at) = (vec![tab(&[1]), tab(&[2]), tab(&[3])], 2);
+        tidy_tabs(&mut tabs, &mut at, &[2, 3], Some(3));
+        assert_eq!(tabs, vec![tab(&[2]), tab(&[3])]);
+        assert_eq!(at, 1);
+        // 什麼都沒有：留一個空的分頁。
+        let (mut tabs, mut at) = (Vec::new(), 5);
+        tidy_tabs(&mut tabs, &mut at, &[], None);
+        assert_eq!((tabs.len(), at), (1, 0));
+        // 重開後存的分頁：不在的會話拿掉，沒記到的進目前的分頁。
+        let (mut tabs, mut at) = (vec![tab(&[7, 8]), tab(&[9])], 0);
+        tidy_tabs(&mut tabs, &mut at, &[8, 9, 10], Some(8));
+        assert_eq!(tabs, vec![tab(&[8, 10]), tab(&[9])]);
+    }
 
     #[test]
     fn agent_states_map_to_marks() {

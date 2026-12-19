@@ -699,3 +699,12 @@ onb-next = 下一步
 onb-finish = 完成
 onb-finish-open = 打開 { $n } 個資料夾
 onb-skip = 略過
+
+## 收件匣與分頁
+inbox = 收件匣
+this-mac = 這台 Mac
+other = 其他
+cmd-new-tab = 新分頁
+cmd-next-tab = 下一個分頁
+cmd-prev-tab = 上一個分頁
+cmd-move-to-new-tab = 把這個終端移到新分頁

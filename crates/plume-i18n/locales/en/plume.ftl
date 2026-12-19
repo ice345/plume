@@ -750,3 +750,12 @@ onb-finish-open =
        *[other] { $n } folders
     }
 onb-skip = Skip
+
+## 收件匣與分頁
+inbox = Inbox
+this-mac = This Mac
+other = Other
+cmd-new-tab = New tab
+cmd-next-tab = Next tab
+cmd-prev-tab = Previous tab
+cmd-move-to-new-tab = Move terminal to new tab

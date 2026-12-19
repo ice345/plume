@@ -197,6 +197,8 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-enter", "handoff::Send"),
     ("escape", "handoff::Dismiss"),
     ("cmd-t", "plume::NewPane"),
+    ("cmd-shift-]", "plume::NextTab"),
+    ("cmd-shift-[", "plume::PrevTab"),
     ("cmd-w", "plume::ClosePane"),
     ("cmd-c", "terminal::Copy"),
     ("cmd-v", "terminal::Paste"),
@@ -452,6 +454,7 @@ fn main() {
                     theme_follows_light: follows_light,
                     theme,
                     next_id: 1,
+                    cwds: Default::default(),
                 };
                 let typing = args2.typing && args2.bench.is_some();
                 let bench = args2.bench;
