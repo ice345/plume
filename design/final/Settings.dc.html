@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Plume 設定視窗</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;font-family:-apple-system,"SF Pro Text","PingFang TC",sans-serif}
+.mono{font-family:"SF Mono",Menlo,monospace}
+button{font:inherit;cursor:pointer}
+a{color:#2a6fa8}a:hover{color:#1d5680}
+</style>
+</helmet>
+<div style="box-sizing:border-box;width:100%;padding:28px 32px 40px;background:#e4ecef;display:flex;flex-direction:column;gap:18px;color:#26394a">
+<div style="max-width:1200px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:6px">
+<h1 style="margin:0;font-size:22px;font-weight:600">設定視窗（⌘,）</h1>
+<p style="margin:0;font-size:13px;line-height:1.6;color:#4f6573">左邊九個分類，點點看。上面可以搜尋（搜「字」找得到字體、字級、行高）。改了立即套用，只改 config.toml 裡的那一行，註解保留。</p>
+</div>
+<div style="overflow-x:auto;max-width:1200px;width:100%;margin:0 auto">
+<div style="min-width:980px;height:760px;border-radius:12px;overflow:hidden;display:flex;background:#f7fafa;box-shadow:0 24px 60px rgba(20,40,60,.2),0 0 0 1px rgba(0,0,0,.08)">
+<div style="width:220px;flex:none;background:#eef5f6;border-right:1px solid #dde8ea;display:flex;flex-direction:column;padding:14px 10px;gap:2px">
+<div style="display:flex;gap:8px;padding:0 4px 14px"><span style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<label style="display:flex;align-items:center;gap:7px;height:28px;padding:0 9px;margin-bottom:8px;border-radius:7px;background:#fdfefd;border:1px solid #dde8ea;font-size:12.5px;color:#586e7b"><svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.5" stroke="currentColor" fill="none" stroke-width="1.4"></circle><path d="M9.5 9.5L13 13" stroke="currentColor" stroke-width="1.4"></path></svg><input aria-label="搜尋設定" placeholder="搜尋設定" style="border:0;background:transparent;outline:none;font:inherit;color:#26394a;width:140px"></label>
+<sc-for list="{{cats}}" as="c" hint-placeholder-count="9">
+<button onClick="{{c.pick}}" style="display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border:0;border-radius:7px;text-align:left;font-size:13px;{{c.style}}"><span style="width:20px;height:20px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;background:{{c.color}}">{{c.glyph}}</span>{{c.label}}</button>
+</sc-for>
+</div>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex:none;display:flex;align-items:center;padding:0 28px;border-bottom:1px solid #dde8ea"><h2 style="margin:0;font-size:17px;font-weight:600">{{title}}</h2><span style="margin-left:auto;font-size:12px;color:#586e7b">{{hint}}</span></div>
+<div style="flex:1;overflow:auto;padding:22px 28px;display:flex;flex-direction:column;gap:18px">
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+<div style="display:flex;flex-direction:column;gap:8px">
+<div style="font-size:11.5px;font-weight:600;color:#586e7b;padding-left:2px">{{g.name}}</div>
+<div style="background:#fdfefd;border:1px solid #dde8ea;border-radius:10px">
+<sc-for list="{{g.rows}}" as="r" hint-placeholder-count="3">
+<div style="display:flex;align-items:center;gap:16px;min-height:46px;padding:8px 16px;border-top:{{r.border}};box-sizing:border-box">
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><span style="font-size:13px">{{r.label}}</span><sc-if value="{{r.hasSub}}" hint-placeholder-val="{{ false }}"><span style="font-size:11.5px;color:#586e7b;line-height:1.45">{{r.sub}}</span></sc-if></div>
+<sc-if value="{{r.isToggle}}" hint-placeholder-val="{{ false }}"><span style="width:32px;height:19px;border-radius:10px;background:{{r.toggleBg}};position:relative;flex:none"><span style="position:absolute;top:2px;left:{{r.knob}};width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25)"></span></span></sc-if>
+<sc-if value="{{r.isPick}}" hint-placeholder-val="{{ false }}"><span style="display:flex;align-items:center;gap:6px;height:24px;padding:0 8px 0 10px;border-radius:6px;border:1px solid #c3d4d9;background:#fdfefd;font-size:12.5px;flex:none">{{r.value}}<svg width="8" height="10" viewBox="0 0 8 10" aria-hidden="true"><path d="M1 4l3-3 3 3M1 6l3 3 3-3" stroke="#586e7b" fill="none" stroke-width="1.2"></path></svg></span></sc-if>
+<sc-if value="{{r.isSeg}}" hint-placeholder-val="{{ false }}"><span style="display:flex;gap:2px;padding:2px;border-radius:7px;background:#e6eff1;flex:none"><sc-for list="{{r.segs}}" as="s" hint-placeholder-count="3"><span style="padding:3px 10px;border-radius:5px;font-size:12px;{{s.style}}">{{s.label}}</span></sc-for></span></sc-if>
+<sc-if value="{{r.isButton}}" hint-placeholder-val="{{ false }}"><span style="height:26px;display:flex;align-items:center;padding:0 12px;border-radius:6px;font-size:12.5px;flex:none;{{r.btnStyle}}">{{r.value}}</span></sc-if>
+<sc-if value="{{r.isText}}" hint-placeholder-val="{{ false }}"><span class="mono" style="font-size:12px;color:#4f6573;flex:none">{{r.value}}</span></sc-if>
+</div>
+</sc-for>
+</div>
+</div>
+</sc-for>
+</div>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"section":{"editor":"enum","options":["general","appearance","terminal","agents","notify","handoff","remote","keys","advanced"],"default":"notify"},"$preview":{"width":1440,"height":900}}'>
+const T = (label, on, sub) => ({ kind: 'toggle', label, on, sub });
+const P = (label, value, sub) => ({ kind: 'pick', label, value, sub });
+const S = (label, opts, sel, sub) => ({ kind: 'seg', label, opts, sel, sub });
+const B = (label, value, sub, primary) => ({ kind: 'button', label, value, sub, primary });
+const X = (label, value, sub) => ({ kind: 'text', label, value, sub });
+const CATS = [
+  { id: 'general', label: '一般', glyph: '⚙', color: '#7b8c98', hint: '', groups: [
+    { name: '語言與啟動', rows: [P('語言', '跟著系統（繁體中文）', 'English、简体中文、日本語；改了立即換，不必重開'), T('登入時打開 Plume', false), T('打開時恢復上次的工作區', true)] },
+    { name: '終端', rows: [P('新終端的資料夾', '目前工作區'), B('命令列工具', '已連結 /usr/local/bin/plume', '讓代理和你在任何終端用 plume')] },
+    { name: '更新與隱私', rows: [T('自動檢查更新', true), T('接收測試版', false), X('資料收集', '不收任何資料', 'Plume 不連到任何伺服器，除了檢查更新')] } ] },
+  { id: 'appearance', label: '外觀', glyph: '◐', color: '#2a6fa8', hint: '', groups: [
+    { name: '光線', rows: [S('光線', ['晨', '午後', '夜', '自動'], 3, '自動：跟著系統的淺色與深色；淺色時可選晨或午後'), P('淺色時用', '午後'), S('介面密度', ['舒適', '緊湊'], 0)] },
+    { name: '版面', rows: [T('側欄顯示機器', true, '只有這台 Mac 時自動隱藏'), S('面板標題', ['一直顯示', '滑過才顯示'], 0), T('焦點面板加淡藍框', true)] },
+    { name: '動態', rows: [S('動態', ['全部', '減少', '無'], 0, '「減少」：等你只呼吸三次；「無」：完全不動，跟著系統的減少動態'), P('App 圖示', '雙羽（預設）')] } ] },
+  { id: 'terminal', label: '終端', glyph: '›_', color: '#26394a', hint: '', groups: [
+    { name: '字', rows: [P('字體', 'SF Mono · 13'), P('行高', '1.2'), T('連字', false), X('備援字體', 'Symbols Nerd Font（內建）', 'Powerline 與框線符號 Plume 自己畫，填滿格子')] },
+    { name: '配色與游標', rows: [P('配色', '跟著光線（Plume Light／Afternoon／Dark）'), S('游標', ['方塊', '直線', '底線'], 0), T('游標閃爍', true)] },
+    { name: '行為', rows: [P('回滾', '10,000 行'), T('選取就複製', false), S('Option 鍵', ['輸入特殊字', '當 Meta'], 1), T('⌘ 點連結打開', true)] },
+    { name: '從其他終端帶過來', rows: [B('匯入設定…', '選擇來源', 'Ghostty、kitty、iTerm2、Alacritty、Terminal.app；只讀，不改原來的檔案')] } ] },
+  { id: 'agents', label: '代理', glyph: '✦', color: '#6a5fb0', hint: '', groups: [
+    { name: '找到的代理', rows: [B('Claude Code', '已整合', 'hook、技能都裝了 · ~/.claude/settings.json'), B('Codex', '整合…', '會改 ~/.codex/config.toml，按之前先列出差異', true), X('OpenCode', '沒有安裝', 'brew install opencode')] },
+    { name: '代理能做什麼', rows: [T('讓代理替終端命名', true), S('讓代理改 Plume 的設定', ['每次問我', '外觀與終端不用問', '不允許'], 1, '通知、代理整合、遠端一律先問你'), T('重開後自動接回代理', true, 'Claude Code 用 --resume，Codex 用 resume；接不回時標成待續')] } ] },
+  { id: 'notify', label: '通知', glyph: '◉', color: '#b23a6f', hint: '每個狀態分別設定', groups: [
+    { name: '等你（粉）', rows: [T('側欄、面板、標題列標粉', true, '這一項不能關：等你一定要看得到'), T('系統通知', true, '立即送；點了回到那個終端'), T('Dock 跳動與徽章', true), P('聲音', '輕鈴 · 60%')] },
+    { name: '出錯（磚紅）', rows: [T('系統通知', true, '2.4 秒內的合併成一則'), P('聲音', '低音 · 50%')] },
+    { name: '做完（藍）', rows: [T('系統通知', true, '只在你不在看那個終端時'), P('聲音', '無')] },
+    { name: '安靜', rows: [P('勿擾時段', '22:00 – 08:00'), T('跟著系統的專注模式', true)] } ] },
+  { id: 'handoff', label: '交接', glyph: '⇄', color: '#2b8a8a', hint: '', groups: [
+    { name: '預設', rows: [S('權限', ['唯讀', '可改'], 0), S('附上變更', ['清單', '完整 diff', '不附'], 0), P('交接單的語言', '跟著介面')] },
+    { name: '並行執行', rows: [P('worktree 的位置', '~/.plume/worktrees'), T('採用後自動清理', true)] } ] },
+  { id: 'remote', label: '遠端', glyph: '⌁', color: '#3a9fd0', hint: '經 SSH，不開任何網路埠', groups: [
+    { name: '機器', rows: [X('這台 Mac', '本機 · plumed 0.1'), X('build-box', '已連線 · 32ms', 'ssh build-box · plumed 0.1 · 3 個終端'), B('新增機器…', '從 ~/.ssh/config 選', '第一次會問要不要在遠端安裝 plumed', true)] },
+    { name: '檔案', rows: [P('拖進遠端終端的檔案放在', '~/plume-drop')] } ] },
+  { id: 'keys', label: '鍵盤', glyph: '⌘', color: '#586e7b', hint: '按下新的組合來錄製', groups: [
+    { name: '常用', rows: [X('命令面板', '⌘K'), X('新增終端', '⌘T'), X('下一個等你的終端', '⌘J'), X('允許（提示列）', '⌘↵')] },
+    { name: '全域', rows: [X('快速終端（從螢幕上方滑下）', '⌃`', '任何 App 裡都能叫出來')] } ] },
+  { id: 'advanced', label: '進階', glyph: '⋯', color: '#7b8c98', hint: '', groups: [
+    { name: '檔案', rows: [B('設定檔', '打開 config.toml'), B('記錄檔', '在 Finder 顯示')] },
+    { name: 'plumed', rows: [X('狀態', '執行中 · 協議 12 · 3 小時'), B('重新啟動 plumed', '重新啟動', '終端會保留，畫面重新接上')] },
+    { name: '重設', rows: [B('回到預設值', '重設…')] } ] }
+];
+class Component extends DCLogic {
+  state = { sel: null };
+  renderVals() {
+    const sel = this.state.sel ?? this.props.section ?? 'notify';
+    const cur = CATS.find((c) => c.id === sel) || CATS[0];
+    const cats = CATS.map((c) => ({
+      label: c.label, glyph: c.glyph, color: c.color,
+      style: c.id === sel ? 'background:#dbe9f2;color:#26394a;font-weight:600' : 'background:transparent;color:#26394a',
+      pick: () => this.setState({ sel: c.id })
+    }));
+    const groups = cur.groups.map((g) => ({
+      name: g.name,
+      rows: g.rows.map((r, i) => ({
+        label: r.label, sub: r.sub || '', hasSub: !!r.sub, value: r.value,
+        border: i === 0 ? '0' : '1px solid #e8eff1',
+        isToggle: r.kind === 'toggle', isPick: r.kind === 'pick', isSeg: r.kind === 'seg', isButton: r.kind === 'button', isText: r.kind === 'text',
+        toggleBg: r.on ? '#2a6fa8' : '#c3d4d9', knob: r.on ? '15px' : '2px',
+        btnStyle: r.primary ? 'background:#2a6fa8;color:#fdfefd;font-weight:600' : 'border:1px solid #c3d4d9;background:#fdfefd;color:#26394a',
+        segs: (r.opts || []).map((o, j) => ({ label: o, style: j === r.sel ? 'background:#fdfefd;color:#26394a;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)' : 'color:#4f6573' }))
+      }))
+    }));
+    return { cats, groups, title: cur.label, hint: cur.hint };
+  }
+}
+</script>
+</body>
+</html>
