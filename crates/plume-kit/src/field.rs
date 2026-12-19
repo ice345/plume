@@ -84,6 +84,10 @@ pub struct Field {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     selecting: bool,
+    /// 矮一號（側欄的搜尋）。
+    compact: bool,
+    /// 前面的小圖示（放大鏡）。
+    icon: Option<&'static [u8]>,
 }
 
 impl EventEmitter<FieldEvent> for Field {}
@@ -106,7 +110,16 @@ impl Field {
             last_layout: None,
             last_bounds: None,
             selecting: false,
+            compact: false,
+            icon: None,
         }
+    }
+
+    /// 矮一號、字小一號，前面可以放一個圖示（側欄的搜尋）。
+    pub fn compact(mut self, icon: Option<&'static [u8]>) -> Self {
+        self.compact = true;
+        self.icon = icon;
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -509,21 +522,38 @@ impl Render for Field {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .px(px(11.0))
-            .py(px(8.0))
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .px(px(if self.compact { 9.0 } else { 11.0 }))
+            .py(px(if self.compact { 5.0 } else { 8.0 }))
             .rounded(px(SHAPE.radius_control))
-            .bg(color(c.surface_glass))
+            .bg(color(if self.compact {
+                c.surface_card
+            } else {
+                c.surface_glass
+            }))
             .border_1()
-            .border_color(color(if focused { c.voice_a } else { c.line_control }))
-            .text_size(px(14.0))
-            .line_height(px(20.0))
+            .border_color(color(if focused {
+                c.voice_a
+            } else if self.compact {
+                c.line_hair
+            } else {
+                c.line_control
+            }))
+            .text_size(px(if self.compact { 12.5 } else { 14.0 }))
+            .line_height(px(if self.compact { 17.0 } else { 20.0 }))
             .text_color(color(c.ink_body))
-            .child(TextLine {
+            .children(
+                self.icon
+                    .map(|i| crate::form::icon(i, 12.0, color(c.ink_soft))),
+            )
+            .child(div().flex_1().min_w_0().child(TextLine {
                 field: cx.entity(),
                 placeholder: color(c.ink_soft),
                 caret: color(c.voice_a),
                 selection: tint(c.voice_a.alpha(0.22)),
-            })
+            }))
     }
 }
 

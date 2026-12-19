@@ -51,7 +51,6 @@ reconnected =
     } (plumed pid { $pid })
 config-warning = Settings: { $w }
 config-warnings = Settings have { $n } problems. First: { $w }
-pane-label = Terminal { $n }
 new-agent = New { $agent }
 not-to-self = {" "}(not sent to itself)
 broadcast-none = Broadcast not sent: no agent would receive it
@@ -161,7 +160,6 @@ cli-link-to = Link into { $path }
 cli-manual = Other terminal apps can't find plume yet. Run this in a terminal (asks for your password):
 light-auto = Auto
 off = Off
-on = On
 theme-follow = Follow light
 theme-light = Light
 theme-afternoon = Afternoon
@@ -719,7 +717,6 @@ onb-cursor-underline = underline
 onb-option = Option key
 onb-option-meta = as Meta
 onb-option-text = types special characters
-onb-not-yet = { $value } (coming to Plume later)
 onb-scheme-unreadable = { $name } (name only; colors can’t be read)
 onb-apply = Apply
 onb-applied = Applied
@@ -728,8 +725,6 @@ onb-agents-lead = Once recognized, Plume knows right away when an agent needs yo
 onb-agent-files = Will change: { $files }
 onb-cli-lead = Use plume from other terminals and scripts too: look at terminals, hand off work, wait for agents.
 onb-notify-lead = Plume only notifies you when it’s worth interrupting:
-onb-notify-waiting = An agent needs your decision (say, whether to run a command): right away, and the Dock icon bounces.
-onb-notify-done = An agent finishes, fails, or a handoff comes back: combined into one notice within seconds.
 onb-notify-front = Nothing is sent while Plume is in front — the sidebar and prompt bar already show it.
 onb-notify-allow = Allow and send a test
 onb-notify-sent = Sent. If nothing appeared, turn on Plume in System Settings → Notifications.
@@ -784,3 +779,69 @@ cmd-show-all = Show All
 row-menu-bar = Menu bar
 menu-bar-note = A feather: a pink dot when an agent needs you; click it for the inbox
 menubar-item = { $label } ({ $waited })
+
+## 設定視窗：分組
+grp-language = Language
+grp-cli = Command line
+grp-privacy = Privacy
+grp-light = Light and motion
+grp-font = Type
+grp-colors = Colors and scrollback
+grp-agents = Agents found
+grp-alerts = Alerts
+grp-system-notifications = System notifications
+grp-handoffs = Handoff cues
+grp-machines = Machines
+grp-keys-edit = Customize
+grp-files = Files
+grp-daemon = Background service
+ligatures-note = Draw -> != and friends as one glyph (when the font has ligatures)
+theme-note = “Follow light”: Plume Light in the morning, Plume Afternoon after noon, Plume Dark at night
+scrollback-lines = { $n } lines
+row-this-mac = This Mac
+this-mac-note = Terminals and agents run in the background plumed
+local = Local
+open-config = Open config file
+settings-results = Results for “{ $query }”
+grp-keys-app = App and windows
+grp-keys-terminals = Terminals and splits
+grp-keys-focus = Moving focus
+grp-keys-handoff = Handoffs
+grp-keys-in-terminal = Inside a terminal
+grp-keys-other = Other
+
+## 歡迎設定：版面
+onb-sub-welcome = Language and light
+onb-sub-import = Font, line height, colors
+onb-sub-agents = Hooks and skill
+onb-sub-cli = The plume command
+onb-sub-notify = When to interrupt you
+onb-sub-workspace = Project folders
+onb-welcome-title = Welcome to Plume
+onb-notify-title = When Plume notifies you
+onb-light-morning = Cool white, clear
+onb-light-afternoon = Warm ivory, window light
+onb-light-night = Deep blue-black for late hours
+onb-light-auto = Follows the system appearance
+onb-import-none-title = No other terminal settings found
+onb-tools = Also spotted
+onb-not-yet-list = Read, supported later: { $items }
+onb-preview = Preview
+onb-cli-sample-1 = 1  Claude Code  plume  needs you
+onb-cli-sample-2 = 2  Codex        plume  working
+onb-notify-waiting-title = Needs you
+onb-notify-error-title = Error
+onb-notify-done-title = Done
+onb-notify-waiting-note = An agent needs approval, an answer or a login: notified right away, the Dock icon bounces
+onb-notify-error-note = Failed or ended mid-task: notified, events a few seconds apart are merged
+onb-notify-done-note = Finished or a handoff came back: only when you are not looking at that terminal
+
+## 側欄
+terminals-count =
+    { $n ->
+        [one] 1 terminal
+       *[other] { $n } terminals
+    }
+
+## 標題列
+command-bar = Search or run a command

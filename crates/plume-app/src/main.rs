@@ -336,10 +336,20 @@ pub(crate) fn key_bindings(
     map.into_iter().map(|((s, k), a)| (s, k, a)).collect()
 }
 
-/// 合併預設與使用者的鍵位並綁定；回傳寫錯的項目。
-///
-/// 同一個按鍵在不同範圍可以綁不同動作（終端的 ⌘C 與輸入框的 ⌘C）。使用者的鍵位覆蓋同範圍、
-/// 同按鍵的預設；空字串取消這個按鍵在所有範圍的預設。
+/// App 圖示（雙羽），畫在介面裡（歡迎設定的左上角）。
+#[cfg(unix)]
+pub(crate) fn brand_icon(size: f32) -> gpui::Img {
+    use std::sync::{Arc, LazyLock};
+    static ICON: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            include_bytes!("../../../assets/icon-128.png").to_vec(),
+        ))
+    });
+    use gpui::Styled;
+    gpui::img(ICON.clone()).size(px(size)).flex_none()
+}
+
 /// macOS 的主選單（選單列左邊）：每一項是一個動作，快捷鍵照目前的鍵位自己顯示。
 /// 換語言時重設一次。
 pub(crate) fn app_menus() -> Vec<gpui::Menu> {
@@ -412,6 +422,10 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
     ]
 }
 
+/// 合併預設與使用者的鍵位並綁定；回傳寫錯的項目。
+///
+/// 同一個按鍵在不同範圍可以綁不同動作（終端的 ⌘C 與輸入框的 ⌘C）。使用者的鍵位覆蓋同範圍、
+/// 同按鍵的預設；空字串取消這個按鍵在所有範圍的預設。
 pub(crate) fn bind_keys(
     cx: &mut App,
     user: &std::collections::BTreeMap<String, String>,

@@ -561,6 +561,8 @@ pub struct Workbench {
     old_daemon: Option<u32>,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
+    /// 每個會話開的程式與前景程序（plumed 每兩秒問一次）：一般的 shell 顯示「zsh · 空閒」或「cargo · 執行中」。
+    procs: HashMap<u64, Proc>,
     /// 計劃進度上一次的比例（雙線從這裡滑到現在的比例）。
     plan_from: HashMap<u64, f32>,
     /// 每個會話所在的工作目錄相對 HEAD 的變更摘要（plumed 送來；不在倉庫裡的不在表上）。
@@ -659,6 +661,7 @@ impl Workbench {
             local_reason: None,
             old_daemon: None,
             agents: HashMap::new(),
+            procs: HashMap::new(),
             plan_from: HashMap::new(),
             git_stats: HashMap::new(),
             git_info: HashMap::new(),
@@ -1163,7 +1166,7 @@ impl Workbench {
             Backend::Local(_) => None,
         };
         let category = category.unwrap_or(Category::General);
-        let bounds = gpui::Bounds::centered(None, gpui::size(px(860.0), px(600.0)), cx);
+        let bounds = gpui::Bounds::centered(None, gpui::size(px(920.0), px(660.0)), cx);
         let opened = cx.open_window(
             gpui::WindowOptions {
                 window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -1259,6 +1262,14 @@ impl Workbench {
         self.onboarding = None;
         crate::setup::set_onboarded();
         crate::notify::init(self.notify_mode);
+        // 打開 Plume 時開的那個 shell（在家目錄、沒有代理）：歡迎設定蓋著它，沒有用過；
+        // 選了資料夾就換成那些。
+        let starter = (self.panes.len() == 1 && !projects.is_empty())
+            .then(|| self.panes[0].read(cx).session_id())
+            .filter(|s| {
+                !self.agents.contains_key(&s.0)
+                    && self.workspace_of(s.0).map(|p| p.to_path_buf()) == dirs::home_dir()
+            });
         let mut last = None;
         for p in &projects {
             match self.spawner.spawn(Spawn::login_shell().cwd(p.clone()), cx) {
@@ -1269,6 +1280,12 @@ impl Workbench {
                 }
                 Err(e) => self.note_error(t!("err-open-terminal", e = format!("{e:#}"))),
             }
+        }
+        if let (Some(s), Some(_)) = (starter, last) {
+            self.spawner.close(s);
+            self.focus_pane(1, window, cx);
+            self.remove_pane(0, window, cx);
+            last = Some(self.panes.len() - 1);
         }
         match last {
             Some(i) => self.focus_pane(i, window, cx),
@@ -1561,6 +1578,7 @@ impl Workbench {
             && let Ok(list) = r.list()
         {
             for s in list {
+                self.procs.insert(s.id, Proc::of(&s));
                 if let Some(g) = s.git {
                     self.git_stats.insert(s.id, g.stat);
                     self.git_info.insert(s.id, g);
@@ -2043,6 +2061,29 @@ impl Workbench {
         }
     }
 
+    /// 問 plumed 每個終端前景在跑什麼（在背景問，變了才重畫）。
+    #[cfg(unix)]
+    fn poll_procs(&mut self, cx: &mut Context<Self>) {
+        let Backend::Daemon(r) = &self.spawner.backend else {
+            return;
+        };
+        let r = r.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(list) = cx.background_spawn(async move { r.list() }).await else {
+                return;
+            };
+            this.update(cx, |wb: &mut Workbench, cx| {
+                let procs: HashMap<u64, Proc> = list.iter().map(|s| (s.id, Proc::of(s))).collect();
+                if procs != wb.procs {
+                    wb.procs = procs;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// 記下啟動時的設定，之後每秒檢查設定檔，改了就重新載入。
     pub fn watch_config(
         &mut self,
@@ -2076,6 +2117,10 @@ impl Workbench {
                     }
                     // 活動軌跡跟著時間往左移、「N 分鐘前」要更新：有代理在跑時每 5 秒重畫側欄。
                     wb.seconds += 1;
+                    #[cfg(unix)]
+                    if wb.seconds.is_multiple_of(2) {
+                        wb.poll_procs(cx);
+                    }
                     if wb
                         .prompt_note
                         .as_ref()
@@ -2305,10 +2350,8 @@ impl Workbench {
         {
             let agent_of = |s: u64| self.agents.get(&s).and_then(|a| a.agent.clone());
             let from_agent = agent_of(from);
-            let mut from_label = t!("pane-label", n = roman(self.focused + 1));
-            if let Some(a) = &from_agent {
-                from_label.push_str(&format!(" · {a}"));
-            }
+            // 「Ⅰ claude」：代理的名字，沒有代理就是終端的名稱（zsh）。
+            let mut from_label = self.pane_label(self.focused, cx);
             if let Some(st) = self.git_stats.get(&from) {
                 from_label.push_str(&format!(" · {st}"));
             }
@@ -2375,13 +2418,7 @@ impl Workbench {
         }
         self.sheet = None;
         let from = self.focused_session(cx);
-        let mut from_label = t!("pane-label", n = roman(self.focused + 1));
-        if let Some(a) = from
-            .and_then(|s| self.agents.get(&s))
-            .and_then(|a| a.agent.clone())
-        {
-            from_label.push_str(&format!(" · {a}"));
-        }
+        let mut from_label = self.pane_label(self.focused, cx);
         from_label.push_str(&t!("not-to-self"));
         let tutti = cx.new(|cx| Tutti::new(from, from_label, window, cx));
         let sub = cx.subscribe_in(
@@ -2458,6 +2495,20 @@ impl Workbench {
         }
         #[cfg(not(unix))]
         let _ = (tutti, spec, cx);
+    }
+
+    /// 第 i 個終端給人看：「Ⅱ codex」（有代理）或「Ⅱ zsh」。
+    fn pane_label(&self, i: usize, cx: &App) -> String {
+        let Some(p) = self.panes.get(i) else {
+            return String::new();
+        };
+        let v = p.read(cx);
+        let s = v.session_id().0;
+        let name = match self.agents.get(&s).and_then(|a| a.agent.clone()) {
+            Some(a) => a,
+            None => pane_name(v, self.procs.get(&s)).to_string(),
+        };
+        format!("{} {name}", roman(i + 1))
     }
 
     /// 收件者給人看：「II codex」（終端在這個工作區）或「終端 7 · codex」。
@@ -2993,7 +3044,50 @@ impl Workbench {
                     .min_w_0()
                     .flex_shrink(1.0),
             )
-            .child(div().flex_1())
+            .child(
+                // 中間：搜尋或執行命令（點了打開命令面板）。
+                div().flex_1().min_w_0().flex().justify_center().child(
+                    div()
+                        .id("command-bar")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|wb, _, window, cx| {
+                            wb.open_palette(&OpenPalette, window, cx)
+                        }))
+                        .w(px(340.0))
+                        .min_w(px(160.0))
+                        .flex_shrink(1.0)
+                        .h(px(28.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .rounded(px(7.0))
+                        .bg(color(t.color.surface_glass))
+                        .border_1()
+                        .border_color(hair(t))
+                        .cursor_pointer()
+                        .hover(|d| d.border_color(color(t.color.line_strong)))
+                        .text_size(px(12.0))
+                        .text_color(color(t.color.ink_soft))
+                        .child(plume_kit::form::icon(
+                            plume_kit::form::icons::SEARCH,
+                            13.0,
+                            color(t.color.ink_soft),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(t!("command-bar")),
+                        )
+                        .children(
+                            hint(cx, "plume::OpenPalette")
+                                .map(|k| plume_kit::mono(t, k).text_size(px(11.0))),
+                        ),
+                ),
+            )
             .children(self.render_waiting_pill(cx))
             .child(
                 // 按在佈局切換上不要變成拖動視窗（拖動一開始，放開滑鼠的事件就被系統拿走，點不到）。
@@ -3062,12 +3156,9 @@ impl Workbench {
     /// 一個終端在側欄的那一列。
     fn side_row(&self, i: usize, indent: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let v = self.panes[i].read(cx);
-        let name: SharedString = if v.title.is_empty() {
-            t!("terminal").into()
-        } else {
-            v.title.clone()
-        };
-        let s = pane_status(v, self.agents.get(&v.session_id().0), true);
+        let session = v.session_id().0;
+        let name = pane_name(v, self.procs.get(&session));
+        let s = pane_status(v, self.agents.get(&session), self.procs.get(&session), true);
         let name = match s.agent {
             Some(a) => format!("{a} · {name}").into(),
             None => name,
@@ -3241,7 +3332,13 @@ impl Workbench {
             .iter()
             .map(|&i| {
                 let v = self.panes[i].read(cx);
-                pane_status(v, self.agents.get(&v.session_id().0), false).mark
+                pane_status(
+                    v,
+                    self.agents.get(&v.session_id().0),
+                    self.procs.get(&v.session_id().0),
+                    false,
+                )
+                .mark
             })
             .max_by_key(|m| m.urgency())
             .unwrap_or(Mark::Idle)
@@ -3250,15 +3347,21 @@ impl Workbench {
     fn render_side(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = plume_kit::tokens(cx);
         let c = t.color;
+        // 這台 Mac 那一行：有在跑的寫幾個在跑，否則寫幾個終端。
         let running = self
             .panes
             .iter()
             .filter(|p| {
                 let v = p.read(cx);
-                v.exit_code.is_none() && !v.pending
+                let s = v.session_id().0;
+                pane_status(v, self.agents.get(&s), self.procs.get(&s), false).mark == Mark::Working
             })
             .count();
-        let summary = t!("running-count", n = running);
+        let summary = if running > 0 {
+            t!("running-count", n = running)
+        } else {
+            t!("terminals-count", n = self.panes.len())
+        };
 
         // 工作區：照第一次出現的順序；找不到資料夾的放在最後的「其他」。
         let mut groups: Vec<(Option<std::path::PathBuf>, Vec<usize>)> = Vec::new();
@@ -3418,11 +3521,7 @@ impl Workbench {
         let pane = self.panes[i].clone();
         let v = pane.read(cx);
         let focused = i == self.focused;
-        let name: SharedString = if v.title.is_empty() {
-            t!("terminal").into()
-        } else {
-            v.title.clone()
-        };
+        let name = pane_name(v, self.procs.get(&v.session_id().0));
         // 標題列右邊的狀態：待續（粉）或已結束；daemon 的會話在焦點時提示 Enter 重新開始。
         let agent = self.agents.get(&v.session_id().0);
         let hint = match (v.resumable && focused, resumes(v, agent)) {
@@ -3430,7 +3529,7 @@ impl Workbench {
             (true, None) => t!("hint-restart"),
             _ => String::new(),
         };
-        let status = pane_status(v, agent, false);
+        let status = pane_status(v, agent, self.procs.get(&v.session_id().0), false);
         let needs_you = status.mark == Mark::NeedsYou;
         let mark = plume_kit::status_mark(
             t,
@@ -4866,7 +4965,76 @@ fn plan_ratio(p: Option<plume_agents::Progress>) -> Option<f32> {
 }
 
 /// 代理狀態優先；沒有代理時看程式本身（待續、執行中、已結束）。
-fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>, with_plan: bool) -> PaneStatus {
+/// 一個會話開的程式與前景程序（plumed 的 `SessionInfo`）。
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(not(unix), allow(dead_code))]
+struct Proc {
+    /// 開的程式的檔名（zsh）。
+    program: String,
+    /// 前景程序（回到提示字元時是 shell 自己）。
+    foreground: Option<String>,
+}
+
+impl Proc {
+    #[cfg(unix)]
+    fn of(s: &plume_ipc::SessionInfo) -> Self {
+        let program = std::path::Path::new(&s.program)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| s.program.clone());
+        Proc {
+            program,
+            foreground: s.foreground.clone(),
+        }
+    }
+
+    /// 前景在跑的程式（不是 shell）：回到提示字元時是 None。
+    /// login shell 的程序名前面有「-」；前景是任何一種 shell（巢狀的、腳本包著的）都算回到了提示字元。
+    /// 還不知道前景時看開的程式：開的就是程式（`plume spawn -- npm run dev`）算在跑。
+    fn busy(&self) -> Option<&str> {
+        let fg = self
+            .foreground
+            .as_deref()
+            .map(|f| f.trim_start_matches('-'))
+            .filter(|f| !f.is_empty());
+        match fg {
+            Some(f) => (!is_shell(f)).then_some(f),
+            None => (!is_shell(&self.program)).then_some(self.program.as_str()),
+        }
+    }
+}
+
+/// 是 shell 嗎：常見的幾種，加上使用者的 `$SHELL`。
+fn is_shell(name: &str) -> bool {
+    const SHELLS: [&str; 15] = [
+        "zsh", "bash", "sh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh",
+        "pwsh", "yash", "osh",
+    ];
+    static LOGIN: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+        let s = std::env::var_os("SHELL")?;
+        let name = std::path::Path::new(&s).file_name()?;
+        Some(name.to_string_lossy().into_owned())
+    });
+    SHELLS.contains(&name) || LOGIN.as_deref() == Some(name)
+}
+
+/// 終端的名稱：程式自己設的標題；沒有就是前景在跑的程式，再沒有就是開的程式（zsh）。
+fn pane_name(v: &TerminalView, proc: Option<&Proc>) -> SharedString {
+    if !v.title.is_empty() {
+        return v.title.clone();
+    }
+    match proc {
+        Some(p) => p.busy().unwrap_or(&p.program).to_string().into(),
+        None => t!("terminal").into(),
+    }
+}
+
+fn pane_status(
+    v: &TerminalView,
+    agent: Option<&AgentStatus>,
+    proc: Option<&Proc>,
+    with_plan: bool,
+) -> PaneStatus {
     let plain = |word: String, tone, mark| PaneStatus {
         word,
         tone,
@@ -4887,7 +5055,11 @@ fn pane_status(v: &TerminalView, agent: Option<&AgentStatus>, with_plan: bool) -
         _ => {}
     }
     let Some(a) = agent else {
-        return plain(t!("state-running"), Tone::Quiet, Mark::Idle);
+        // 沒有代理：前景有程式在跑是執行中，回到提示字元是空閒。
+        return match proc.and_then(Proc::busy) {
+            Some(_) => plain(t!("state-running"), Tone::Quiet, Mark::Working),
+            None => plain(t!("state-idle"), Tone::Quiet, Mark::Idle),
+        };
     };
     let (word, tone, lead) = match a.state {
         AgentState::Blocked => (
@@ -4972,6 +5144,25 @@ mod tests {
 
     fn tab(sessions: &[u64]) -> Tab {
         Tab::with(split::row(sessions))
+    }
+
+    /// 終端在不在跑：前景是 shell 就是回到提示字元了。
+    #[test]
+    fn busy_means_a_program_other_than_a_shell() {
+        let p = |program: &str, fg: Option<&str>| Proc {
+            program: program.into(),
+            foreground: fg.map(Into::into),
+        };
+        assert_eq!(p("zsh", Some("zsh")).busy(), None);
+        assert_eq!(p("zsh", Some("-zsh")).busy(), None);
+        assert_eq!(p("zsh", None).busy(), None);
+        // 腳本包著的 shell、巢狀的 shell 都算回到提示字元。
+        assert_eq!(p("fakeshell", Some("bash")).busy(), None);
+        assert_eq!(p("zsh", Some("cargo")).busy(), Some("cargo"));
+        assert_eq!(p("zsh", Some("nvim")).busy(), Some("nvim"));
+        // 開的就是程式：還在跑就是在跑。
+        assert_eq!(p("htop", Some("htop")).busy(), Some("htop"));
+        assert_eq!(p("npm", None).busy(), Some("npm"));
     }
 
     /// 分頁對齊：關掉的拿掉、新的進目前的分頁、空的分頁拿掉、焦點在別的分頁時跟過去。

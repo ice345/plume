@@ -14,8 +14,8 @@ use gpui::{
 use plume_config::{Change, Value};
 use plume_i18n::{Lang, t, tr};
 use plume_kit::field::{Field, FieldEvent};
-use plume_kit::plume_theme::{Light, SHAPE, UiTokens, fonts};
-use plume_kit::{QuietButton, Segmented, color, hair, heading};
+use plume_kit::plume_theme::{Light, fonts};
+use plume_kit::{QuietButton, Segmented, color, hair};
 
 use crate::handoffs::{Dismiss, KEY_CONTEXT};
 use crate::setup_ui::{SetupHost, SetupState};
@@ -87,26 +87,29 @@ impl Category {
     }
 }
 
-/// 一列設定：屬於哪個分類、標籤、搜尋用的關鍵字（中英文都放）、內容。
+/// 一列設定：屬於哪個分類、哪一組、標籤、搜尋用的關鍵字（中英文都放）、畫好的那一列。
 struct Item {
     category: Category,
+    group: String,
     label: String,
     keywords: Cow<'static, str>,
-    body: AnyElement,
+    row: AnyElement,
 }
 
 impl Item {
     fn new(
         category: Category,
+        group: impl Into<String>,
         label: impl Into<String>,
         keywords: impl Into<Cow<'static, str>>,
-        body: impl IntoElement,
+        row: impl IntoElement,
     ) -> Self {
         Self {
             category,
+            group: group.into(),
             label: label.into(),
             keywords: keywords.into(),
-            body: body.into_any_element(),
+            row: row.into_any_element(),
         }
     }
 
@@ -117,6 +120,29 @@ impl Item {
             || self.label.to_lowercase().contains(&q)
             || self.keywords.to_lowercase().contains(&q)
             || self.category.name().to_lowercase().contains(&q)
+    }
+}
+
+impl Category {
+    /// 側欄的圖示與它的底色（macOS 系統設定的樣子；不跟著光線變）。
+    fn icon(self) -> (&'static [u8], u32) {
+        use plume_kit::form::icons;
+        match self {
+            Category::General => (icons::GEAR, 0x7b8c98),
+            Category::Appearance => (icons::APPEARANCE, 0x2a6fa8),
+            Category::Terminal => (icons::TERMINAL, 0x3d5568),
+            Category::Agents => (icons::SPARKLE, 0x6a5fb0),
+            Category::Notifications => (icons::BELL, 0xb23a6f),
+            Category::Handoffs => (icons::HANDOFF, 0x2b8a8a),
+            Category::Remote => (icons::GLOBE, 0x3a9fd0),
+            Category::Keyboard => (icons::KEYBOARD, 0x586e7b),
+            Category::Advanced => (icons::SLIDERS, 0x7b8c98),
+        }
+    }
+
+    fn tile(self, size: f32) -> gpui::Div {
+        let (icon, bg) = self.icon();
+        plume_kit::form::icon_tile(icon, gpui::rgb(bg).into(), size)
     }
 }
 
@@ -163,7 +189,9 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| Field::new(t!("settings-search"), cx));
+        let search = cx.new(|cx| {
+            Field::new(t!("settings-search"), cx).compact(Some(plume_kit::form::icons::SEARCH))
+        });
         let sub = cx.subscribe_in(&search, window, |s, f, ev: &FieldEvent, window, cx| {
             match ev {
                 FieldEvent::Changed(text) => s.query = text.clone(),
@@ -277,9 +305,10 @@ impl Settings {
         cx.notify();
     }
 
-    /// 所有分類的每一列（搜尋時全部都要比對）。
+    /// 所有分類的每一列（搜尋時全部都要比對）。同一組的列要連在一起。
     fn items(&mut self, cx: &mut Context<Self>) -> Vec<Item> {
         use Category::*;
+        use plume_kit::form::{Row, Switch};
         let t = plume_kit::tokens(cx);
         let light = plume_kit::light(cx);
         let mut items = Vec::new();
@@ -304,30 +333,30 @@ impl Settings {
         }));
         items.push(Item::new(
             General,
+            t!("grp-language"),
             t!("row-language"),
             "language lang english chinese 語言 中文 英文 介面",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(seg(languages))
-                .child(note(t, t!("language-note"))),
+            Row::new(t!("row-language"))
+                .note(t, t!("language-note"))
+                .control(languages),
         ));
         let cli = match self.setup.setup.clone() {
-            Some(s) => crate::setup_ui::render_cli(self, &s, cx),
-            None => note(t, t!("checking")).into_any_element(),
+            Some(s) => crate::setup_ui::cli_parts(self, &s, cx).row(t!("row-cli")),
+            None => Row::new(t!("row-cli")).note(t, t!("checking")),
         };
         items.push(Item::new(
             General,
+            t!("grp-cli"),
             t!("row-cli"),
             "cli command line path terminal plume 命令列 終端機 連結",
             cli,
         ));
         items.push(Item::new(
             General,
+            t!("grp-privacy"),
             t!("row-privacy"),
             "privacy telemetry data analytics 隱私 資料 上傳",
-            note(t, t!("privacy-note")),
+            Row::new(t!("row-privacy")).note(t, t!("privacy-note")),
         ));
 
         // ---- 外觀 ----
@@ -351,40 +380,36 @@ impl Settings {
         }));
         items.push(Item::new(
             Appearance,
+            t!("grp-light"),
             t!("row-light"),
             "light theme appearance morning afternoon night auto dark 光線 外觀 晨 午後 夜 自動 深色",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(seg(lights))
-                .child(note(t, t!("light-note"))),
+            Row::new(t!("row-light"))
+                .note(t, t!("light-note"))
+                .control(lights),
         ));
         items.push(Item::new(
             Appearance,
+            t!("grp-light"),
             t!("row-motion"),
             "motion animation reduce 動態 動畫 減少",
-            note(t, t!("motion-note")),
+            Row::new(t!("row-motion")).note(t, t!("motion-note")),
         ));
 
         // ---- 終端 ----
         items.push(Item::new(
             Terminal,
+            t!("grp-font"),
             t!("row-font-family"),
             "font family typeface 字體 字型",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    // 欄位自己有框與底色；外面只給寬度，不讓說明擠窄。
+            Row::new(t!("row-font-family"))
+                .note(t, t!("font-family-note"))
+                .control(
+                    // 欄位自己有框與底色；外面只給寬度。
                     div()
-                        .w(px(260.0))
-                        .flex_none()
+                        .w(px(200.0))
                         .font_family(fonts::MONO)
                         .child(self.family.clone()),
-                )
-                .child(note(t, t!("font-family-note"))),
+                ),
         ));
         let size = self.config.font.size;
         let sizes = Segmented::new(
@@ -403,9 +428,10 @@ impl Settings {
         }));
         items.push(Item::new(
             Terminal,
+            t!("grp-font"),
             t!("row-font-size"),
             "font size 字級 字體 大小",
-            seg(sizes),
+            Row::new(t!("row-font-size")).control(sizes),
         ));
         let lh = self.config.font.line_height;
         let heights = Segmented::new(
@@ -424,29 +450,31 @@ impl Settings {
         }));
         items.push(Item::new(
             Terminal,
+            t!("grp-font"),
             t!("row-line-height"),
             "line height spacing 行高 行距 字體",
-            seg(heights),
+            Row::new(t!("row-line-height")).control(heights),
         ));
-        let ligatures = Segmented::new(
-            "settings-ligatures",
-            [t!("off"), t!("on")],
-            usize::from(self.config.font.ligatures),
-        )
-        .on_select(pick(cx, |i| {
-            // 開是預設：拿掉這一項。
-            let v = if i == 1 {
-                Value::Remove
-            } else {
-                Value::Bool(false)
-            };
-            vec![Change::new("font", "ligatures", v)]
-        }));
         items.push(Item::new(
             Terminal,
+            t!("grp-font"),
             t!("row-ligatures"),
             "ligatures font calt liga 連字 字體",
-            seg(ligatures),
+            Row::new(t!("row-ligatures"))
+                .note(t, t!("ligatures-note"))
+                .control(
+                    Switch::new("settings-ligatures", self.config.font.ligatures).on_toggle(
+                        toggle(cx, |on| {
+                            // 開是預設：拿掉這一項。
+                            let v = if on {
+                                Value::Remove
+                            } else {
+                                Value::Bool(false)
+                            };
+                            vec![Change::new("font", "ligatures", v)]
+                        }),
+                    ),
+                ),
         ));
         // 匯入過配色（設定檔有 [colors]）才多一個「匯入的」。
         let has_imported = self.config.colors.is_some();
@@ -480,14 +508,17 @@ impl Settings {
         }));
         items.push(Item::new(
             Terminal,
+            t!("grp-colors"),
             t!("row-terminal-theme"),
             "theme color colour palette scheme 配色 主題 顏色 淺色 深色 午後",
-            seg(theme),
+            Row::new(t!("row-terminal-theme"))
+                .note(t, t!("theme-note"))
+                .control(theme),
         ));
         let lines = self.config.terminal.scrollback;
         let scrollbacks = Segmented::new(
             "settings-scrollback",
-            SCROLLBACKS.map(|n| n.to_string()),
+            SCROLLBACKS.map(|n| t!("scrollback-lines", n = n)),
             usize::MAX,
         )
         .chosen(SCROLLBACKS.iter().position(|n| *n == lines))
@@ -501,171 +532,168 @@ impl Settings {
         }));
         items.push(Item::new(
             Terminal,
+            t!("grp-colors"),
             t!("row-scrollback"),
             "scrollback history lines buffer 回滾 歷史 行數",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(seg(scrollbacks))
-                .child(note(t, t!("scrollback-note"))),
+            Row::new(t!("row-scrollback"))
+                .note(t, t!("scrollback-note"))
+                .control(scrollbacks),
         ));
 
         // ---- 代理 ----
         match self.setup.setup.clone() {
             None => items.push(Item::new(
                 Agents,
+                t!("grp-agents"),
                 "",
                 "agent claude codex hook 代理",
-                note(t, t!("checking")),
+                Row::new(t!("checking")),
             )),
             Some(s) => {
                 for a in &s.agents {
-                    let body = crate::setup_ui::render_agent(self, a, cx);
+                    let row = crate::setup_ui::agent_parts(self, a, cx).row(a.label);
                     items.push(Item::new(
                         Agents,
+                        t!("grp-agents"),
                         a.label,
                         "agent hook integrate claude codex 代理 認得 整合",
-                        body,
+                        row,
                     ));
                 }
             }
         }
 
         // ---- 通知 ----
-        let sound = self.config.ui.sound;
-        let sounds = Segmented::new("settings-sound", [t!("off"), t!("on")], usize::from(sound))
-            .on_select(pick(cx, |i| {
-                if i == 1 {
-                    crate::sound::preview();
-                }
-                // 關是預設：拿掉這一項。
-                let v = if i == 1 {
-                    Value::Bool(true)
-                } else {
-                    Value::Remove
-                };
-                vec![Change::new("ui", "sound", v)]
-            }));
         items.push(Item::new(
             Notifications,
+            t!("grp-alerts"),
             t!("row-sound"),
             "sound audio chime 聲音 音效 提醒",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(seg(sounds))
-                .child(note(t, t!("sound-note"))),
+            Row::new(t!("row-sound")).note(t, t!("sound-note")).control(
+                Switch::new("settings-sound", self.config.ui.sound).on_toggle(toggle(cx, |on| {
+                    if on {
+                        crate::sound::preview();
+                    }
+                    // 關是預設：拿掉這一項。
+                    let v = if on { Value::Bool(true) } else { Value::Remove };
+                    vec![Change::new("ui", "sound", v)]
+                })),
+            ),
         ));
         #[cfg(target_os = "macos")]
-        {
-            let on = self.config.ui.menu_bar;
-            let bar = Segmented::new("settings-menu-bar", [t!("off"), t!("on")], usize::from(on))
-                .on_select(pick(cx, |i| {
-                    // 開是預設：拿掉這一項。
-                    let v = if i == 1 {
-                        Value::Remove
-                    } else {
-                        Value::Bool(false)
-                    };
-                    vec![Change::new("ui", "menu_bar", v)]
-                }));
-            items.push(Item::new(
-                Notifications,
-                t!("row-menu-bar"),
-                "menu bar status item feather tray 選單列 羽毛 狀態",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(seg(bar))
-                    .child(note(t, t!("menu-bar-note"))),
-            ));
-        }
         items.push(Item::new(
             Notifications,
+            t!("grp-alerts"),
+            t!("row-menu-bar"),
+            "menu bar status item feather tray 選單列 羽毛 狀態",
+            Row::new(t!("row-menu-bar"))
+                .note(t, t!("menu-bar-note"))
+                .control(
+                    Switch::new("settings-menu-bar", self.config.ui.menu_bar).on_toggle(toggle(
+                        cx,
+                        |on| {
+                            // 開是預設：拿掉這一項。
+                            let v = if on {
+                                Value::Remove
+                            } else {
+                                Value::Bool(false)
+                            };
+                            vec![Change::new("ui", "menu_bar", v)]
+                        },
+                    )),
+                ),
+        ));
+        items.push(Item::new(
+            Notifications,
+            t!("grp-system-notifications"),
             t!("row-system-notifications"),
             "notification banner alert focus 通知 系統 專注",
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(note(t, t!("notifications-note"))),
-                )
-                .child(
+            Row::new(t!("row-system-notifications"))
+                .note(t, t!("notifications-note"))
+                .control(
                     QuietButton::new("open-notifications", t!("open-system-settings"))
+                        .small()
                         .on_click(cx.listener(|s, _, _, cx| s.open_notification_settings(cx))),
                 ),
         ));
 
         // ---- 交接 ----
-        items.push(Item::new(
-            Handoffs,
-            t!("row-handoff-defaults"),
-            "handoff cue permission read-only write diff 交接 權限 唯讀 變更",
-            note(t, t!("handoff-defaults-note")),
-        ));
-        items.push(Item::new(
-            Handoffs,
-            t!("row-handoff-language"),
-            "handoff language 交接 語言",
-            note(t, t!("handoff-language-note")),
-        ));
-        items.push(Item::new(
-            Handoffs,
-            t!("row-worktrees"),
-            "worktree parallel divisi 並行 工作樹",
-            note(t, t!("worktrees-note")),
-        ));
+        for (label, note, words) in [
+            (
+                t!("row-handoff-defaults"),
+                t!("handoff-defaults-note"),
+                "handoff cue permission read-only write diff 交接 權限 唯讀 變更",
+            ),
+            (
+                t!("row-handoff-language"),
+                t!("handoff-language-note"),
+                "handoff language 交接 語言",
+            ),
+            (
+                t!("row-worktrees"),
+                t!("worktrees-note"),
+                "worktree parallel divisi 並行 工作樹",
+            ),
+        ] {
+            items.push(Item::new(
+                Handoffs,
+                t!("grp-handoffs"),
+                label.clone(),
+                words,
+                Row::new(label).note(t, note),
+            ));
+        }
 
         // ---- 遠端 ----
         items.push(Item::new(
             Remote,
+            t!("grp-machines"),
+            t!("row-this-mac"),
+            "remote ssh machine server 遠端 機器 本機",
+            Row::new(t!("row-this-mac"))
+                .note(t, t!("this-mac-note"))
+                .control(plume_kit::mono(t, t!("local"))),
+        ));
+        items.push(Item::new(
+            Remote,
+            t!("grp-machines"),
             t!("row-remote"),
             "remote ssh machine server 遠端 機器",
-            note(t, t!("remote-note")),
+            Row::new(t!("row-remote")).note(t, t!("remote-note")),
         ));
 
         // ---- 鍵盤 ----
         items.push(Item::new(
             Keyboard,
+            t!("grp-keys-edit"),
             t!("row-keys-edit"),
             "keys keyboard shortcut binding 快捷鍵 鍵位 鍵盤",
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(div().flex_1().min_w_0().child(note(t, t!("keys-note"))))
-                .child(
-                    QuietButton::new("open-config-keys", t!("open"))
+            Row::new(t!("row-keys-edit"))
+                .note(t, t!("keys-note"))
+                .control(
+                    QuietButton::new("open-config-keys", t!("open-config"))
+                        .small()
                         .disabled(self.setup.busy)
                         .on_click(cx.listener(|s, _, _, cx| s.open_config_file(cx))),
                 ),
         ));
-        for (scope, keys, action) in crate::key_bindings(&self.config.keys) {
-            if scope == plume_kit::field::KEY_CONTEXT {
-                continue;
-            }
+        // 照用途分組，組內照預設鍵位的順序（自己加的動作排在後面）。
+        let mut keys: Vec<_> = crate::key_bindings(&self.config.keys)
+            .into_iter()
+            .filter(|(scope, _, _)| *scope != plume_kit::field::KEY_CONTEXT)
+            .collect();
+        keys.sort_by_key(|(_, _, action)| key_group(action));
+        for (scope, keys, action) in keys {
             let label = action_label(&action);
             let pretty = crate::workbench::pretty_keys(&keys);
             // 搜尋得到動作名稱、按鍵（cmd-k 與 ⌘K 都行）。
             let words = format!("{action} {keys} {pretty} shortcut 快捷鍵");
-            items.push(Item::new(
-                Keyboard,
-                label,
-                words,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(plume_kit::kbd(t, pretty))
-                    .children(scope_note(scope).map(|s| note(t, s))),
-            ));
+            let mut row = Row::new(label.clone()).control(plume_kit::kbd(t, pretty));
+            if let Some(n) = scope_note(scope) {
+                row = row.note(t, n);
+            }
+            let group = key_group_name(key_group(&action).0);
+            items.push(Item::new(Keyboard, group, label, words, row));
         }
 
         // ---- 進階 ----
@@ -674,20 +702,14 @@ impl Settings {
             .unwrap_or_default();
         items.push(Item::new(
             Advanced,
+            t!("grp-files"),
             t!("row-config-file"),
             "config file toml edit 設定檔 編輯",
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(plume_kit::mono(t, config_path)),
-                )
-                .child(
+            Row::new(t!("row-config-file"))
+                .subtitle(plume_kit::mono(t, config_path).text_size(px(11.5)))
+                .control(
                     QuietButton::new("open-config", t!("open"))
+                        .small()
                         .disabled(self.setup.busy)
                         .on_click(cx.listener(|s, _, _, cx| s.open_config_file(cx))),
                 ),
@@ -702,15 +724,17 @@ impl Settings {
         };
         items.push(Item::new(
             Advanced,
+            t!("grp-daemon"),
             t!("row-daemon"),
             "plumed daemon background service socket 背景服務",
-            note(t, daemon),
+            Row::new(t!("row-daemon")).note(t, daemon),
         ));
         items.push(Item::new(
             Advanced,
+            t!("grp-daemon"),
             t!("row-version"),
             "version about 版本 關於",
-            plume_kit::mono(t, env!("CARGO_PKG_VERSION")),
+            Row::new(t!("row-version")).control(plume_kit::mono(t, env!("CARGO_PKG_VERSION"))),
         ));
         items
     }
@@ -753,37 +777,43 @@ impl Render for Settings {
             })
             .collect();
 
-        // 左邊的分類。
+        // 左邊：搜尋與九個分類（各有一個彩色的圖示方塊）。
         let sidebar = div()
-            .w(px(188.0))
+            .w(px(216.0))
             .flex_none()
             .h_full()
-            .pt(px(48.0))
+            .pt(px(44.0))
             .px(px(10.0))
+            .bg(color(c.surface_mist).opacity(0.45))
             .border_r_1()
             .border_color(hair(t))
             .flex()
             .flex_col()
             .gap(px(2.0))
+            .child(div().pb(px(10.0)).child(self.search.clone()))
             .children(Category::ALL.into_iter().map(|cat| {
                 let on = !searching && cat == self.category;
                 div()
                     .id(SharedString::from(format!("settings-cat-{}", cat.key())))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(SHAPE.radius_control))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .h(px(32.0))
+                    .px(px(8.0))
+                    .rounded(px(7.0))
                     .text_size(px(13.0))
                     .cursor_pointer()
+                    .child(cat.tile(20.0))
+                    .child(cat.name())
                     .when(on, |d| {
-                        d.bg(color(c.surface_card))
+                        d.bg(color(c.voice_a_wash))
                             .text_color(color(c.ink_body))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .when(!on, |d| {
-                        d.text_color(color(c.ink_muted))
-                            .hover(|d| d.text_color(color(c.ink_body)))
+                        d.text_color(color(c.ink_body))
+                            .hover(|d| d.bg(color(c.surface_mist).opacity(0.7)))
                     })
-                    .child(cat.name())
                     .on_click(cx.listener(move |s, _, window, cx| {
                         s.category = cat;
                         s.query.clear();
@@ -793,47 +823,57 @@ impl Render for Settings {
                     }))
             }));
 
-        // 右邊：搜尋、標題、各列。
-        let mut list = div().flex().flex_col();
-        if searching {
-            if items.is_empty() {
-                list = list.child(
-                    div()
-                        .pt(px(24.0))
-                        .text_size(px(13.0))
-                        .text_color(color(c.ink_soft))
-                        .child(t!("settings-no-match", query = &query)),
-                );
-            }
-            let mut last = None;
-            for item in items {
-                if last != Some(item.category) {
-                    last = Some(item.category);
-                    list = list.child(
-                        div()
-                            .pt(px(18.0))
-                            .pb(px(4.0))
-                            .text_size(px(11.0))
-                            .text_color(color(c.ink_soft))
-                            .child(item.category.name()),
-                    );
-                }
-                list = list.child(row(t, item.label, item.body));
-            }
-        } else {
-            list = list.child(div().pt(px(6.0)).pb(px(6.0)).child(heading(
-                t,
-                self.category.name(),
-                18.0,
-            )));
-            if self.category == Category::Agents {
-                list = list.child(div().pb(px(6.0)).child(note(t, t!("section-agents-note"))));
-            }
-            for item in items {
-                list = list.child(row(t, item.label, item.body));
+        // 右邊：一組一組的卡片。搜尋時照分類排，分類名稱當組名。
+        let mut groups: Vec<(String, Vec<AnyElement>)> = Vec::new();
+        let mut list = div().flex().flex_col().gap(px(20.0));
+        let empty = items.is_empty();
+        for item in items {
+            let name = if searching {
+                format!("{} · {}", item.category.name(), item.group)
+            } else {
+                item.group.clone()
+            };
+            match groups.last_mut() {
+                Some((n, rows)) if *n == name => rows.push(item.row),
+                _ => groups.push((name, vec![item.row])),
             }
         }
+        if self.category == Category::Agents && !searching {
+            list = list.child(plume_kit::form::note(t, t!("section-agents-note")).px(px(2.0)));
+        }
+        for (name, rows) in groups {
+            let name = (!name.is_empty()).then(|| SharedString::from(name));
+            list = list.child(plume_kit::form::group(t, name, rows));
+        }
+        if searching && empty {
+            list = list.child(
+                div()
+                    .pt(px(24.0))
+                    .text_size(px(13.0))
+                    .text_color(color(c.ink_soft))
+                    .child(t!("settings-no-match", query = &query)),
+            );
+        }
 
+        let title = if searching {
+            t!("settings-results", query = &query)
+        } else {
+            self.category.name()
+        };
+        // 右上：剛才那個動作的結果（錯的是紅字），平常是「改了立即套用」。
+        let status = div()
+            .min_w_0()
+            .text_size(px(12.0))
+            .text_color(color(c.ink_soft))
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .when_some(self.setup.note.clone(), |d, (n, err)| {
+                d.text_color(color(if err { c.state_error } else { c.voice_a }))
+                    .child(n)
+            })
+            .when(self.setup.note.is_none(), |d| {
+                d.child(t!("settings-subtitle"))
+            });
         let main = div()
             .flex_1()
             .min_w_0()
@@ -843,13 +883,23 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_none()
-                    .pt(px(12.0))
-                    .px(px(24.0))
+                    .h(px(52.0))
+                    .px(px(28.0))
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(px(16.0))
+                    .border_b_1()
+                    .border_color(hair(t))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(17.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(color(c.ink_body))
+                            .child(title),
+                    )
                     .child(div().flex_1())
-                    .child(div().w(px(260.0)).flex_none().child(self.search.clone())),
+                    .child(status),
             )
             .child(
                 div()
@@ -857,34 +907,10 @@ impl Render for Settings {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(24.0))
-                    .pb(px(24.0))
-                    .child(list),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(24.0))
-                    .py(px(10.0))
-                    .border_t_1()
-                    .border_color(hair(t))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.0))
-                            .text_color(color(c.ink_soft))
-                            .when_some(self.setup.note.clone(), |d, (n, err)| {
-                                d.text_color(color(if err { c.state_error } else { c.voice_a }))
-                                    .child(n)
-                            })
-                            .when(self.setup.note.is_none(), |d| {
-                                d.child(t!("settings-subtitle"))
-                            }),
-                    ),
+                    .px(px(28.0))
+                    .pt(px(22.0))
+                    .pb(px(32.0))
+                    .child(div().max_w(px(720.0)).child(list)),
             );
 
         div()
@@ -924,37 +950,15 @@ fn pick(
     }
 }
 
-/// 一列：左邊標籤，右邊內容。
-fn row(t: &UiTokens, label: impl Into<SharedString>, body: impl IntoElement) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(14.0))
-        .min_h(px(38.0))
-        .child(
-            div()
-                .w(px(136.0))
-                .flex_none()
-                .text_size(px(13.0))
-                .text_color(color(t.color.ink_muted))
-                .child(label.into()),
-        )
-        .child(div().flex_1().min_w_0().child(body))
-        .into_any_element()
-}
-
-/// 分段選擇放在一列裡（不撐滿）。
-fn seg(s: Segmented) -> gpui::Div {
-    div().flex().child(s)
-}
-
-/// 說明文字（一列的內容只有字）。
-fn note(t: &UiTokens, text: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .text_size(px(12.0))
-        .line_height(px(18.0))
-        .text_color(color(t.color.ink_soft))
-        .child(text.into())
+/// 開關切換了：寫進設定檔。
+fn toggle(
+    cx: &mut Context<Settings>,
+    changes: impl Fn(bool) -> Vec<Change> + 'static,
+) -> impl Fn(bool, &mut Window, &mut App) + 'static {
+    let this = cx.entity().downgrade();
+    move |on, _, cx| {
+        this.update(cx, |s, cx| s.write(changes(on), cx)).ok();
+    }
 }
 
 /// 鍵位的作用範圍說明：終端裡、輸入框裡、交接單裡；全域的不寫。
@@ -1016,12 +1020,72 @@ fn action_label(action: &str) -> String {
     tr(key, &[])
 }
 
+/// 鍵盤分類第幾組的名稱。
+fn key_group_name(g: usize) -> String {
+    match g {
+        0 => t!("grp-keys-app"),
+        1 => t!("grp-keys-terminals"),
+        2 => t!("grp-keys-focus"),
+        3 => t!("grp-keys-handoff"),
+        4 => t!("grp-keys-in-terminal"),
+        _ => t!("grp-keys-other"),
+    }
+}
+
+/// 一個動作在鍵盤分類的 (分組, 組內順序)。
+fn key_group(action: &str) -> (usize, usize) {
+    const ORDER: [&[&str]; 5] = [
+        &[
+            "plume::OpenPalette",
+            "plume::OpenSettings",
+            "plume::Hide",
+            "plume::HideOthers",
+            "plume::Quit",
+        ],
+        &[
+            "plume::NewPane",
+            "plume::SplitRight",
+            "plume::SplitDown",
+            "plume::ToggleZoom",
+            "plume::ClosePane",
+            "plume::NextTab",
+            "plume::PrevTab",
+        ],
+        &[
+            "plume::GoToRequest",
+            "plume::NextPane",
+            "plume::PrevPane",
+            "plume::FocusLeft",
+            "plume::FocusRight",
+            "plume::FocusUp",
+            "plume::FocusDown",
+        ],
+        &["plume::OpenHandoff", "handoff::Send", "handoff::Dismiss"],
+        &[
+            "terminal::Copy",
+            "terminal::Paste",
+            "terminal::SelectAll",
+            "terminal::Find",
+        ],
+    ];
+    for (g, list) in ORDER.iter().enumerate() {
+        if let Some(i) = list.iter().position(|a| *a == action) {
+            return (g, i);
+        }
+    }
+    if action.starts_with("terminal::") {
+        (4, usize::MAX)
+    } else {
+        (5, 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn item(category: Category, label: &str, keywords: &'static str) -> Item {
-        Item::new(category, label, keywords, div())
+        Item::new(category, "", label, keywords, div())
     }
 
     /// 搜尋：標籤、中英文關鍵字、分類名稱都找得到，不分大小寫。
@@ -1036,6 +1100,7 @@ mod tests {
         assert!(!size.matches("sound"));
         let keys = Item::new(
             Category::Keyboard,
+            "",
             "命令面板",
             format!(
                 "plume::OpenPalette cmd-k {} shortcut",

@@ -20,6 +20,7 @@ use gpui::{
 use plume_config::import::{Cursor, Found, Item, Source, Tool};
 use plume_config::{Change, Value};
 use plume_i18n::{Lang, t};
+use plume_kit::form;
 use plume_kit::plume_theme::{Light, SHAPE, UiTokens, fonts};
 use plume_kit::{QuietButton, Segmented, color, hair, heading};
 
@@ -276,56 +277,150 @@ impl Onboarding {
         }
     }
 
+    /// 步驟清單裡標題下面那一行。
+    fn step_sub(step: usize) -> String {
+        match step {
+            0 => t!("onb-sub-welcome"),
+            1 => t!("onb-sub-import"),
+            2 => t!("onb-sub-agents"),
+            3 => t!("onb-sub-cli"),
+            4 => t!("onb-sub-notify"),
+            _ => t!("onb-sub-workspace"),
+        }
+    }
+
+    /// 大標題（第一步是「歡迎使用 Plume」）。
+    fn step_heading(step: usize) -> String {
+        match step {
+            0 => t!("onb-welcome-title"),
+            4 => t!("onb-notify-title"),
+            s => Self::step_title(s),
+        }
+    }
+
+    fn step_lead(step: usize) -> String {
+        match step {
+            0 => t!("onb-welcome-lead"),
+            1 => t!("onb-import-lead"),
+            2 => t!("onb-agents-lead"),
+            3 => t!("onb-cli-lead"),
+            4 => t!("onb-notify-lead"),
+            _ => t!("onb-workspace-lead"),
+        }
+    }
+
     fn render_welcome(&mut self, t: &'static UiTokens, cx: &mut Context<Self>) -> AnyElement {
+        let c = t.color;
         let light = plume_kit::light(cx);
-        let languages = Segmented::new(
-            "onb-language",
-            std::iter::once(t!("language-system"))
-                .chain(Lang::ALL.iter().map(|l| l.native_name().to_string())),
-            match self.config.ui.language {
-                None => 0,
-                Some(l) => 1 + Lang::ALL.iter().position(|x| *x == l).unwrap_or(0),
-            },
-        )
-        .on_select(self.picker(cx, |i| {
-            let v = match i.checked_sub(1).and_then(|i| Lang::ALL.get(i)) {
-                Some(l) => Value::Str(l.code().into()),
-                None => Value::Remove,
+        // 語言：一排按鈕片，選中的有藍框。名稱用那個語言自己的寫法。
+        let current = match self.config.ui.language {
+            None => 0,
+            Some(l) => 1 + Lang::ALL.iter().position(|x| *x == l).unwrap_or(0),
+        };
+        let names = std::iter::once(t!("language-system"))
+            .chain(Lang::ALL.iter().map(|l| l.native_name().to_string()));
+        let languages = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(10.0))
+            .children(names.enumerate().map(|(i, name)| {
+                let pick = self.picker(cx, |i| {
+                    let v = match i.checked_sub(1).and_then(|i| Lang::ALL.get(i)) {
+                        Some(l) => Value::Str(l.code().into()),
+                        None => Value::Remove,
+                    };
+                    vec![Change::new("ui", "language", v)]
+                });
+                chip(t, ("onb-lang", i), name, i == current)
+                    .on_click(move |_, w, cx| pick(i, w, cx))
+            }));
+        // 光線：四張小預覽（晨、午後、夜、自動），點了整個介面跟著換。
+        let chosen = if self.config.ui.auto_light {
+            Light::ALL.len()
+        } else {
+            Light::ALL.iter().position(|l| *l == light).unwrap_or(0)
+        };
+        let cards = (0..=Light::ALL.len()).map(|i| {
+            let (name, sub) = match Light::ALL.get(i) {
+                Some(Light::Morning) => (t!("light-morning"), t!("onb-light-morning")),
+                Some(Light::Afternoon) => (t!("light-afternoon"), t!("onb-light-afternoon")),
+                Some(Light::Night) => (t!("light-night"), t!("onb-light-night")),
+                None => (t!("light-auto"), t!("onb-light-auto")),
             };
-            vec![Change::new("ui", "language", v)]
-        }));
-        let lights = Segmented::new(
-            "onb-light",
-            [
-                t!("light-morning"),
-                t!("light-afternoon"),
-                t!("light-night"),
-                t!("light-auto"),
-            ],
-            if self.config.ui.auto_light {
-                Light::ALL.len()
-            } else {
-                Light::ALL.iter().position(|l| *l == light).unwrap_or(0)
-            },
-        )
-        .on_select(self.picker(cx, |i| {
-            let name = Light::ALL.get(i).map_or("auto", |l| l.name());
-            vec![Change::new("ui", "light", Value::Str(name.to_string()))]
-        }));
+            let pick = self.picker(cx, |i| {
+                let name = Light::ALL.get(i).map_or("auto", |l| l.name());
+                vec![Change::new("ui", "light", Value::Str(name.to_string()))]
+            });
+            let on = i == chosen;
+            div()
+                .id(("onb-light", i))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .on_click(move |_, w, cx| pick(i, w, cx))
+                .child(
+                    div()
+                        .h(px(104.0))
+                        .rounded(px(10.0))
+                        .overflow_hidden()
+                        .border(px(if on { 2.0 } else { 1.0 }))
+                        .border_color(color(if on { c.voice_a } else { c.line_strong }))
+                        .child(match Light::ALL.get(i) {
+                            Some(l) => mini_window(*l),
+                            // 自動：一半晨、一半夜。
+                            None => div()
+                                .size_full()
+                                .flex()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h_full()
+                                        .overflow_hidden()
+                                        .child(mini_window(Light::Morning)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h_full()
+                                        .overflow_hidden()
+                                        .child(mini_window(Light::Night)),
+                                ),
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(if on {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(px(16.0))
+                        .text_color(color(c.ink_soft))
+                        .child(sub),
+                )
+        });
         div()
             .flex()
             .flex_col()
-            .gap(px(18.0))
-            .child(lead(t, t!("onb-welcome-lead")))
-            .child(field(t, t!("row-language"), div().flex().child(languages)))
-            .child(field(
+            .gap(px(26.0))
+            .child(section(t, t!("row-language"), languages))
+            .child(section(
                 t,
                 t!("row-light"),
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
-                    .child(div().flex().child(lights))
+                    .gap(px(18.0))
+                    .child(div().flex().gap(px(14.0)).children(cards))
                     .child(soft(t, t!("onb-light-note"))),
             ))
             .into_any_element()
@@ -336,70 +431,105 @@ impl Onboarding {
         let Some(found) = self.found.clone() else {
             return soft(t, t!("checking")).into_any_element();
         };
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(lead(t, t!("onb-import-lead")));
+        let mut body = div().flex().flex_col().gap(px(16.0));
         if found.is_empty() {
-            body = body.child(soft(t, t!("onb-import-none")));
+            // 沒找到：說清楚找了哪些、之後在哪裡改。
+            body = body.child(form::group(
+                t,
+                None,
+                vec![
+                    form::Row::new(t!("onb-import-none-title"))
+                        .note(t, t!("onb-import-none"))
+                        .lead(form::icon(form::icons::FOLDER, 18.0, color(c.ink_soft)))
+                        .into_any_element(),
+                ],
+            ));
         } else {
-            let this = cx.entity().downgrade();
-            let sources = Segmented::new(
-                "onb-sources",
-                found.iter().map(|f| f.source.name().to_string()),
-                self.source,
-            )
-            .on_select(move |i, _, cx| {
-                this.update(cx, |s, cx| {
-                    s.pick_source(i);
-                    cx.notify();
-                })
-                .ok();
-            });
-            body = body.child(div().flex().child(sources));
+            if found.len() > 1 {
+                let this = cx.entity().downgrade();
+                let sources = Segmented::new(
+                    "onb-sources",
+                    found.iter().map(|f| f.source.name().to_string()),
+                    self.source,
+                )
+                .on_select(move |i, _, cx| {
+                    this.update(cx, |s, cx| {
+                        s.pick_source(i);
+                        cx.notify();
+                    })
+                    .ok();
+                });
+                body = body.child(sources);
+            }
             if let Some(f) = found.get(self.source) {
-                body = body
-                    .child(plume_kit::mono(t, crate::workbench::tilde(&f.path)))
-                    .child(self.render_found(t, f, cx));
+                body = body.child(self.render_found(t, f, cx));
             }
         }
         // 用了的工具：Plume 有對應的處理。
-        for tool in &self.tools {
-            let text = match tool {
-                Tool::Starship => t!("onb-tool-starship"),
-                Tool::Neovim => t!("onb-tool-nvim"),
-                Tool::Autosuggestions => t!("onb-tool-autosuggest"),
-            };
-            body = body.child(
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .text_size(px(12.0))
-                    .text_color(color(c.ink_soft))
-                    .child(div().text_color(color(c.voice_a)).child("·"))
-                    .child(text),
-            );
+        if !self.tools.is_empty() {
+            let rows = self
+                .tools
+                .iter()
+                .map(|tool| {
+                    let text = match tool {
+                        Tool::Starship => t!("onb-tool-starship"),
+                        Tool::Neovim => t!("onb-tool-nvim"),
+                        Tool::Autosuggestions => t!("onb-tool-autosuggest"),
+                    };
+                    form::Row::new(text)
+                        .lead(form::icon(form::icons::CHECK, 14.0, color(c.voice_a)))
+                        .into_any_element()
+                })
+                .collect();
+            body = body.child(form::group(t, Some(t!("onb-tools").into()), rows));
         }
         body.into_any_element()
     }
 
     fn render_found(&self, t: &'static UiTokens, f: &Found, cx: &mut Context<Self>) -> AnyElement {
         let c = t.color;
-        let mut rows = div().flex().flex_col().gap(px(2.0));
+        let mut rows: Vec<AnyElement> = Vec::new();
+        // 第一列：哪個終端、哪個檔案。
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(16.0))
+                .py(px(11.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(f.source.name().to_string()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(
+                            plume_kit::mono(t, crate::workbench::tilde(&f.path))
+                                .text_size(px(11.5)),
+                        ),
+                )
+                .into_any_element(),
+        );
         for item in f.items() {
             let (label, value): (String, AnyElement) = match item {
                 Item::FontFamily => {
                     let name = f.font_family.clone().unwrap_or_default();
                     let value = if self.font_installed(f) {
-                        div().child(name).into_any_element()
+                        mono_value(t, name).into_any_element()
                     } else {
                         div()
                             .flex()
                             .gap(px(8.0))
-                            .child(name)
+                            .child(mono_value(t, name))
                             .child(
                                 div()
+                                    .text_size(px(11.5))
                                     .text_color(color(c.state_error))
                                     .child(t!("onb-font-missing")),
                             )
@@ -409,66 +539,39 @@ impl Onboarding {
                 }
                 Item::FontSize => (
                     t!("row-font-size"),
-                    div()
-                        .child(format!("{}", f.font_size.unwrap_or_default()))
+                    mono_value(t, format!("{}", f.font_size.unwrap_or_default()))
                         .into_any_element(),
                 ),
                 Item::LineHeight => (
                     t!("row-line-height"),
-                    div()
-                        .child(format!("{:.1}", f.line_height.unwrap_or_default()))
+                    mono_value(t, format!("{:.1}", f.line_height.unwrap_or_default()))
                         .into_any_element(),
                 ),
                 Item::Scrollback => (
                     t!("row-scrollback"),
-                    div()
-                        .child(f.scrollback.unwrap_or_default().to_string())
-                        .into_any_element(),
+                    mono_value(t, f.scrollback.unwrap_or_default().to_string()).into_any_element(),
                 ),
                 Item::Colors => (t!("onb-colors"), swatches(t, f)),
             };
             let on = self.picks.contains(&item);
-            rows = rows.child(
+            rows.push(
                 div()
                     .id(SharedString::from(format!("onb-pick-{item:?}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .py(px(5.0))
                     .cursor_pointer()
                     .on_click(cx.listener(move |s, _, _, cx| s.toggle_pick(item, cx)))
-                    .child(check(t, on))
-                    .child(
-                        div()
-                            .w(px(96.0))
-                            .flex_none()
-                            .text_size(px(13.0))
-                            .text_color(color(c.ink_muted))
-                            .child(label),
-                    )
-                    .child(div().flex_1().min_w_0().text_size(px(13.0)).child(value)),
+                    .child(form::Row::new(label).lead(check(t, on)).control(value))
+                    .into_any_element(),
             );
         }
         // 讀到但 Plume 還沒有的設定：給人看，不勾。
-        let later = |label: String, value: String| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .py(px(5.0))
-                .text_size(px(13.0))
-                .text_color(color(c.ink_soft))
-                .child(div().w(px(14.0)).flex_none())
-                .child(div().w(px(96.0)).flex_none().child(label))
-                .child(div().flex_1().min_w_0().child(value))
-        };
+        let mut later: Vec<String> = Vec::new();
         if let Some(cur) = f.cursor {
             let shape = match cur {
                 Cursor::Block => t!("onb-cursor-block"),
                 Cursor::Bar => t!("onb-cursor-bar"),
                 Cursor::Underline => t!("onb-cursor-underline"),
             };
-            rows = rows.child(later(t!("onb-cursor"), t!("onb-not-yet", value = shape)));
+            later.push(format!("{}：{}", t!("onb-cursor"), shape));
         }
         if let Some(alt) = f.option_as_alt {
             let v = if alt {
@@ -476,29 +579,50 @@ impl Onboarding {
             } else {
                 t!("onb-option-text")
             };
-            rows = rows.child(later(t!("onb-option"), t!("onb-not-yet", value = v)));
+            later.push(format!("{}：{}", t!("onb-option"), v));
         }
         if f.colors.is_empty()
             && let Some(name) = &f.theme
         {
-            rows = rows.child(later(
-                t!("onb-colors"),
-                t!("onb-scheme-unreadable", name = name),
-            ));
+            later.push(t!("onb-scheme-unreadable", name = name));
+        }
+        let mut list = form::card(t);
+        for (i, r) in rows.into_iter().enumerate() {
+            list = list.child(
+                div()
+                    .when(i > 0, |d| d.border_t_1().border_color(hair(t)))
+                    .child(r),
+            );
+        }
+        if !later.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .border_t_1()
+                    .border_color(hair(t))
+                    .bg(color(c.surface_mist).opacity(0.5))
+                    .rounded_b(px(form::CARD_RADIUS))
+                    .child(form::note(
+                        t,
+                        t!("onb-not-yet-list", items = later.join("、")),
+                    )),
+            );
         }
 
         let applied = self.applied == Some(f.source);
         div()
             .flex()
-            .gap(px(18.0))
-            .child(div().flex_1().min_w_0().child(rows))
+            .gap(px(20.0))
+            .child(div().flex_1().min_w_0().child(list))
             .child(
                 div()
-                    .w(px(340.0))
+                    .w(px(300.0))
                     .flex_none()
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
+                    .child(eyebrow(t, t!("onb-preview")))
                     .child(self.preview(t, f))
                     .child(
                         div()
@@ -514,8 +638,16 @@ impl Onboarding {
                             .when(applied, |d| {
                                 d.child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
                                         .text_size(px(12.0))
                                         .text_color(color(c.voice_a))
+                                        .child(form::icon(
+                                            form::icons::CHECK,
+                                            12.0,
+                                            color(c.voice_a),
+                                        ))
                                         .child(t!("onb-applied")),
                                 )
                             }),
@@ -599,87 +731,107 @@ impl Onboarding {
     }
 
     fn render_agents(&mut self, t: &'static UiTokens, cx: &mut Context<Self>) -> AnyElement {
-        let c = t.color;
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(lead(t, t!("onb-agents-lead")));
+        let mut body = div().flex().flex_col().gap(px(12.0));
         match self.setup.setup.clone() {
             None => body = body.child(soft(t, t!("checking"))),
             Some(s) => {
                 let home = dirs::home_dir().unwrap_or_default();
+                let mut rows = Vec::new();
                 for a in &s.agents {
                     let files = crate::setup::integration_files(a.agent, &home)
                         .iter()
                         .map(|p| crate::workbench::tilde(p))
                         .collect::<Vec<_>>()
                         .join("、");
-                    body = body.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(field(
-                                t,
-                                a.label.to_string(),
-                                crate::setup_ui::render_agent(self, a, cx),
-                            ))
-                            .when(a.exe.is_some(), |d| {
-                                d.child(
-                                    div()
-                                        .pl(px(136.0 + 14.0))
-                                        .text_size(px(12.0))
-                                        .text_color(color(c.ink_soft))
-                                        .child(t!("onb-agent-files", files = files)),
-                                )
-                            }),
-                    );
+                    let parts = crate::setup_ui::agent_parts(self, a, cx);
+                    let mut row = parts.row(a.label);
+                    // 還沒認得的：先說會改哪些檔案。
+                    let current = matches!(&a.status, Ok(st) if st.current);
+                    if a.exe.is_some() && !current {
+                        row = row.below(form::note(t, t!("onb-agent-files", files = files)));
+                    }
+                    rows.push(row.into_any_element());
                 }
+                body = body.child(form::group(t, None, rows));
             }
         }
         body.child(self.note(t)).into_any_element()
     }
 
     fn render_cli(&mut self, t: &'static UiTokens, cx: &mut Context<Self>) -> AnyElement {
+        let c = t.color;
         let row = match self.setup.setup.clone() {
-            Some(s) => crate::setup_ui::render_cli(self, &s, cx),
-            None => soft(t, t!("checking")).into_any_element(),
+            Some(s) => crate::setup_ui::cli_parts(self, &s, cx).row(t!("row-cli")),
+            None => form::Row::new(t!("row-cli")).note(t, t!("checking")),
         };
+        // 用起來的樣子。
+        let prompt = |cmd: &str| {
+            div()
+                .flex()
+                .gap(px(8.0))
+                .child(div().text_color(color(c.voice_a)).child("❯"))
+                .child(cmd.to_string())
+        };
+        let out = |line: String| div().text_color(color(c.ink_muted)).child(line);
+        let sample = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .px(px(16.0))
+            .py(px(14.0))
+            .rounded(px(form::CARD_RADIUS))
+            .bg(color(c.surface_mist).opacity(0.7))
+            .font_family(fonts::MONO)
+            .text_size(px(12.5))
+            .line_height(px(20.0))
+            .text_color(color(c.ink_body))
+            .child(prompt("plume ls"))
+            .child(out(t!("onb-cli-sample-1")))
+            .child(out(t!("onb-cli-sample-2")))
+            .child(prompt("plume wait 2 && plume send 1 \"codex done\""));
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .child(lead(t, t!("onb-cli-lead")))
-            .child(field(t, t!("row-cli"), row))
+            .gap(px(16.0))
+            .child(sample)
+            .child(form::group(t, None, vec![row.into_any_element()]))
             .child(self.note(t))
             .into_any_element()
     }
 
     fn render_notify(&mut self, t: &'static UiTokens, cx: &mut Context<Self>) -> AnyElement {
-        let c = t.color;
-        let bullet = |text: String| {
-            div()
-                .flex()
-                .gap(px(8.0))
-                .text_size(px(13.0))
-                .child(div().text_color(color(c.voice_b)).child("●"))
-                .child(text)
-        };
+        let mark = |m: plume_kit::Mark, id: &'static str| plume_kit::status_mark(t, m, id);
+        let rows = vec![
+            form::Row::new(t!("onb-notify-waiting-title"))
+                .note(t, t!("onb-notify-waiting-note"))
+                .lead(mark(plume_kit::Mark::NeedsYou, "onb-mark-waiting"))
+                .into_any_element(),
+            form::Row::new(t!("onb-notify-error-title"))
+                .note(t, t!("onb-notify-error-note"))
+                .lead(mark(plume_kit::Mark::Error, "onb-mark-error"))
+                .into_any_element(),
+            form::Row::new(t!("onb-notify-done-title"))
+                .note(t, t!("onb-notify-done-note"))
+                .lead(mark(plume_kit::Mark::Done, "onb-mark-done"))
+                .into_any_element(),
+        ];
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .child(lead(t, t!("onb-notify-lead")))
-            .child(bullet(t!("onb-notify-waiting")))
-            .child(bullet(t!("onb-notify-done")))
-            .child(bullet(t!("onb-notify-front")))
+            .gap(px(18.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(form::group(t, None, rows))
+                    .child(form::note(t, t!("onb-notify-front")).px(px(4.0))),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .mt(px(8.0))
                     .child(
                         QuietButton::new("onb-notify-test", t!("onb-notify-allow"))
                             .primary()
@@ -694,13 +846,13 @@ impl Onboarding {
 
     fn render_workspace(&mut self, t: &'static UiTokens, cx: &mut Context<Self>) -> AnyElement {
         let c = t.color;
-        let mut list = div().flex().flex_col().gap(px(2.0));
         let mut all = self.recent.clone();
         for p in &self.projects {
             if !all.contains(p) {
                 all.push(p.clone());
             }
         }
+        let mut rows: Vec<AnyElement> = Vec::new();
         for (i, p) in all.into_iter().enumerate() {
             let on = self.projects.contains(&p);
             let name = p
@@ -708,45 +860,39 @@ impl Onboarding {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let path = crate::workbench::tilde(&p);
-            list = list.child(
+            rows.push(
                 div()
                     .id(SharedString::from(format!("onb-project-{i}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .py(px(5.0))
                     .cursor_pointer()
+                    .hover(|d| d.bg(color(c.surface_mist).opacity(0.4)))
                     .on_click(cx.listener(move |s, _, _, cx| s.toggle_project(p.clone(), cx)))
-                    .child(check(t, on))
                     .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
+                        form::Row::new(name)
+                            .lead(check(t, on))
+                            .subtitle(plume_kit::mono(t, path).text_size(px(11.5))),
                     )
-                    .child(div().flex_1().min_w_0().child(plume_kit::mono(t, path))),
+                    .into_any_element(),
             );
         }
+        rows.push(
+            div()
+                .id("onb-choose")
+                .cursor_pointer()
+                .hover(|d| d.bg(color(c.surface_mist).opacity(0.4)))
+                .on_click(cx.listener(|s, _, _, cx| s.choose_folders(cx)))
+                .child(form::Row::new(t!("onb-choose-folders")).lead(form::icon(
+                    form::icons::FOLDER,
+                    16.0,
+                    color(c.voice_a),
+                )))
+                .into_any_element(),
+        );
+        let name = (!self.recent.is_empty()).then(|| SharedString::from(t!("onb-recent")));
         div()
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(lead(t, t!("onb-workspace-lead")))
-            .when(!self.recent.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(color(c.ink_soft))
-                        .child(t!("onb-recent")),
-                )
-            })
-            .child(list)
-            .child(
-                div().flex().child(
-                    QuietButton::new("onb-choose", t!("onb-choose-folders"))
-                        .on_click(cx.listener(|s, _, _, cx| s.choose_folders(cx))),
-                ),
-            )
+            .child(form::group(t, name, rows))
             .into_any_element()
     }
 
@@ -762,7 +908,7 @@ impl Onboarding {
             .into_any_element()
     }
 
-    /// 分段選擇選了第 i 個：寫進設定檔。
+    /// 選了第 i 個：寫進設定檔。
     fn picker(
         &self,
         cx: &mut Context<Self>,
@@ -789,57 +935,148 @@ impl Render for Onboarding {
             4 => self.render_notify(t, cx),
             _ => self.render_workspace(t, cx),
         };
-        // 上面：六步的進度與「略過」。
-        let dots = div()
+
+        // 左邊：Plume 與六步（走過的打勾，現在這一步藍圈）。
+        let steps = div().flex().flex_col().children((0..STEPS).map(|i| {
+            let (now, done) = (i == step, i < step);
+            let dot = div()
+                .size(px(22.0))
+                .flex_none()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(done, |d| {
+                    d.bg(color(c.voice_a)).child(form::icon(
+                        form::icons::CHECK,
+                        12.0,
+                        color(c.surface_card),
+                    ))
+                })
+                .when(now, |d| {
+                    d.border_2()
+                        .border_color(color(c.voice_a))
+                        .bg(color(c.surface_card))
+                        .text_color(color(c.voice_a))
+                        .child((i + 1).to_string())
+                })
+                .when(!now && !done, |d| {
+                    d.border_1()
+                        .border_color(color(c.line_control))
+                        .text_color(color(c.ink_soft))
+                        .child((i + 1).to_string())
+                });
+            div()
+                .id(SharedString::from(format!("onb-dot-{i}")))
+                .flex()
+                .gap(px(12.0))
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, _, cx| s.go(i, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .flex_none()
+                        .child(dot)
+                        .child(div().w(px(2.0)).h(px(24.0)).when(i + 1 < STEPS, |d| {
+                            d.bg(color(if done { c.voice_a } else { c.line_hair }))
+                        })),
+                )
+                .child(
+                    div()
+                        .pt(px(2.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(color(if now || !done {
+                                    c.ink_body
+                                } else {
+                                    c.ink_muted
+                                }))
+                                .when(now, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .child(Self::step_title(i)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(color(c.ink_soft))
+                                .child(Self::step_sub(i)),
+                        ),
+                )
+        }));
+        let rail = div()
+            .w(px(250.0))
+            .flex_none()
+            .h_full()
+            .pt(px(52.0))
+            .px(px(22.0))
+            .bg(color(c.surface_mist).opacity(0.45))
+            .border_r_1()
+            .border_color(hair(t))
             .flex()
-            .items_center()
-            .gap(px(14.0))
-            .children((0..STEPS).map(|i| {
-                let (now, done) = (i == step, i < step);
+            .flex_col()
+            .child(
                 div()
-                    .id(SharedString::from(format!("onb-dot-{i}")))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |s, _, _, cx| s.go(i, cx)))
+                    .gap(px(10.0))
+                    .pb(px(28.0))
+                    .child(crate::brand_icon(34.0))
                     .child(
                         div()
-                            .size(px(18.0))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(10.0))
-                            .border_1()
-                            .when(now, |d| {
-                                d.bg(color(c.voice_a))
-                                    .border_color(color(c.voice_a))
-                                    .text_color(color(c.surface_card))
-                            })
-                            .when(done, |d| {
-                                d.border_color(color(c.voice_a))
-                                    .text_color(color(c.voice_a))
-                            })
-                            .when(!now && !done, |d| {
-                                d.border_color(color(c.line_control))
-                                    .text_color(color(c.ink_soft))
-                            })
-                            .child(if done {
-                                "✓".to_string()
-                            } else {
-                                (i + 1).to_string()
-                            }),
-                    )
-                    .child(
+                            .text_size(px(17.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Plume"),
+                    ),
+            )
+            .child(steps);
+
+        // 上面：第幾步、進度條、略過。
+        let top = div()
+            .flex_none()
+            .h(px(52.0))
+            .px(px(44.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(color(c.ink_soft))
+                    .child(format!("{} / {}", step + 1, STEPS)),
+            )
+            .child(
+                div()
+                    .w(px(220.0))
+                    .flex()
+                    .gap(px(4.0))
+                    .children((0..STEPS).map(|i| {
                         div()
-                            .text_size(px(12.0))
-                            .text_color(color(if now { c.ink_body } else { c.ink_soft }))
-                            .child(Self::step_title(i)),
-                    )
-            }));
+                            .flex_1()
+                            .h(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(color(if i <= step { c.voice_a } else { c.line_hair }))
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                QuietButton::new("onb-skip", t!("onb-skip"))
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|s, _, _, cx| s.go(STEPS, cx))),
+            );
+
         let last = step + 1 == STEPS;
         let footer = div()
+            .flex_none()
+            .px(px(44.0))
+            .py(px(16.0))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -881,6 +1118,41 @@ impl Render for Onboarding {
                 .on_click(cx.listener(move |s, _, _, cx| s.go(step + 1, cx))),
             );
 
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(top)
+            .child(
+                div()
+                    .id("onb-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(44.0))
+                    .pt(px(18.0))
+                    .pb(px(24.0))
+                    .child(
+                        div()
+                            .max_w(px(820.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(28.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.0))
+                                    .child(heading(t, Self::step_heading(step), 28.0))
+                                    .child(lead(t, Self::step_lead(step)).max_w(px(620.0))),
+                            )
+                            .child(body),
+                    ),
+            )
+            .child(footer);
+
         div()
             .id("onboarding")
             .track_focus(&self.focus)
@@ -899,67 +1171,8 @@ impl Render for Onboarding {
                     .left_0()
                     .size_full()
                     .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(px(48.0))
-                            .pl(px(88.0))
-                            .pr(px(16.0))
-                            .flex()
-                            .items_center()
-                            .border_b_1()
-                            .border_color(hair(t))
-                            .child(div().flex_1().min_w_0().child(dots))
-                            .child(
-                                QuietButton::new("onb-skip", t!("onb-skip"))
-                                    .ghost()
-                                    .small()
-                                    .on_click(cx.listener(|s, _, _, cx| s.go(STEPS, cx))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("onb-body")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .flex()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(760.0))
-                                    .max_w_full()
-                                    .px(px(32.0))
-                                    .pt(px(40.0))
-                                    .pb(px(24.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(18.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_baseline()
-                                            .gap(px(10.0))
-                                            .child(plume_kit::numeral(
-                                                t,
-                                                plume_kit::roman(step + 1),
-                                                16.0,
-                                            ))
-                                            .child(heading(t, Self::step_title(step), 24.0)),
-                                    )
-                                    .child(body),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(24.0))
-                            .py(px(12.0))
-                            .border_t_1()
-                            .border_color(hair(t))
-                            .child(footer),
-                    ),
+                    .child(rail)
+                    .child(main),
             )
     }
 }
@@ -968,21 +1181,155 @@ impl Render for Onboarding {
 fn check(t: &UiTokens, on: bool) -> gpui::Div {
     let c = t.color;
     div()
-        .size(px(14.0))
+        .size(px(16.0))
         .flex_none()
-        .rounded(px(SHAPE.radius_mark))
-        .border_1()
+        .rounded(px(4.0))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(10.0))
         .when(on, |d| {
-            d.bg(color(c.voice_a))
-                .border_color(color(c.voice_a))
-                .text_color(color(c.surface_card))
-                .child("✓")
+            d.bg(color(c.voice_a)).child(form::icon(
+                form::icons::CHECK,
+                11.0,
+                color(c.surface_card),
+            ))
         })
-        .when(!on, |d| d.border_color(color(c.line_control)))
+        .when(!on, |d| {
+            d.border(px(1.5))
+                .border_color(color(c.line_control))
+                .bg(color(c.surface_card))
+        })
+}
+
+/// 可以選的按鈕片：選中的是藍色粗框。
+fn chip(
+    t: &UiTokens,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let c = t.color;
+    div()
+        .id(id.into())
+        .px(px(14.0))
+        .py(px(7.0))
+        .rounded(px(8.0))
+        .bg(color(c.surface_card))
+        .text_size(px(13.0))
+        .cursor_pointer()
+        .when(on, |d| {
+            d.border_2()
+                .border_color(color(c.voice_a))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(!on, |d| {
+            d.border_1()
+                .border_color(color(c.line_strong))
+                .hover(|d| d.border_color(color(c.voice_a)))
+        })
+        .child(label.into())
+}
+
+/// 一段：小標題、內容。
+fn section(t: &UiTokens, name: impl Into<SharedString>, body: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(eyebrow(t, name))
+        .child(body)
+}
+
+/// 小標題。
+fn eyebrow(t: &UiTokens, text: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(t.color.ink_soft))
+        .child(text.into())
+}
+
+/// 讀到的值（等寬）。
+fn mono_value(t: &UiTokens, text: impl Into<SharedString>) -> gpui::Div {
+    plume_kit::mono(t, text).text_size(px(12.0))
+}
+
+/// 光線的小預覽：用那種光線的色票畫一個縮小的主視窗（側欄、終端面板）。
+fn mini_window(light: Light) -> gpui::Div {
+    let t = light.tokens();
+    let c = t.color;
+    div()
+        .size_full()
+        .p(px(9.0))
+        .flex()
+        .gap(px(6.0))
+        .bg(color(c.surface_paper))
+        .child(
+            div()
+                .w(px(38.0))
+                .h_full()
+                .rounded(px(5.0))
+                .bg(color(c.surface_mist))
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .h(px(4.0))
+                        .w(px(20.0))
+                        .rounded(px(2.0))
+                        .bg(color(c.ink_soft).opacity(0.5)),
+                )
+                .child(
+                    div()
+                        .h(px(4.0))
+                        .w(px(16.0))
+                        .rounded(px(2.0))
+                        .bg(color(c.voice_b)),
+                )
+                .child(
+                    div()
+                        .h(px(4.0))
+                        .w(px(22.0))
+                        .rounded(px(2.0))
+                        .bg(color(c.ink_soft).opacity(0.35)),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .rounded(px(5.0))
+                .bg(color(c.surface_card))
+                .border_1()
+                .border_color(color(c.line_hair))
+                .p(px(7.0))
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .h(px(4.0))
+                        .w(px(36.0))
+                        .rounded(px(2.0))
+                        .bg(color(c.voice_a)),
+                )
+                .child(
+                    div()
+                        .h(px(4.0))
+                        .w(px(52.0))
+                        .rounded(px(2.0))
+                        .bg(color(c.ink_soft).opacity(0.45)),
+                )
+                .child(
+                    div()
+                        .h(px(4.0))
+                        .w(px(28.0))
+                        .rounded(px(2.0))
+                        .bg(color(c.ink_soft).opacity(0.45)),
+                ),
+        )
 }
 
 /// 配色的色票：前景在背景上，加 16 色。
@@ -1048,24 +1395,6 @@ fn soft(t: &UiTokens, text: impl Into<SharedString>) -> gpui::Div {
         .line_height(px(18.0))
         .text_color(color(t.color.ink_soft))
         .child(text.into())
-}
-
-/// 一列：左邊標籤，右邊內容。
-fn field(t: &UiTokens, label: impl Into<SharedString>, body: impl IntoElement) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(14.0))
-        .min_h(px(34.0))
-        .child(
-            div()
-                .w(px(136.0))
-                .flex_none()
-                .text_size(px(13.0))
-                .text_color(color(t.color.ink_muted))
-                .child(label.into()),
-        )
-        .child(div().flex_1().min_w_0().child(body))
 }
 
 /// iTerm2 記的是 PostScript 名稱：問系統它是哪個字體家族。

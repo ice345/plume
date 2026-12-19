@@ -6,6 +6,7 @@
 //! 樣式對照原型 `design/prototype/index.html`：`.quiet`、`.seg`、`.tabs`、`.trow`、`.hint`、`kbd`、`.pane`。
 
 pub mod field;
+pub mod form;
 pub mod palette;
 
 use std::rc::Rc;

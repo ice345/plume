@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*, px};
 use plume_agents::hooks::Agent;
 use plume_i18n::t;
-use plume_kit::plume_theme::fonts;
 use plume_kit::{QuietButton, color};
 
 use crate::setup::{CliLink, Setup};
@@ -118,122 +117,138 @@ pub fn link<V: SetupHost>(this: &mut V, target: PathBuf, cx: &mut Context<V>) {
     );
 }
 
-pub fn render_agent<V: SetupHost>(
+/// 一列的三個部分：狀態（標籤下面那行）、右邊的按鈕、整列寬的補充（要複製的命令）。
+pub struct Parts {
+    pub state: AnyElement,
+    pub action: Option<AnyElement>,
+    pub below: Option<AnyElement>,
+}
+
+impl Parts {
+    /// 放進設定式的一列。
+    pub fn row(self, label: impl Into<SharedString>) -> plume_kit::form::Row {
+        let mut r = plume_kit::form::Row::new(label).subtitle(self.state);
+        if let Some(a) = self.action {
+            r = r.control(a);
+        }
+        if let Some(b) = self.below {
+            r = r.below(b);
+        }
+        r
+    }
+}
+
+/// 狀態那一行：一般是淡色的字；好的是藍色，錯的是紅色。
+fn status(t: &plume_kit::plume_theme::UiTokens, s: String, tone: Tone) -> AnyElement {
+    let c = t.color;
+    div()
+        .min_w_0()
+        .text_size(px(11.5))
+        .line_height(px(17.0))
+        .text_color(color(match tone {
+            Tone::Soft => c.ink_soft,
+            Tone::Good => c.voice_a,
+            Tone::Bad => c.state_error,
+        }))
+        .child(s)
+        .into_any_element()
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Soft,
+    Good,
+    Bad,
+}
+
+/// 複製一段字的按鈕。
+fn copy_button(id: impl Into<SharedString>, text: String) -> AnyElement {
+    QuietButton::new(id.into(), t!("copy"))
+        .small()
+        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+        .into_any_element()
+}
+
+pub fn agent_parts<V: SetupHost>(
     this: &V,
     a: &crate::setup::AgentSetup,
     cx: &mut Context<V>,
-) -> AnyElement {
+) -> Parts {
     let t = plume_kit::tokens(cx);
-    let c = t.color;
-    let soft = |s: String| {
-        div()
-            .min_w_0()
-            .text_size(px(13.0))
-            .text_color(color(c.ink_soft))
-            .child(s)
-    };
     let agent = a.agent;
     let button = |label: String, cx: &mut Context<V>| {
         QuietButton::new(
             SharedString::from(format!("integrate-{}", a.command)),
             label,
         )
+        .primary()
+        .small()
         .disabled(this.state_ref().busy)
         .on_click(cx.listener(move |s, _, _, cx| integrate(s, agent, cx)))
-    };
-    let (state, action): (AnyElement, Option<AnyElement>) = match (&a.exe, &a.status) {
-        (None, _) => (
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(soft(t!("agent-missing", cmd = a.command)))
-                .child(
-                    div()
-                        .font_family(fonts::MONO)
-                        .text_size(px(12.0))
-                        .text_color(color(c.ink_body))
-                        .child(a.install_hint()),
-                )
-                .into_any_element(),
-            Some({
-                let hint = a.install_hint();
-                QuietButton::new(
-                    SharedString::from(format!("copy-{}", a.command)),
-                    t!("copy"),
-                )
-                .ghost()
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(hint.into()))
-                })
-                .into_any_element()
-            }),
-        ),
-        (Some(_), Err(e)) => (
-            div()
-                .text_size(px(13.0))
-                .text_color(color(c.state_error))
-                .child(e.clone())
-                .into_any_element(),
-            None,
-        ),
-        (Some(exe), Ok(st)) if st.current => (
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(color(c.voice_a))
-                        .child(t!("agent-known")),
-                )
-                .child(soft(crate::workbench::tilde(exe)))
-                .into_any_element(),
-            None,
-        ),
-        (Some(_), Ok(st)) if st.hooks > 0 => (
-            soft(t!("agent-hooks-elsewhere")).into_any_element(),
-            Some(button(t!("update"), cx).into_any_element()),
-        ),
-        (Some(_), Ok(_)) => (
-            soft(t!("agent-unknown")).into_any_element(),
-            Some(button(t!("agent-integrate"), cx).into_any_element()),
-        ),
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .child(div().flex_1().min_w_0().child(state))
-        .children(action)
         .into_any_element()
+    };
+    match (&a.exe, &a.status) {
+        (None, _) => Parts {
+            state: status(t, t!("agent-missing", cmd = a.command), Tone::Soft),
+            action: Some(copy_button(
+                format!("copy-{}", a.command),
+                a.install_hint().to_string(),
+            )),
+            below: Some(plume_kit::form::code_block(t, a.install_hint()).into_any_element()),
+        },
+        (Some(_), Err(e)) => Parts {
+            state: status(t, e.clone(), Tone::Bad),
+            action: None,
+            below: None,
+        },
+        (Some(exe), Ok(st)) if st.current => Parts {
+            state: status(
+                t,
+                format!("{} · {}", t!("agent-known"), crate::workbench::tilde(exe)),
+                Tone::Good,
+            ),
+            action: None,
+            below: None,
+        },
+        (Some(_), Ok(st)) if st.hooks > 0 => Parts {
+            state: status(t, t!("agent-hooks-elsewhere"), Tone::Soft),
+            action: Some(button(t!("update"), cx)),
+            below: None,
+        },
+        (Some(_), Ok(_)) => Parts {
+            state: status(t, t!("agent-unknown"), Tone::Soft),
+            action: Some(button(t!("agent-integrate"), cx)),
+            below: None,
+        },
+    }
 }
 
-pub fn render_cli<V: SetupHost>(this: &V, setup: &Setup, cx: &mut Context<V>) -> AnyElement {
+pub fn cli_parts<V: SetupHost>(this: &V, setup: &Setup, cx: &mut Context<V>) -> Parts {
     let t = plume_kit::tokens(cx);
-    let c = t.color;
-    let soft = |s: String| {
-        div()
-            .min_w_0()
-            .text_size(px(13.0))
-            .text_color(color(c.ink_soft))
-            .child(s)
-    };
-    let (state, action): (AnyElement, Option<AnyElement>) = match &setup.cli {
-        CliLink::Linked(p) => (
-            soft(t!("cli-everywhere", path = crate::workbench::tilde(p))).into_any_element(),
-            None,
-        ),
-        CliLink::Other(p) => (
-            soft(t!("cli-other", path = crate::workbench::tilde(p))).into_any_element(),
-            None,
-        ),
+    match &setup.cli {
+        CliLink::Linked(p) => Parts {
+            state: status(
+                t,
+                t!("cli-everywhere", path = crate::workbench::tilde(p)),
+                Tone::Good,
+            ),
+            action: None,
+            below: None,
+        },
+        CliLink::Other(p) => Parts {
+            state: status(
+                t,
+                t!("cli-other", path = crate::workbench::tilde(p)),
+                Tone::Soft,
+            ),
+            action: None,
+            below: None,
+        },
         CliLink::Can(p) => {
             let target = p.clone();
-            (
-                soft(t!("cli-only-inside")).into_any_element(),
-                Some(
+            Parts {
+                state: status(t, t!("cli-only-inside"), Tone::Soft),
+                action: Some(
                     QuietButton::new(
                         "link-cli",
                         t!(
@@ -241,44 +256,19 @@ pub fn render_cli<V: SetupHost>(this: &V, setup: &Setup, cx: &mut Context<V>) ->
                             path = crate::workbench::tilde(p.parent().unwrap_or(p))
                         ),
                     )
+                    .primary()
+                    .small()
                     .disabled(this.state_ref().busy)
                     .on_click(cx.listener(move |s, _, _, cx| link(s, target.clone(), cx)))
                     .into_any_element(),
                 ),
-            )
+                below: None,
+            }
         }
-        CliLink::Manual(cmd) => {
-            let copy = cmd.clone();
-            (
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(soft(t!("cli-manual")))
-                    .child(
-                        div()
-                            .font_family(fonts::MONO)
-                            .text_size(px(12.0))
-                            .text_color(color(c.ink_body))
-                            .child(cmd.clone()),
-                    )
-                    .into_any_element(),
-                Some(
-                    QuietButton::new("copy-cli", t!("copy"))
-                        .ghost()
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                        })
-                        .into_any_element(),
-                ),
-            )
-        }
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .child(div().flex_1().min_w_0().child(state))
-        .children(action)
-        .into_any_element()
+        CliLink::Manual(cmd) => Parts {
+            state: status(t, t!("cli-manual"), Tone::Soft),
+            action: Some(copy_button("copy-cli", cmd.clone())),
+            below: Some(plume_kit::form::code_block(t, cmd.clone()).into_any_element()),
+        },
+    }
 }
