@@ -21,7 +21,7 @@ target/release/plume --panes 4
 
 從零試一次（歡迎設定從第一步開始，不動平常的 Plume）：`scripts/try-fresh.sh`。它用暫存的設定檔、資料庫與 plumed，
 讀得到你平常終端機的設定（示範匯入，只讀）；試完 `scripts/try-fresh.sh --clean`。歡迎設定第 3 步按「讓 Plume 認得它」
-和正式版一樣會改 `~/.claude`、`~/.codex`，不想改就按「稍後」。
+和正式版一樣會改 `~/.claude`、`~/.codex`，不想改就直接按「下一步」。
 
 打包成 App：`scripts/package-macos.sh` → `target/package/Plume.app` 與 `Plume-<版本>.dmg`（預設 ad-hoc 簽名，自己測試不需要
 Apple Developer 帳號；`PLUME_SIGN_IDENTITY` 可以指定鑰匙圈裡的憑證）。

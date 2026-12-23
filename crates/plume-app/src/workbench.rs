@@ -1395,6 +1395,8 @@ impl Workbench {
             cx.quit();
             return;
         }
+        // 可能是在設定視窗按的、或主視窗縮小了：問題要看得到。
+        window.activate_window();
         let (title, detail, buttons) = if local {
             (
                 t!("quit-local", n = busy),
