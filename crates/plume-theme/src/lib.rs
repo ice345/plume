@@ -1,8 +1,8 @@
-//! 介面主題：晨、午後、夜。
+//! 介面主題：白天、夜。
 //!
-//! 色票、光暈、窗光層、間距、圓角、陰影與動效都在 `tokens.rs`，由 `cargo xtask tokens`
+//! 色票、間距、圓角與動效都在 `tokens.rs`，由 `cargo xtask tokens`
 //! 從 bluebird 設計 skill（`resolve.mjs --json`）生成。**不要手改**：要調整就改 xtask 裡的
-//! state 或 `--override`，再重新生成；`cargo xtask tokens --check` 檢查有沒有漂移。
+//! state，再重新生成；`cargo xtask tokens --check` 檢查有沒有漂移。
 //!
 //! 字體不在生成範圍：skill 給的是網頁字體堆疊（含 macOS 沒內建的字型），
 //! 原生 app 用 [`fonts`] 手動對應到系統字型。
@@ -12,7 +12,7 @@
 
 mod tokens;
 
-pub use tokens::{AFTERNOON, MORNING, MOTION, NIGHT, SHAPE, SOURCE, SPACING};
+pub use tokens::{DAY, MOTION, NIGHT, SHAPE, SOURCE, SPACING};
 
 /// `0xRRGGBB`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -44,10 +44,11 @@ pub struct Tint {
 /// 標成裝飾的顏色不承載文字或意義。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
-    /// 底：紙。
+    /// 底：白紙。
     pub surface_paper: Rgb,
-    /// 面板的白紙。
+    /// 浮在紙上的面板（白天和紙一樣白）。
     pub surface_card: Rgb,
+    /// 玻璃後面：只看、不動手的東西（沒有焦點的終端、過去的紀錄、引用的程式碼）。能打字、能按的地方不用。
     pub surface_glass: Rgb,
     pub surface_mist: Rgb,
     /// 髮絲分隔線（裝飾）。
@@ -75,54 +76,16 @@ pub struct Palette {
     pub state_error: Rgb,
 }
 
-/// 紙上的橢圓光暈。位置與大小是畫面寬高的比例。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Glow {
-    pub name: &'static str,
-    pub tint: Tint,
-    /// 中心。
-    pub center: (f32, f32),
-    /// 橢圓半徑。
-    pub radius: (f32, f32),
-    /// 從中心到半徑的這個比例處淡到全透明。
-    pub fade: f32,
-}
-
-/// 午後的窗光：從上緣落下的暖色漸層。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LightLayer {
-    pub tint: Tint,
-    /// 在畫面高度的這個比例處淡到全透明。
-    pub stop: f32,
-}
-
-/// 外陰影（向下）。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shadow {
-    pub y: f32,
-    pub blur: f32,
-    pub color: Tint,
-}
-
 /// 一組光線的 tokens。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UiTokens {
     pub name: &'static str,
-    /// 給人看的名字：晨、午後、夜。
+    /// 給人看的名字：白天、夜。
     pub label: &'static str,
     /// 生成時用的 bluebird state。
     pub state: &'static str,
     pub dark: bool,
     pub color: Palette,
-    pub light_layer: Option<LightLayer>,
-    pub glows: &'static [Glow],
-    /// 紙紋的不透明度（0 = 不畫）。
-    pub grain: f32,
-    pub shadow_float: Shadow,
-    pub shadow_panel: Shadow,
-    pub shadow_lift: Shadow,
-    /// 面板上緣內側 1px 的高光。
-    pub panel_highlight: Tint,
 }
 
 /// 間距（px）。
@@ -162,29 +125,31 @@ pub struct Motion {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Light {
     #[default]
-    Morning,
-    Afternoon,
+    Day,
     Night,
 }
 
 impl Light {
-    pub const ALL: [Light; 3] = [Light::Morning, Light::Afternoon, Light::Night];
+    pub const ALL: [Light; 2] = [Light::Day, Light::Night];
 
     pub fn tokens(self) -> &'static UiTokens {
         match self {
-            Light::Morning => &MORNING,
-            Light::Afternoon => &AFTERNOON,
+            Light::Day => &DAY,
             Light::Night => &NIGHT,
         }
     }
 
-    /// 設定檔裡的名字：morning、afternoon、night。
+    /// 設定檔裡的名字：day、night。
     pub fn name(self) -> &'static str {
         self.tokens().name
     }
 
+    /// 舊的設定檔寫 morning、afternoon：都是白天。
     pub fn from_name(name: &str) -> Option<Light> {
-        Light::ALL.into_iter().find(|l| l.name() == name)
+        match name {
+            "morning" | "afternoon" => Some(Light::Day),
+            _ => Light::ALL.into_iter().find(|l| l.name() == name),
+        }
     }
 
     /// 這個光線預設搭配的終端主題是不是深色：只有「夜」是。
@@ -193,9 +158,9 @@ impl Light {
     }
 }
 
-/// 字體：bluebird 字體組 A（Études score notes）對應到系統字型。
+/// 字體：bluebird 字體組 D（只用系統字型）——標題用宋體（明朝），內文用系統的黑體。
 pub mod fonts {
-    /// 介面文字：系統 UI 字體；中文用蘋方繁體。
+    /// 介面文字：系統 UI 字體；中文是蘋方。
     pub const SANS: &str = ".SystemUIFont";
     pub const SANS_FALLBACK: &[&str] = &[
         "PingFang TC",
@@ -203,12 +168,14 @@ pub mod fonts {
         "Microsoft JhengHei UI",
         "Segoe UI",
     ];
-    /// 標題與少量裝飾文字：明朝體。
-    pub const DISPLAY: &str = "Hiragino Mincho ProN";
-    pub const DISPLAY_FALLBACK: &[&str] = &["Songti TC", "Yu Mincho", "Georgia"];
-    /// 序號（I、II、III）與計數：襯線斜體。
-    pub const NUMERAL: &str = "Georgia";
-    /// 數字、路徑、代碼。
+    /// 標題、按鈕上的字、欄位名稱、數字：宋體，放寬字距（`plume_kit::tracked`）。
+    /// macOS 內建，繁體字齊全（Big5 一、二級都有）；冬青明朝缺「值、啟、查」。
+    pub const DISPLAY: &str = if cfg!(windows) {
+        "PMingLiU"
+    } else {
+        "Songti TC"
+    };
+    /// 路徑、命令、程式碼。
     pub const MONO: &str = "Menlo";
     pub const MONO_FALLBACK: &[&str] = &["SF Mono", "Consolas", "PingFang TC"];
 }
@@ -268,7 +235,11 @@ mod tests {
         for l in Light::ALL {
             assert_eq!(Light::from_name(l.name()), Some(l));
         }
+        for old in ["morning", "afternoon"] {
+            assert_eq!(Light::from_name(old), Some(Light::Day), "old config files");
+        }
+        assert_eq!(Light::from_name("noon"), None);
         assert!(Light::Night.dark_terminal());
-        assert!(!Light::Afternoon.dark_terminal());
+        assert!(!Light::Day.dark_terminal());
     }
 }

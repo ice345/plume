@@ -102,12 +102,15 @@ fn open<'a>(
     launch(cx, scripts)
 }
 
-fn launch<'a>(
-    cx: &'a mut TestAppContext,
-    scripts: &[Option<&str>],
-) -> (Rig, &'a mut VisualTestContext) {
-    let sock = dir().join("s.sock");
-    let daemon = plume_daemon::Daemon::bind(&sock)
+/// 同一個程序裡的 plumed（代理換成 `cat`）、Plume 的連線、測試自己的連線。
+pub(super) fn serve(
+    sock: &Path,
+) -> (
+    crate::remote::Remote,
+    async_channel::Receiver<plume_ipc::Event>,
+    Client,
+) {
+    let daemon = plume_daemon::Daemon::bind(sock)
         .unwrap()
         .store(None)
         .agent_command("codex", "/bin/cat")
@@ -121,8 +124,16 @@ fn launch<'a>(
             .unwrap()
     });
     let (remote, events) =
-        crate::remote::Remote::connect(&sock, Path::new("/nonexistent/plumed")).unwrap();
-    let mut ctl = plume_ipc::connect(&sock, "window-test").unwrap();
+        crate::remote::Remote::connect(sock, Path::new("/nonexistent/plumed")).unwrap();
+    let ctl = plume_ipc::connect(sock, "window-test").unwrap();
+    (remote, events, ctl)
+}
+
+fn launch<'a>(
+    cx: &'a mut TestAppContext,
+    scripts: &[Option<&str>],
+) -> (Rig, &'a mut VisualTestContext) {
+    let (remote, events, mut ctl) = serve(&dir().join("s.sock"));
     for s in scripts.iter().flatten() {
         spawn(&mut ctl, s, &dir().join("work"));
     }
@@ -167,7 +178,7 @@ fn launch<'a>(
     (Rig { wb, ctl }, cx)
 }
 
-fn spawn(ctl: &mut Client, script: &str, cwd: &Path) -> u64 {
+pub(super) fn spawn(ctl: &mut Client, script: &str, cwd: &Path) -> u64 {
     let Response::Spawned { session } = ctl
         .call(Request::Spawn(SpawnRequest {
             program: Some("/bin/sh".into()),
@@ -449,5 +460,24 @@ window_test! {
         plan.detail = Some("批准計劃".into());
         rig.report(cx, id, plan);
         assert!(cx.debug_bounds(allow).is_none());
+    }
+}
+
+window_test! {
+    /// 右欄平常關著：再叫一次就關掉，鍵盤一直留在終端。Esc 是終端裡的程式的，不拿來關右欄。
+    fn the_right_column_opens_on_demand_and_leaves_the_keyboard_alone(cx) {
+        let (mut rig, cx) = open(cx, &[Some("cat > a")]);
+        let id = rig.ids()[0];
+        let side = |cx: &mut VisualTestContext| rig.wb.read_with(cx, |b, _| b.side);
+        assert_eq!(side(cx), None);
+        cx.dispatch_action(ShowChanges);
+        assert_eq!(side(cx), Some(Side::Changes));
+        cx.dispatch_action(ShowHandoffs);
+        assert_eq!(side(cx), Some(Side::Handoffs));
+        press(cx, "escape");
+        assert_eq!(side(cx), Some(Side::Handoffs));
+        assert_eq!(rig.focused(cx), Some(id));
+        cx.dispatch_action(ShowHandoffs);
+        assert_eq!(side(cx), None);
     }
 }

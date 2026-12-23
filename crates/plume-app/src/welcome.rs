@@ -1,4 +1,4 @@
-//! 首次啟動引導（M5-02）：詳情欄的「開始」分頁，不擋終端。
+//! 首次啟動引導（M5-02）：右欄的「開始」，不擋終端。
 //!
 //! 四步，每一步看實際的狀態打勾（不是按過按鈕就算）：
 //! 1. 讓 Plume 認得代理（hook）——找到的代理都認得了；
@@ -12,11 +12,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, SharedString, Window, div, prelude::*, px};
 use plume_agents::hooks::Agent;
 use plume_i18n::t;
-use plume_kit::plume_theme::{UiTokens, fonts};
-use plume_kit::{QuietButton, color};
+use plume_kit::plume_theme::UiTokens;
+use plume_kit::{Button, color, form, mincho};
 
 use crate::setup::Setup;
 
@@ -134,79 +134,53 @@ fn step(
     body: AnyElement,
 ) -> AnyElement {
     let c = t.color;
-    let circle = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(22.0))
-        .rounded_full()
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .map(|d| match mark {
-            Mark::Done => d
-                .bg(color(c.voice_a))
-                .text_color(color(c.surface_card))
-                .child("✓"),
-            Mark::Current => d
-                .border_2()
-                .border_color(color(c.voice_a))
-                .text_color(color(c.voice_a))
-                .child(n.to_string()),
-            Mark::Later => d
-                .border_1()
-                .border_color(color(c.line_strong))
-                .text_color(color(c.ink_soft))
-                .child(n.to_string()),
-        });
-    div()
-        .flex()
-        .gap(px(12.0))
-        .child(
+    // 做完：實心圓打勾；現在：藍色的環；之後：淡的環。裡面是第幾步。
+    let circle = match mark {
+        Mark::Done => plume_kit::ring(t, true, true).size(px(22.0)),
+        _ => {
+            let now = mark == Mark::Current;
             div()
                 .flex()
-                .flex_col()
-                .items_center()
                 .flex_none()
-                .child(circle)
-                .when(!last, |d| {
-                    d.child(
-                        div()
-                            .w(px(1.0))
-                            .flex_1()
-                            .min_h(px(12.0))
-                            .my(px(4.0))
-                            .bg(color(if mark == Mark::Done {
-                                c.voice_a_sky
-                            } else {
-                                c.line_hair
-                            })),
-                    )
-                }),
-        )
+                .items_center()
+                .justify_center()
+                .size(px(22.0))
+                .rounded_full()
+                .border_1()
+                .border_color(color(if now { c.voice_a } else { c.line_control }))
+                .child(
+                    plume_kit::numeral(t, n.to_string(), 12.0).text_color(color(if now {
+                        c.voice_a
+                    } else {
+                        c.ink_soft
+                    })),
+                )
+        }
+    };
+    div()
+        .flex()
+        .gap(px(14.0))
+        .child(circle)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
-                .gap(px(6.0))
-                .pt(px(2.0))
-                .pb(px(if last { 0.0 } else { 18.0 }))
+                .gap(px(8.0))
+                .pb(px(if last { 0.0 } else { 24.0 }))
                 .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(if mark == Mark::Current {
-                            FontWeight::SEMIBOLD
+                    mincho(
+                        title,
+                        15.0,
+                        0.1,
+                        if mark == Mark::Later {
+                            c.ink_muted
                         } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(color(match mark {
-                            Mark::Done => c.ink_muted,
-                            Mark::Current => c.ink_body,
-                            Mark::Later => c.ink_muted,
-                        }))
-                        .child(title),
+                            c.voice_a
+                        },
+                    )
+                    .line_height(px(22.0)),
                 )
                 .child(body),
         )
@@ -214,29 +188,12 @@ fn step(
 }
 
 fn text(t: &UiTokens, s: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .text_size(px(12.5))
-        .line_height(px(18.0))
-        .text_color(color(t.color.ink_soft))
-        .child(s.into())
+    form::note(t, s)
 }
 
-/// 等寬的小塊：路徑、命令。
-fn chip(t: &UiTokens, s: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .flex_none()
-        .max_w_full()
-        .px(px(7.0))
-        .py(px(3.0))
-        .rounded(px(5.0))
-        .bg(color(t.color.surface_mist))
-        .font_family(fonts::MONO)
-        .text_size(px(11.0))
-        .text_color(color(t.color.ink_body))
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
-        .child(s.into())
+/// 路徑、命令：等寬字，太長就截斷。
+fn path(t: &UiTokens, s: impl Into<SharedString>) -> gpui::Div {
+    plume_kit::mono(t, s).max_w_full()
 }
 
 /// 把文字裡的家目錄換成 ~（引導的提示裡會出現設定檔的路徑）。
@@ -272,17 +229,12 @@ pub fn render(
             Mark::Later
         }
     };
-    let button = |id: &'static str, label: String, act: Act, enabled: bool, i: usize| {
+    let button = |id: &'static str, label: String, act: Act, enabled: bool| {
         let on = on.clone();
-        let b = QuietButton::new(id, label)
+        Button::new(id, label)
             .small()
             .disabled(!enabled || g.busy)
-            .on_click(move |_, w, cx| on(act, w, cx));
-        if Some(i) == current && enabled {
-            b.primary()
-        } else {
-            b
-        }
+            .on_click(move |_, w, cx| on(act, w, cx))
     };
 
     // 一、代理
@@ -291,10 +243,9 @@ pub fn render(
         Some(s) => div()
             .flex()
             .flex_col()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(color(c.line_hair))
-            .children(s.agents.iter().enumerate().map(|(k, a)| {
+            .border_t_1()
+            .border_color(color(c.line_control))
+            .children(s.agents.iter().map(|a| {
                 let state: AnyElement = match (&a.exe, &a.status) {
                     (None, _) => div()
                         .flex()
@@ -303,16 +254,11 @@ pub fn render(
                         .gap(px(3.0))
                         .child(text(t, t!("not-found")))
                         .into_any_element(),
-                    (Some(_), _) if a.ready() => div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
+                    (Some(_), _) if a.ready() => text(t, format!("✓ {}", t!("agent-known")))
                         .text_color(color(c.voice_a))
-                        .child(format!("✓ {}", t!("agent-known")))
                         .into_any_element(),
-                    (Some(_), Err(e)) => div()
-                        .text_size(px(12.0))
+                    (Some(_), Err(e)) => text(t, e.clone())
                         .text_color(color(c.state_error))
-                        .child(e.clone())
                         .into_any_element(),
                     (Some(_), Ok(_)) => button(
                         match a.agent {
@@ -322,7 +268,6 @@ pub fn render(
                         t!("welcome-integrate"),
                         Act::Integrate(a.agent),
                         true,
-                        0,
                     )
                     .into_any_element(),
                 };
@@ -330,9 +275,9 @@ pub fn render(
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .when(k > 0, |d| d.border_t_1().border_color(color(c.line_hair)))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(plume_kit::hair(t))
                     .child(
                         div()
                             .flex()
@@ -342,13 +287,13 @@ pub fn render(
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(13.0))
+                                    .text_size(px(14.0))
                                     .text_color(color(c.ink_body))
                                     .child(a.label),
                             )
                             .child(state),
                     )
-                    .when(a.exe.is_none(), |d| d.child(chip(t, a.install_hint())))
+                    .when(a.exe.is_none(), |d| d.child(path(t, a.install_hint())))
             }))
             .into_any_element(),
     };
@@ -386,15 +331,15 @@ pub fn render(
                     .gap(px(8.0))
                     .max_w_full()
                     .child(
-                        chip(t, crate::workbench::tilde(&g.project))
+                        path(t, crate::workbench::tilde(&g.project))
                             .flex_shrink(1.0)
                             .min_w_0(),
                     )
                     .child({
                         let on = on.clone();
-                        QuietButton::new("welcome-folder", t!("welcome-change-folder"))
+                        Button::new("welcome-folder", t!("welcome-change-folder"))
                             .small()
-                            .ghost()
+                            .quiet()
                             .disabled(g.busy)
                             .on_click(move |_, w, cx| on(Act::Folder, w, cx))
                     }),
@@ -443,7 +388,6 @@ pub fn render(
                     t!("welcome-open"),
                     Act::OpenAgents,
                     !pair.is_empty(),
-                    2,
                 ))
             })
             .into_any_element(),
@@ -475,7 +419,6 @@ pub fn render(
                     t!("cmd-review"),
                     Act::Review,
                     f.agents_running >= 2,
-                    3,
                 ))
                 .child(text(
                     t,
@@ -493,20 +436,16 @@ pub fn render(
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .p(px(12.0))
-            .rounded(px(8.0))
-            .bg(color(c.voice_a_wash))
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(c.voice_a))
-                    .child(t!("welcome-finished", time = minutes(d))),
-            )
+            .child(mincho(
+                t!("welcome-finished", time = minutes(d)),
+                15.0,
+                0.1,
+                c.voice_a,
+            ))
             .child(text(t, t!("welcome-next")))
             .child(div().flex().child({
                 let on = on.clone();
-                QuietButton::new("welcome-close", t!("welcome-close"))
+                Button::new("welcome-close", t!("welcome-close"))
                     .small()
                     .on_click(move |_, w, cx| on(Act::Close, w, cx))
             }))
@@ -514,6 +453,7 @@ pub fn render(
         None => div().into_any_element(),
     };
     let finished = done.iter().filter(|d| **d).count();
+    let ratio = finished as f32 / done.len() as f32;
 
     div()
         .id("welcome")
@@ -521,42 +461,34 @@ pub fn render(
         .flex_col()
         .flex_1()
         .min_h_0()
-        .gap(px(18.0))
-        .px(px(18.0))
-        .pt(px(18.0))
+        .gap(px(24.0))
         .pb(px(16.0))
         .overflow_y_scroll()
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .child(plume_kit::title(t, t!("welcome-title"), 15.0))
-                        .child(
-                            div()
-                                .ml_auto()
-                                .text_size(px(12.0))
-                                .text_color(color(c.ink_soft))
-                                .child(format!("{finished} / 4")),
-                        ),
-                )
+                .gap(px(12.0))
                 .child(text(t, t!("welcome-subtitle")))
                 .child(
                     div()
                         .flex()
-                        .gap(px(4.0))
-                        .mt(px(4.0))
-                        .children(done.iter().map(|d| {
-                            div().flex_1().h(px(3.0)).rounded(px(2.0)).bg(color(if *d {
-                                c.voice_a
-                            } else {
-                                c.surface_mist
-                            }))
-                        })),
+                        .items_center()
+                        .gap(px(14.0))
+                        .child(
+                            plume_kit::two_lines(
+                                t,
+                                SharedString::from(format!("welcome-two-{finished}")),
+                                ratio,
+                                ratio,
+                            )
+                            .flex_1(),
+                        )
+                        .child(plume_kit::numeral(
+                            t,
+                            format!("{finished} / {}", done.len()),
+                            13.0,
+                        )),
                 ),
         )
         // 完成了：放在最上面（不必捲動就看得到）。
@@ -571,30 +503,14 @@ pub fn render(
                 .child(s4),
         )
         .children(g.note.clone().map(|(n, err)| {
-            div()
-                .flex()
-                .gap(px(8.0))
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(8.0))
-                .bg(color(c.surface_glass))
-                .text_size(px(12.0))
-                .line_height(px(17.0))
-                .text_color(color(if err { c.state_error } else { c.ink_muted }))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(color(if err { c.state_error } else { c.voice_a }))
-                        .child(if err { "!" } else { "✓" }),
-                )
-                .child(div().flex_1().min_w_0().child(tilde_in(&n)))
+            text(t, tilde_in(&n)).text_color(color(if err { c.state_error } else { c.voice_a }))
         }))
         .when(g.finished.is_none(), |d| {
             d.child(div().flex().child({
                 let on = on.clone();
-                QuietButton::new("welcome-skip", t!("welcome-skip"))
+                Button::new("welcome-skip", t!("welcome-skip"))
                     .small()
-                    .ghost()
+                    .quiet()
                     .on_click(move |_, w, cx| on(Act::Close, w, cx))
             }))
         })

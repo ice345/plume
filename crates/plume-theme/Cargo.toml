@@ -1,6 +1,6 @@
 [package]
 name = "plume-theme"
-description = "介面主題 tokens（晨、午後、夜）：由 cargo xtask tokens 從 bluebird 設計 skill 生成"
+description = "介面主題 tokens（白天、夜）：由 cargo xtask tokens 從 bluebird 設計 skill 生成"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

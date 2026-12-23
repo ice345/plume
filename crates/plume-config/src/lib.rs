@@ -15,14 +15,13 @@
 //! ligatures = true        # 連字（例如 JetBrains Mono 的 ->、!=）
 //!
 //! [ui]
-//! light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
-//!                         # auto：系統深色時夜，淺色時中午前晨、之後午後
+//! light = "day"           # 介面光線：day（白天）、night（夜）、auto（跟著系統的深淺色）
 //! sound = false           # 聲音：等你輕叩、交接做完合上（每 10 秒最多兩聲）
-//! menu_bar = true         # 選單列的羽毛：有人等你時加粉點，點開是收件匣（macOS）
+//! menu_bar = true         # 選單列的羽毛：有人等你時加粉點，點開是等你的清單（macOS）
 //! language = "auto"       # 介面語言：auto（跟著系統）、zh-TW、en
 //!
 //! [terminal]
-//! theme = "auto"          # auto：跟著介面光線（晨 plume-light、午後 plume-afternoon、夜 plume-dark）；
+//! theme = "auto"          # auto：跟著介面光線（白天 plume-light、夜 plume-dark）；
 //!                         # 或指定其中一個
 //! scrollback = 10000
 //!
@@ -115,9 +114,9 @@ impl Colors {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiConfig {
-    /// 介面光線。`auto` 時是現在算出來的（見 [`UiConfig::auto_light`]），載入時先當成晨。
+    /// 介面光線。`auto` 時是現在算出來的（見 [`UiConfig::auto_light`]），載入時先當成白天。
     pub light: Light,
-    /// `light = "auto"`：跟著系統外觀與時間。
+    /// `light = "auto"`：跟著系統的深淺色。
     pub auto_light: bool,
     /// 聲音（預設關）。
     pub sound: bool,
@@ -140,23 +139,12 @@ impl Default for UiConfig {
 }
 
 impl UiConfig {
-    /// 自動的光線：系統是深色時用夜；淺色時中午前是晨、之後是午後。`hour` 是本地時間 0–23。
-    pub fn auto_light(dark: bool, hour: u32) -> Light {
-        if dark {
-            Light::Night
-        } else if hour < 12 {
-            Light::Morning
-        } else {
-            Light::Afternoon
-        }
-    }
-
-    /// `auto` 時照現在的外觀與時間決定 `light`；回傳變了沒有。
-    pub fn resolve(&mut self, dark: bool, hour: u32) -> bool {
+    /// `auto` 時照系統現在是不是深色決定 `light`；回傳變了沒有。
+    pub fn resolve(&mut self, dark: bool) -> bool {
         if !self.auto_light {
             return false;
         }
-        let l = Self::auto_light(dark, hour);
+        let l = if dark { Light::Night } else { Light::Day };
         let changed = l != self.light;
         self.light = l;
         changed
@@ -186,11 +174,10 @@ pub enum ThemeName {
 }
 
 impl ThemeName {
-    /// 跟著介面光線時用哪一個：終端的底色就是那個光線的卡片色（面板和終端是同一張紙）。
+    /// 跟著介面光線時用哪一個：終端和介面是同一張紙。
     pub fn for_light(light: Light) -> Self {
         match light {
-            Light::Morning => ThemeName::PlumeLight,
-            Light::Afternoon => ThemeName::PlumeAfternoon,
+            Light::Day => ThemeName::PlumeLight,
             Light::Night => ThemeName::PlumeDark,
         }
     }
@@ -237,7 +224,7 @@ impl Default for TerminalConfig {
 }
 
 impl Config {
-    /// 實際使用的終端主題：設定檔指定的，否則跟著介面光線（晨 Light、午後 Afternoon、夜 Dark）。
+    /// 實際使用的終端主題：設定檔指定的，否則跟著介面光線（白天 Light、夜 Dark）。
     pub fn terminal_theme(&self) -> ThemeName {
         self.terminal
             .theme
@@ -402,7 +389,7 @@ fn read_ui(ui: &mut UiConfig, value: toml::Value, warnings: &mut Vec<String>) {
                             "cfg-no-such-value",
                             key = "ui.light",
                             v = name,
-                            choices = "morning, afternoon, night, auto"
+                            choices = "day, night, auto"
                         )),
                     }
                 }
@@ -554,20 +541,16 @@ mod tests {
     }
 
     #[test]
-    fn auto_light_follows_the_system_and_the_clock() {
+    fn auto_light_follows_the_system() {
         let mut c = parse("[ui]\nlight = \"auto\"\n").config;
         assert!(c.ui.auto_light && !c.ui.sound && c.ui.menu_bar);
-        assert!(!c.ui.resolve(false, 9) && c.ui.light == Light::Morning);
-        assert!(c.ui.resolve(false, 14) && c.ui.light == Light::Afternoon);
-        assert_eq!(c.terminal_theme(), ThemeName::PlumeAfternoon);
-        assert!(c.ui.resolve(false, 9) && c.ui.light == Light::Morning);
+        assert!(!c.ui.resolve(false) && c.ui.light == Light::Day);
         assert_eq!(c.terminal_theme(), ThemeName::PlumeLight);
-        assert!(c.ui.resolve(false, 14));
-        assert!(c.ui.resolve(true, 14) && c.ui.light == Light::Night);
+        assert!(c.ui.resolve(true) && c.ui.light == Light::Night);
         assert_eq!(c.terminal_theme(), ThemeName::PlumeDark);
         // 指定了光線就不跟著變。
-        let mut c = parse("[ui]\nlight = \"afternoon\"\n").config;
-        assert!(!c.ui.resolve(true, 9) && c.ui.light == Light::Afternoon);
+        let mut c = parse("[ui]\nlight = \"day\"\n").config;
+        assert!(!c.ui.resolve(true) && c.ui.light == Light::Day);
     }
 
     #[test]
@@ -575,7 +558,7 @@ mod tests {
         let l = parse(
             r#"
             [ui]
-            light = "afternoon"
+            light = "night"
             sound = true
             menu_bar = false
 
@@ -602,7 +585,7 @@ mod tests {
         assert_eq!(c.font.line_height, 1.2);
         assert_eq!(c.font.fallback, ["PingFang TC"]);
         assert!(!c.font.ligatures);
-        assert_eq!(c.ui.light, Light::Afternoon);
+        assert_eq!(c.ui.light, Light::Night);
         assert!(c.ui.sound && !c.ui.auto_light && !c.ui.menu_bar);
         assert_eq!(c.terminal.theme, Some(ThemeName::PlumeDark));
         assert_eq!(c.terminal_theme(), ThemeName::PlumeDark, "explicit wins");
@@ -638,9 +621,11 @@ mod tests {
     fn terminal_theme_follows_the_light() {
         let t = |text: &str| parse(text).config.terminal_theme();
         assert_eq!(t(""), ThemeName::PlumeLight);
-        assert_eq!(t("[ui]\nlight = \"afternoon\""), ThemeName::PlumeAfternoon);
+        // 午後不再是一種光線：舊的設定當成白天，不警告。
+        assert_eq!(t("[ui]\nlight = \"afternoon\""), ThemeName::PlumeLight);
+        assert!(parse("[ui]\nlight = \"morning\"").warnings.is_empty());
         assert_eq!(
-            t("[ui]\nlight = \"morning\"\n[terminal]\ntheme = \"plume-afternoon\""),
+            t("[ui]\nlight = \"day\"\n[terminal]\ntheme = \"plume-afternoon\""),
             ThemeName::PlumeAfternoon
         );
         assert_eq!(t("[ui]\nlight = \"night\""), ThemeName::PlumeDark);

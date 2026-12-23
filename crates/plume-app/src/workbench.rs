@@ -1,17 +1,19 @@
-//! 窗口殼（M1-01）與佈局（M1-02）。
+//! 主視窗：標題列、側欄、終端、右欄、底部一條。
 //!
 //! ```text
-//! ┌ app bar：紅綠燈 · Plume · 工作區路徑 ───────────────────────────────┐
-//! │ 側欄 252px   │ 終端區                               │ 詳情 300px    │
-//! │ 工作區        │ 工作區 / 並排        [單欄|並排|網格] │ 變更 交接 筆記 │
-//! │ I  終端 …    │ ┌ I 終端 ──────┐ ┌ II 終端 ─────┐    │               │
-//! │ II 終端 …    │ │              │ │              │    │               │
-//! │ + 新增終端    │ └──────────────┘ └──────────────┘    │               │
-//! └ 狀態列：終端數 · 介面光線 · 終端主題 ─────────────────── 快捷鍵 ─────┘
+//! ┌ 紅綠燈 ─────────┬ 分頁（兩個以上才有） ───────── 變更　交接　搜尋 ⌘K ┐
+//! │ 等你            │ 登入頁的錯誤   plume · main              ◔ 執行中 │
+//! │  Claude Code …  │ ━━━━━━━━━━━━━━━（焦點：兩倍粗的藍線）━━━━━━━━━━━━ │
+//! │ plume      main │                                                   │
+//! │  登入頁的錯誤    │  白紙：有焦點的終端                                │
+//! │  zsh            │  灰綠的玻璃：只是看著的終端                        │
+//! ├─────────────────┴───────────────────────────────────────────────────┤
+//! │ ⊕ 新增終端 ⌘T      誰在等你、哪裡出了問題                 ● 前往 ⌘↵ │
+//! └─────────────────────────────────────────────────────────────────────┘
 //! ```
 //!
-//! 佈局：單欄只顯示焦點面板；並排顯示焦點與上一個焦點；網格顯示全部。
-//! 看不見的面板照常解析輸出，只是不繪製。
+//! 樣子照 bluebird 設計 skill 3.2 定案的工具畫面：白紙、宋體標題、單線、圓；沒有方框。
+//! 右欄（變更、交接、開始）要看時才開。看不見的面板照常解析輸出，只是不繪製。
 
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -23,18 +25,19 @@ use plume_i18n::{t, tr};
 
 use crate::split::{self, Axis};
 use gpui::{
-    App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, FontWeight, Global,
-    MouseButton, Pixels, SharedString, StyleRefinement, Subscription, Window, actions, div,
-    prelude::*, px,
+    App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable, Global, MouseButton,
+    Pixels, SharedString, StyleRefinement, Subscription, Window, actions, div, prelude::*, px,
 };
-use plume_kit::plume_theme::{Light, SHAPE, fonts};
+use plume_kit::plume_theme::{Light, fonts};
 use plume_kit::{
-    Command, Mark, Palette, PaletteEvent, QuietButton, Row, Segmented, Tabs, Tone, color, hair,
-    numeral, roman,
+    Button, Command, Glyph, Mark, Nav, Palette, PaletteEvent, Tone, color, hair, heading, mincho,
 };
 use plume_proto::{GridSize, SessionId};
 use plume_pty::Spawn;
 use plume_term_view::{TerminalEvent, TerminalStyle, TerminalTheme, TerminalView, ViewStats};
+
+#[path = "frame.rs"]
+mod frame;
 
 actions!(
     plume,
@@ -55,9 +58,10 @@ actions!(
         SplitDown,
         ToggleZoom,
         CycleLight,
-        LightMorning,
-        LightAfternoon,
+        LightDay,
         LightNight,
+        ShowChanges,
+        ShowHandoffs,
         OpenPalette,
         GoToRequest,
         OpenHandoff,
@@ -78,11 +82,19 @@ actions!(
     ]
 );
 
-/// 詳情欄的「開始」分頁（首次啟動引導開著時才有）。
-#[cfg(unix)]
-const WELCOME_TAB: usize = 3;
+/// 右欄放什麼。平常關著，要看時才開。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// 焦點終端改了哪些檔案。
+    Changes,
+    /// 交接單與並行執行。
+    Handoffs,
+    /// 首次啟動的引導（開著時才有）。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Start,
+}
 
-/// 動作 → 快捷鍵（`cmd-t`），由 app 綁定鍵位時記下，命令面板與狀態列顯示用。
+/// 動作 → 快捷鍵（`cmd-t`），由 app 綁定鍵位時記下，命令面板與畫面上的提示用。
 #[derive(Default)]
 pub struct KeyHints(pub HashMap<String, String>);
 
@@ -267,16 +279,22 @@ fn commands(cx: &App) -> Vec<Command> {
             "find search 搜尋 尋找",
         ),
         c(
-            "plume::LightMorning",
-            "group-light",
-            "light-morning",
-            "morning glass light theme 晨",
+            "plume::ShowChanges",
+            "group-layout",
+            "cmd-show-changes",
+            "changes diff git files 變更 右欄 檔案",
         ),
         c(
-            "plume::LightAfternoon",
+            "plume::ShowHandoffs",
+            "group-layout",
+            "cmd-show-handoffs",
+            "handoffs parallel list 交接 右欄 並行",
+        ),
+        c(
+            "plume::LightDay",
             "group-light",
-            "light-afternoon",
-            "afternoon warm light theme 午後",
+            "light-day",
+            "day morning light theme 白天 淺色",
         ),
         c(
             "plume::LightNight",
@@ -473,7 +491,7 @@ struct SplitDrag {
     index: usize,
 }
 
-/// 分隔條的寬度（也就是面板之間的間距）與面板的最小寬高。
+/// 終端之間的白（也是拖曳的分隔條），與終端的最小寬高。
 const SPLIT: f32 = 12.0;
 const MIN_PANE_W: f32 = 220.0;
 const MIN_PANE_H: f32 = 120.0;
@@ -514,7 +532,8 @@ pub struct Workbench {
     partner: usize,
     /// 單欄：只畫焦點終端（⌘⇧↵ 切換）；分割的樣子留著，還原時回來。
     zoomed: bool,
-    inspector_tab: usize,
+    /// 右欄：開著哪一頁。
+    side: Option<Side>,
     palette: Option<(Entity<Palette>, Subscription)>,
     /// 打開的交接單（M4-04）。
     sheet: Option<(Entity<crate::handoffs::Sheet>, Subscription)>,
@@ -528,7 +547,7 @@ pub struct Workbench {
         Entity<crate::settings::Settings>,
         Subscription,
     )>,
-    /// 首次啟動引導（詳情欄的「開始」分頁）。
+    /// 首次啟動引導（右欄的「開始」）。
     #[cfg(unix)]
     welcome: Option<crate::welcome::Guide>,
     /// 歡迎設定（B5）：蓋住整個視窗。
@@ -540,12 +559,12 @@ pub struct Workbench {
     runs: std::collections::BTreeMap<u64, plume_handoff::Run>,
     /// 等使用者確認清掉的並行執行（還沒採用任何一個）。
     confirm_clean: Option<u64>,
-    /// `PLUME_SHOW=handoffs|sheet|review|preview|parallel|tutti|settings|settings-分類|welcome|welcome-agents`：
+    /// `PLUME_SHOW=changes|handoffs|sheet|review|preview|parallel|tutti|settings|settings-分類|welcome|welcome-agents`：
     /// 打開時切到「交接」分頁、打開交接單、打開審閱的交接單並預覽全文、打開並行執行、打開廣播、
     /// 打開設定、打開引導、打開引導並按「並排打開」（截圖與端到端測試用，不必送按鍵）。
     #[cfg_attr(not(unix), allow(dead_code))]
     show: Option<String>,
-    /// 目前套用的設定、設定檔的修改時間、寫錯的項目（顯示在狀態列）。
+    /// 目前套用的設定、設定檔的修改時間、寫錯的項目（顯示在底部那條）。
     config: plume_config::Config,
     config_stamp: Option<SystemTime>,
     config_note: Option<SharedString>,
@@ -554,13 +573,13 @@ pub struct Workbench {
     /// 正在重新連上 plumed（M5-03）。
     #[cfg_attr(not(unix), allow(dead_code))]
     reconnecting: bool,
-    /// 重試幾次都連不上：原因（狀態列，點一下再試）。
+    /// 重試幾次都連不上：原因（底部那條，點一下再試）。
     daemon_error: Option<SharedString>,
     /// plumed 存不下來的原因（磁碟滿、沒有權限）。
     storage: Option<SharedString>,
     /// 啟動時連不上 plumed、終端改在 Plume 裡跑的原因。
     local_reason: Option<SharedString>,
-    /// 連不上是因為更新前的舊版 plumed 還在跑：它的 pid（點狀態列重新啟動它）。
+    /// 連不上是因為更新前的舊版 plumed 還在跑：它的 pid（在底部那條重新啟動它）。
     old_daemon: Option<u32>,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
@@ -572,14 +591,14 @@ pub struct Workbench {
     git_stats: HashMap<u64, plume_git::DiffStat>,
     /// 每個會話所在的倉庫與分支（面板標題、標題列用）。
     git_info: HashMap<u64, plume_ipc::GitSummary>,
-    /// 詳情欄的「變更」分頁：焦點終端的變更清單與打開的 diff。
+    /// 右欄的「變更」：焦點終端的變更清單與打開的 diff。
     changes: crate::changes::Panel,
     /// `PLUME_SHOW_DIFF=<路徑>`：清單第一次載入後打開這個檔案的 diff（截圖用，不必送點擊）。
     #[cfg_attr(not(unix), allow(dead_code))]
     show_diff: Option<String>,
-    /// 提示列：正在回答的請求，與回答的結果（出錯時；幾秒後消失）。
+    /// 正在回答的請求，與回答的結果（出錯時；幾秒後消失）。
     answering: Option<String>,
-    /// 提示列上的一句話：內容、什麼時候、是不是錯誤（8 秒後消失；沒有等你的請求時提示列只顯示它）。
+    /// 底部那條的一句話：內容、什麼時候、是不是錯誤（8 秒後消失；錯誤先說）。
     prompt_note: Option<(SharedString, Instant, bool)>,
     /// 通知：策略與送到哪裡。
     #[cfg(unix)]
@@ -640,7 +659,7 @@ impl Workbench {
             pane_ids: Vec::new(),
             collapsed: Default::default(),
             zoomed: false,
-            inspector_tab: 0,
+            side: None,
             palette: None,
             sheet: None,
             tutti: None,
@@ -829,34 +848,43 @@ impl Workbench {
         self.tabs.iter().position(|t| t.contains(session))
     }
 
-    /// 分頁的名稱：取過的名稱，否則第一個終端的工作區（同名的加上序號）。
-    fn tab_name(&self, i: usize) -> String {
+    /// 分頁的名稱：取過的名稱；裡面只有一個終端時是它的名稱；好幾個時是它們的工作區。同名的加上序號。
+    fn tab_name(&self, i: usize, cx: &App) -> String {
+        let base = |t: &Tab| {
+            let sessions = t.sessions();
+            if let ([one], None) = (sessions.as_slice(), &t.name) {
+                return self
+                    .index_of(*one)
+                    .map_or_else(|| t!("terminal"), |i| self.name_of(i, cx).title.to_string());
+            }
+            if let Some(n) = &t.name {
+                return n.clone();
+            }
+            let mut places: Vec<String> = Vec::new();
+            for p in sessions.iter().filter_map(|s| self.workspace_of(*s)) {
+                if let Some(n) = p.file_name().map(|n| n.to_string_lossy().into_owned())
+                    && !places.contains(&n)
+                {
+                    places.push(n);
+                }
+            }
+            if places.is_empty() {
+                t!("terminal")
+            } else {
+                places.join(" · ")
+            }
+        };
         let Some(tab) = self.tabs.get(i) else {
             return String::new();
         };
-        if let Some(n) = &tab.name {
-            return n.clone();
-        }
-        let base = |t: &Tab| {
-            t.sessions()
-                .first()
-                .and_then(|s| self.workspace_of(*s))
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                .unwrap_or_else(|| t!("terminal"))
-        };
         let name = base(tab);
-        let same = self.tabs[..i]
-            .iter()
-            .filter(|t| t.name.is_none() && base(t) == name)
-            .count();
-        if same == 0 {
-            name
-        } else {
-            format!("{name} {}", same + 1)
+        match self.tabs[..i].iter().filter(|t| base(t) == name).count() {
+            0 => name,
+            n => format!("{name} {}", n + 1),
         }
     }
 
-    /// 標題列與提示列寫的工作區：(名稱, 路徑)。終端所在的工作區，不知道時是視窗打開時的那個。
+    /// 一個終端的工作區：(名稱, 路徑)。終端所在的工作區，不知道時是視窗打開時的那個。
     fn place_of(&self, session: Option<u64>) -> (SharedString, SharedString) {
         match session.and_then(|s| self.workspace_of(s)) {
             Some(p) => (
@@ -1485,7 +1513,7 @@ impl Workbench {
             let first = self.handoffs.keys().max().copied().unwrap_or(0);
             self.welcome = Some(crate::welcome::Guide::new(project, first));
         }
-        self.inspector_tab = WELCOME_TAB;
+        self.side = Some(Side::Start);
         self.recheck_welcome(cx);
         cx.notify();
     }
@@ -1534,7 +1562,7 @@ impl Workbench {
             g.finished = Some(g.started.elapsed());
             log::info!("首次啟動引導完成：{:?}", g.finished);
             crate::setup::set_welcomed();
-            self.inspector_tab = WELCOME_TAB;
+            self.side = Some(Side::Start);
             cx.notify();
         }
     }
@@ -1621,8 +1649,8 @@ impl Workbench {
             Act::Close => {
                 crate::setup::set_welcomed();
                 self.welcome = None;
-                if self.inspector_tab == WELCOME_TAB {
-                    self.inspector_tab = 0;
+                if self.side == Some(Side::Start) {
+                    self.side = None;
                 }
                 cx.notify();
             }
@@ -1728,7 +1756,7 @@ impl Workbench {
         cx.notify();
     }
 
-    /// daemon 的事件：別處關掉的會話，面板跟著拿掉；連線斷了就在狀態列說。
+    /// daemon 的事件：別處關掉的會話，面板跟著拿掉；連線斷了就在底部那條說。
     #[cfg(unix)]
     pub fn watch_daemon(
         &mut self,
@@ -1765,7 +1793,8 @@ impl Workbench {
         }
         let show = self.show.take();
         match show.as_deref() {
-            Some("handoffs") => self.inspector_tab = 1,
+            Some("handoffs") => self.side = Some(Side::Handoffs),
+            Some("changes") => self.side = Some(Side::Changes),
             Some("parallel") => self.open_sheet(crate::handoffs::Prefill::parallel(), window, cx),
             Some("tutti") => self.open_tutti(window, cx),
             Some("settings") => self.open_settings(None, cx),
@@ -2014,7 +2043,7 @@ impl Workbench {
     }
 
     /// 重新連上 plumed（沒在跑就啟動它：會話從資料庫回來，之前在跑的是「待續」）。
-    /// 間隔遞增，試幾次都不行就停下來，狀態列寫出原因，點一下再試（避免 plumed 一啟動就崩潰時一直重開）。
+    /// 間隔遞增，試幾次都不行就停下來，底部那條寫出原因，點一下再試（避免 plumed 一啟動就崩潰時一直重開）。
     #[cfg(unix)]
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reconnecting {
@@ -2194,7 +2223,7 @@ impl Workbench {
         }
     }
 
-    /// 選單列跟著收件匣：等你的（等最久的在前）、有沒有出錯的。
+    /// 選單列跟著側欄的「等你」：等你的（等最久的在前）、有沒有出錯的。
     /// 狀態一變就叫（Plume 隱藏或縮小時視窗不重畫，選單列也要跟著），畫之前也比對一次。
     fn sync_menubar(&mut self) {
         if self.menubar.is_none() {
@@ -2270,12 +2299,9 @@ impl Workbench {
                     wb.sync_layout();
                     #[cfg(unix)]
                     wb.check_welcome(cx);
-                    // 自動光線：系統外觀或時間變了就換。
-                    if wb.config.ui.auto_light {
-                        let (dark, hour) = crate::light_inputs(cx);
-                        if wb.config.ui.resolve(dark, hour) {
-                            wb.set_light(wb.config.ui.light, cx);
-                        }
+                    // 自動光線：系統的深淺色變了就換。
+                    if wb.config.ui.auto_light && wb.config.ui.resolve(crate::system_dark(cx)) {
+                        wb.set_light(wb.config.ui.light, cx);
                     }
                     // 活動軌跡跟著時間往左移、「N 分鐘前」要更新：有代理在跑時每 5 秒重畫側欄。
                     wb.seconds += 1;
@@ -2327,8 +2353,7 @@ impl Workbench {
             loaded = plume_config::load();
         }
         let mut new = loaded.config;
-        let (dark, hour) = crate::light_inputs(cx);
-        new.ui.resolve(dark, hour);
+        new.ui.resolve(crate::system_dark(cx));
         self.sounds.on = new.ui.sound;
         self.set_menubar(new.ui.menu_bar, cx);
         let mut warnings = loaded.warnings;
@@ -2431,7 +2456,7 @@ impl Workbench {
 
     // ---------- 通知 ----------
 
-    /// 代理狀態變了：等你立即通知，完成與出錯 2.4 秒合併。Plume 在前景時不送（提示列、側欄就看得到），
+    /// 代理狀態變了：等你立即通知，完成與出錯 2.4 秒合併。Plume 在前景時不送（側欄與視窗底部就看得到），
     /// Dock 徽章一直跟著等你的終端數。
     #[cfg(unix)]
     fn notice(
@@ -2469,7 +2494,7 @@ impl Workbench {
         }
     }
 
-    // ---------- 等你的請求（提示列） ----------
+    // ---------- 等你的請求 ----------
 
     /// 最早的等你請求：(面板, 會話, 狀態)。
     fn oldest_request(&self, cx: &App) -> Option<(usize, u64, &AgentStatus)> {
@@ -2527,7 +2552,6 @@ impl Workbench {
         {
             let agent_of = |s: u64| self.agents.get(&s).and_then(|a| a.agent.clone());
             let from_agent = agent_of(from);
-            // 「Ⅰ claude」：代理的名字，沒有代理就是終端的名稱（zsh）。
             let mut from_label = self.pane_label(self.focused, cx);
             if let Some(st) = self.git_stats.get(&from) {
                 from_label.push_str(&format!(" · {st}"));
@@ -2538,9 +2562,9 @@ impl Workbench {
                 if s == from {
                     continue;
                 }
-                if let Some(a) = agent_of(s) {
+                if agent_of(s).is_some() {
                     choices.push(Choice {
-                        label: format!("{} {a}", roman(i + 1)).into(),
+                        label: self.pane_label(i, cx).into(),
                         target: Target::Terminal { session: s },
                     });
                 }
@@ -2618,7 +2642,7 @@ impl Workbench {
         cx.notify();
     }
 
-    /// 廣播（或只列出收件者）：交給 plumed。送出後關上、提示列說送給了幾個。
+    /// 廣播（或只列出收件者）：交給 plumed。送出後關上、底部那條說送給了幾個。
     fn broadcast(
         &mut self,
         tutti: Entity<crate::tutti::Tutti>,
@@ -2674,29 +2698,40 @@ impl Workbench {
         let _ = (tutti, spec, window, cx);
     }
 
-    /// 第 i 個終端給人看：「Ⅱ codex」（有代理）或「Ⅱ zsh」。
+    /// 第 i 個終端給人看：「修登入頁 · Codex」，和側欄同一個名稱；有別的終端也這樣叫時加上是第幾個。
     fn pane_label(&self, i: usize, cx: &App) -> String {
-        let Some(p) = self.panes.get(i) else {
-            return String::new();
+        let name = |i: usize| {
+            let n = self.name_of(i, cx);
+            let mut s: String = n.title.chars().take(24).collect();
+            if s.len() < n.title.len() {
+                s.push('…');
+            }
+            if let Some(a) = n.agent.as_deref().map(frame::agent_name)
+                && a != s
+            {
+                s.push_str(&format!(" · {a}"));
+            }
+            s
         };
-        let v = p.read(cx);
-        let s = v.session_id().0;
-        let name = match self.agents.get(&s).and_then(|a| a.agent.clone()) {
-            Some(a) => a,
-            None => pane_name(v, self.procs.get(&s)).to_string(),
-        };
-        format!("{} {name}", roman(i + 1))
+        let mine = name(i);
+        let same: Vec<usize> = (0..self.panes.len()).filter(|&j| name(j) == mine).collect();
+        match same.iter().position(|&j| j == i) {
+            Some(n) if same.len() > 1 => format!("{mine} ({})", n + 1),
+            _ => mine,
+        }
     }
 
-    /// 收件者給人看：「II codex」（終端在這個工作區）或「終端 7 · codex」。
+    /// 收件者給人看：終端的名稱（在這個視窗裡）或「終端 7 · codex」。
     #[cfg_attr(not(unix), allow(dead_code))]
     fn recipients(&self, list: &[plume_ipc::Delivery], cx: &App) -> Vec<crate::tutti::Recipient> {
         list.iter()
             .map(|d| {
-                let agent = d.agent.clone().unwrap_or_else(|| t!("terminal"));
                 let label = match self.pane_of(d.session, cx) {
-                    Some(i) => format!("{} {agent}", roman(i + 1)),
-                    None => t!("recipient-session", id = d.session, agent = &agent),
+                    Some(i) => self.pane_label(i, cx),
+                    None => {
+                        let agent = d.agent.clone().unwrap_or_else(|| t!("terminal"));
+                        t!("recipient-session", id = d.session, agent = &agent)
+                    }
                 };
                 crate::tutti::Recipient {
                     label: label.into(),
@@ -2759,7 +2794,7 @@ impl Workbench {
                             ));
                         }
                         wb.handoffs.insert(h.id, h);
-                        wb.inspector_tab = 1;
+                        wb.side = Some(Side::Handoffs);
                         wb.close_sheet(window, cx);
                         cx.notify();
                     }
@@ -2789,7 +2824,7 @@ impl Workbench {
                 let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| match result {
                     Ok(run) => {
                         wb.runs.insert(run.id, run);
-                        wb.inspector_tab = 1;
+                        wb.side = Some(Side::Handoffs);
                         wb.close_sheet(window, cx);
                         cx.notify();
                     }
@@ -2942,7 +2977,7 @@ impl Workbench {
         }
     }
 
-    /// 提示列上的「允許」「拒絕」：指名這個請求交給 plumed（它先確認畫面上是對話框）。
+    /// 「等你」裡的「允許」「拒絕」：指名這個請求交給 plumed（它先確認畫面上是對話框）。
     fn answer_request(&mut self, request: String, allow: bool, cx: &mut Context<Self>) {
         #[cfg(unix)]
         if let Backend::Daemon(r) = &self.spawner.backend {
@@ -2970,170 +3005,15 @@ impl Workbench {
         let _ = (request, allow, cx);
     }
 
-    /// 有代理在等你時，終端區下方的一列：代理、工作區、分支、請求內容；前往（⌘↵）、拒絕、允許。
-    /// 「允許」不是主按鈕；問題與登入只能前往。
-    /// 提示列說一句話（成功、說明）。
+    /// 底部那條說一句話（成功、說明）。
     #[cfg_attr(not(unix), allow(dead_code))]
     fn note(&mut self, text: impl Into<SharedString>) {
         self.prompt_note = Some((text.into(), Instant::now(), false));
     }
 
-    /// 提示列說一句錯誤。
+    /// 底部那條說一句錯誤。
     fn note_error(&mut self, text: impl Into<SharedString>) {
         self.prompt_note = Some((text.into(), Instant::now(), true));
-    }
-
-    fn render_prompt(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let t = plume_kit::tokens(cx);
-        let c = t.color;
-        let note_color = |error: bool| color(if error { c.state_error } else { c.ink_body });
-        let Some((_, session, a)) = self.oldest_request(cx) else {
-            // 沒有等你的請求：只有提示時單獨顯示一列。
-            let (text, _, error) = self.prompt_note.clone()?;
-            return Some(
-                div()
-                    .id("prompt-note")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(36.0))
-                    .px(px(14.0))
-                    .border_t_1()
-                    .border_color(hair(t))
-                    .text_size(px(13.0))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(note_color(error))
-                    .child(text)
-                    .into_any_element(),
-            );
-        };
-        let waiting = self
-            .panes
-            .iter()
-            .filter(|p| {
-                self.agents
-                    .get(&p.read(cx).session_id().0)
-                    .is_some_and(|a| a.state == AgentState::Blocked)
-            })
-            .count();
-        let who = [
-            a.agent.clone(),
-            Some(self.place_of(Some(session)).0.to_string()),
-            a.branch.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let what = request_text(a);
-        let permission = a.answerable();
-        let request = a.request.clone().unwrap_or_default();
-        let busy = self.answering.as_deref() == Some(request.as_str());
-        let note = self.prompt_note.as_ref().map(|(n, _, e)| (n.clone(), *e));
-        let go_keys = hint(cx, "plume::GoToRequest");
-        let mut go = QuietButton::new("prompt-go", t!("prompt-go"))
-            .needs_you()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(i) = this
-                    .panes
-                    .iter()
-                    .position(|p| p.read(cx).session_id().0 == session)
-                {
-                    this.focus_pane(i, window, cx);
-                }
-            }));
-        if let Some(k) = go_keys {
-            go = go.keys(k);
-        }
-        Some(
-            div()
-                .id("prompt")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(14.0))
-                .h(px(44.0))
-                .px(px(14.0))
-                .border_t_1()
-                .border_color(color(c.voice_b).opacity(0.35))
-                .bg(color(c.voice_b_wash))
-                .text_size(px(13.0))
-                .whitespace_nowrap()
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(7.0))
-                        .text_color(color(c.voice_b))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(plume_kit::status_mark(
-                            t,
-                            Mark::NeedsYou,
-                            SharedString::from(format!("mark-prompt-{}", a.since)),
-                        ))
-                        .child(t!("state-needs-you")),
-                )
-                .child(div().flex_none().text_color(color(c.ink_muted)).child(who))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(color(c.ink_body))
-                        .child(what),
-                )
-                .children(note.map(|(n, error)| {
-                    div()
-                        .flex_shrink(2.0)
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(note_color(error))
-                        .child(n)
-                }))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(fonts::MONO)
-                        .text_size(px(12.0))
-                        .text_color(color(c.ink_soft))
-                        .child(if waiting > 1 {
-                            t!("prompt-more", request = &request, n = waiting - 1)
-                        } else {
-                            request.clone()
-                        }),
-                )
-                .child(go)
-                .children(permission.then(|| {
-                    let deny_req = request.clone();
-                    let allow_req = request.clone();
-                    div()
-                        .flex()
-                        .flex_none()
-                        .gap(px(6.0))
-                        .child(
-                            QuietButton::new("prompt-deny", t!("prompt-deny"))
-                                .ghost()
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.answer_request(deny_req.clone(), false, cx)
-                                })),
-                        )
-                        .child(
-                            QuietButton::new("prompt-allow", t!("prompt-allow"))
-                                .ghost()
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.answer_request(allow_req.clone(), true, cx)
-                                })),
-                        )
-                }))
-                .into_any_element(),
-        )
     }
 
     // ---------- 佈局與光線 ----------
@@ -3159,9 +3039,8 @@ impl Workbench {
 
     fn cycle_light(&mut self, _: &CycleLight, _: &mut Window, cx: &mut Context<Self>) {
         let next = match plume_kit::light(cx) {
-            Light::Morning => Light::Afternoon,
-            Light::Afternoon => Light::Night,
-            Light::Night => Light::Morning,
+            Light::Day => Light::Night,
+            Light::Night => Light::Day,
         };
         self.choose_light(next, cx);
     }
@@ -3183,333 +3062,6 @@ impl Workbench {
 
     // ---------- 畫面 ----------
 
-    /// 標題列（和工具列合在一起）：焦點終端的工作區、路徑與分支；右邊是佈局。
-    fn render_app_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = plume_kit::tokens(cx);
-        let selected = usize::from(!self.zoomed);
-        let wb = cx.entity().downgrade();
-        let focused = self.focused_session(cx);
-        let branch = focused
-            .and_then(|s| self.git_info.get(&s))
-            .and_then(|g| g.branch.clone());
-        let (name, path) = self.place_of(focused);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(10.0))
-            .h(px(46.0))
-            // 左邊留給紅綠燈。
-            .pl(px(88.0))
-            .pr(px(14.0))
-            .border_b_1()
-            .border_color(hair(t))
-            .on_mouse_down(MouseButton::Left, |e, window, _| {
-                if e.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .child(plume_kit::title(t, name, 13.0).flex_none())
-            .children(branch.map(|b| {
-                div()
-                    .flex_none()
-                    .px(px(7.0))
-                    .py(px(1.0))
-                    .rounded(px(5.0))
-                    .bg(color(t.color.surface_mist))
-                    .font_family(fonts::MONO)
-                    .text_size(px(11.0))
-                    .text_color(color(t.color.ink_muted))
-                    .child(b)
-            }))
-            .child(
-                plume_kit::mono(t, path)
-                    .text_size(px(11.0))
-                    .min_w_0()
-                    .flex_shrink(1.0),
-            )
-            .child(
-                // 中間：搜尋或執行命令（點了打開命令面板）。
-                div().flex_1().min_w_0().flex().justify_center().child(
-                    div()
-                        .id("command-bar")
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|wb, _, window, cx| {
-                            wb.open_palette(&OpenPalette, window, cx)
-                        }))
-                        .w(px(340.0))
-                        .min_w(px(160.0))
-                        .flex_shrink(1.0)
-                        .h(px(28.0))
-                        .px(px(10.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .rounded(px(7.0))
-                        .bg(color(t.color.surface_glass))
-                        .border_1()
-                        .border_color(hair(t))
-                        .cursor_pointer()
-                        .hover(|d| d.border_color(color(t.color.line_strong)))
-                        .text_size(px(12.0))
-                        .text_color(color(t.color.ink_soft))
-                        .child(plume_kit::form::icon(
-                            plume_kit::form::icons::SEARCH,
-                            13.0,
-                            color(t.color.ink_soft),
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(t!("command-bar")),
-                        )
-                        .children(
-                            hint(cx, "plume::OpenPalette")
-                                .map(|k| plume_kit::mono(t, k).text_size(px(11.0))),
-                        ),
-                ),
-            )
-            .children(self.render_waiting_pill(cx))
-            .child(
-                // 按在佈局切換上不要變成拖動視窗（拖動一開始，放開滑鼠的事件就被系統拿走，點不到）。
-                div()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        Segmented::new("layout", [t!("layout-solo"), t!("layout-split")], selected)
-                            .on_select(move |i, _, cx| {
-                                wb.update(cx, |this, cx| {
-                                    this.zoomed = i == 0;
-                                    cx.notify();
-                                })
-                                .ok();
-                            }),
-                    ),
-            )
-    }
-
-    /// 標題列上的「N 等你」：粉色膠囊，點了到最早的請求（和 ⌘↵ 一樣，不代為回答）。
-    fn render_waiting_pill(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let t = plume_kit::tokens(cx);
-        let pink = color(t.color.voice_b);
-        let waiting = self
-            .panes
-            .iter()
-            .filter(|p| {
-                self.agents
-                    .get(&p.read(cx).session_id().0)
-                    .is_some_and(|a| a.state == AgentState::Blocked)
-            })
-            .count();
-        let since = self.oldest_request(cx).map(|(_, _, a)| a.since)?;
-        Some(
-            div()
-                .id("waiting-pill")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(7.0))
-                .h(px(24.0))
-                .pl(px(6.0))
-                .pr(px(11.0))
-                .rounded(px(12.0))
-                .bg(color(t.color.voice_b_wash))
-                .border_1()
-                .border_color(pink.opacity(0.35))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pink)
-                .cursor_pointer()
-                .hover(move |s| s.border_color(pink))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.go_to_request(&GoToRequest, window, cx)),
-                )
-                .child(plume_kit::status_mark(
-                    t,
-                    Mark::NeedsYou,
-                    SharedString::from(format!("mark-pill-{since}")),
-                ))
-                .child(t!("needs-you-count", n = waiting))
-                .into_any_element(),
-        )
-    }
-
-    /// 一個終端在側欄的那一列。
-    fn side_row(&self, i: usize, indent: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let v = self.panes[i].read(cx);
-        let session = v.session_id().0;
-        let name = pane_name(v, self.procs.get(&session));
-        let s = pane_status(v, self.agents.get(&session), self.procs.get(&session), true);
-        let name = match s.agent {
-            Some(a) => format!("{a} · {name}").into(),
-            None => name,
-        };
-        let mut row = Row::new(("pane-row", i), roman(i + 1), name)
-            .mark(
-                s.mark,
-                SharedString::from(format!("mark-side-{}-{}", v.session_id().0, s.since)),
-            )
-            .status(s.word, s.tone)
-            .trail(trail_ticks(self.agents.get(&v.session_id().0), now_ms()));
-        if let Some(m) = s.meta {
-            row = row.meta(m);
-        }
-        div()
-            .when(indent, |d| d.pl(px(12.0)))
-            .child(
-                row.current(i == self.focused).on_click(
-                    cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
-                ),
-            )
-            .into_any_element()
-    }
-
-    /// 收件匣：所有等你的請求，最急的在上面（等最久的先）。點一下前往；權限請求可以直接允許、拒絕。
-    fn render_inbox(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let t = plume_kit::tokens(cx);
-        let c = t.color;
-        let mut waiting: Vec<(usize, u64, AgentStatus)> = self
-            .panes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| {
-                let s = p.read(cx).session_id().0;
-                self.agents
-                    .get(&s)
-                    .filter(|a| a.state == AgentState::Blocked)
-                    .map(|a| (i, s, a.clone()))
-            })
-            .collect();
-        if waiting.is_empty() {
-            return None;
-        }
-        waiting.sort_by_key(|(_, _, a)| a.since);
-        let mut list = div().flex().flex_col().gap(px(2.0));
-        for (i, session, a) in waiting {
-            let who = a.agent.clone().unwrap_or_else(|| t!("terminal"));
-            let what = request_text(&a);
-            let place = self
-                .workspace_of(session)
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-            let request = a.answerable().then(|| a.request.clone()).flatten();
-            let busy = request.is_some() && self.answering == request;
-            list = list.child(
-                div()
-                    .id(("inbox", session))
-                    .group("inbox-row")
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(SHAPE.radius_control))
-                    .border_l_3()
-                    .border_color(color(c.voice_b))
-                    .bg(color(c.voice_b_wash))
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(plume_kit::status_mark(
-                                t,
-                                Mark::NeedsYou,
-                                SharedString::from(format!("mark-inbox-{session}-{}", a.since)),
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(color(c.ink_body))
-                                    .child(who),
-                            )
-                            .children(place.map(|p| {
-                                div()
-                                    .flex_none()
-                                    .text_size(px(11.0))
-                                    .text_color(color(c.ink_soft))
-                                    .child(p)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .pl(px(20.0))
-                            .text_size(px(12.0))
-                            .text_color(color(c.ink_muted))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(what),
-                    )
-                    .children(request.map(|req| {
-                        let (allow, deny) = (req.clone(), req);
-                        div()
-                            .pl(px(20.0))
-                            .flex()
-                            .gap(px(6.0))
-                            .child(
-                                QuietButton::new(("inbox-allow", session), t!("prompt-allow"))
-                                    .small()
-                                    .needs_you()
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.answer_request(allow.clone(), true, cx)
-                                    })),
-                            )
-                            .child(
-                                QuietButton::new(("inbox-deny", session), t!("prompt-deny"))
-                                    .small()
-                                    .ghost()
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.answer_request(deny.clone(), false, cx)
-                                    })),
-                            )
-                    })),
-            );
-        }
-        let n = self
-            .agents
-            .values()
-            .filter(|a| a.state == AgentState::Blocked)
-            .count();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .pb(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(8.0))
-                        .child(plume_kit::eyebrow(t, t!("inbox")))
-                        .child(plume_kit::badge(t, n, true)),
-                )
-                .child(list)
-                .into_any_element(),
-        )
-    }
-
     /// 最急的狀態（工作區、機器的彙總）。
     fn worst_mark(&self, panes: &[usize], cx: &App) -> Mark {
         panes
@@ -3526,416 +3078,6 @@ impl Workbench {
             })
             .max_by_key(|m| m.urgency())
             .unwrap_or(Mark::Idle)
-    }
-
-    fn render_side(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = plume_kit::tokens(cx);
-        let c = t.color;
-        // 這台 Mac 那一行：有在跑的寫幾個在跑，否則寫幾個終端。
-        let running = self
-            .panes
-            .iter()
-            .filter(|p| {
-                let v = p.read(cx);
-                let s = v.session_id().0;
-                pane_status(v, self.agents.get(&s), self.procs.get(&s), false).mark == Mark::Working
-            })
-            .count();
-        let summary = if running > 0 {
-            t!("running-count", n = running)
-        } else {
-            t!("terminals-count", n = self.panes.len())
-        };
-
-        // 工作區：照第一次出現的順序；找不到資料夾的放在最後的「其他」。
-        let mut groups: Vec<(Option<std::path::PathBuf>, Vec<usize>)> = Vec::new();
-        for i in 0..self.panes.len() {
-            let s = self.panes[i].read(cx).session_id().0;
-            let key = self.workspace_of(s).map(|p| p.to_path_buf());
-            match groups.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, v)) => v.push(i),
-                None => groups.push((key, vec![i])),
-            }
-        }
-        groups.sort_by_key(|(k, _)| k.is_none());
-
-        let mut tree = div().flex().flex_col().gap(px(1.0));
-        // 機器（遠端在 1.0；現在只有這台）。
-        let all: Vec<usize> = (0..self.panes.len()).collect();
-        tree = tree.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .pt(px(4.0))
-                .pb(px(4.0))
-                .child(plume_kit::status_mark(
-                    t,
-                    self.worst_mark(&all, cx),
-                    "mark-machine",
-                ))
-                .child(plume_kit::eyebrow(t, t!("this-mac")))
-                .child(
-                    div()
-                        .ml_auto()
-                        .text_size(px(11.0))
-                        .text_color(color(c.ink_soft))
-                        .child(summary),
-                ),
-        );
-        for (key, panes) in groups {
-            let name = key
-                .as_ref()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                .unwrap_or_else(|| t!("other"));
-            let open = key.as_ref().is_none_or(|k| !self.collapsed.contains(k));
-            let mark = self.worst_mark(&panes, cx);
-            let id = SharedString::from(format!(
-                "ws-{}",
-                key.as_ref()
-                    .map(|k| k.display().to_string())
-                    .unwrap_or_default()
-            ));
-            let toggle = key.clone();
-            tree = tree.child(
-                div()
-                    .id(id.clone())
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(SHAPE.radius_control))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(color(c.surface_card)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(k) = &toggle
-                            && !this.collapsed.remove(k)
-                        {
-                            this.collapsed.insert(k.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(plume_kit::chevron(open, color(c.ink_soft)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color(c.ink_body))
-                            .child(name),
-                    )
-                    .when(!open, |d| {
-                        d.child(plume_kit::status_mark(
-                            t,
-                            mark,
-                            SharedString::from(format!("{id}-mark")),
-                        ))
-                    })
-                    .child(plume_kit::badge(t, panes.len(), false)),
-            );
-            if open {
-                for i in panes {
-                    tree = tree.child(self.side_row(i, true, cx));
-                }
-            }
-        }
-
-        let list = div()
-            .id("side-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .pt(px(12.0))
-            .children(self.render_inbox(cx))
-            .child(div().px(px(0.0)).child(tree));
-        let new_keys = hint(cx, "plume::NewPane");
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(248.0))
-            .min_h_0()
-            .border_r_1()
-            .border_color(hair(t))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(8.0))
-                    .child(list),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px(px(10.0))
-                    .py(px(10.0))
-                    .border_t_1()
-                    .border_color(hair(t))
-                    .child(
-                        QuietButton::new("new-pane", t!("cmd-new-pane"))
-                            .ghost()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_pane(&NewPane, window, cx)
-                            })),
-                    )
-                    .children(new_keys.map(|k| {
-                        div()
-                            .ml_auto()
-                            .font_family(fonts::MONO)
-                            .text_size(px(11.0))
-                            .text_color(color(t.color.ink_soft))
-                            .child(k)
-                    })),
-            )
-    }
-
-    fn render_pane(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = plume_kit::tokens(cx);
-        let pane = self.panes[i].clone();
-        let v = pane.read(cx);
-        let focused = i == self.focused;
-        let name = pane_name(v, self.procs.get(&v.session_id().0));
-        // 標題列右邊的狀態：待續（粉）或已結束；daemon 的會話在焦點時提示 Enter 重新開始。
-        let agent = self.agents.get(&v.session_id().0);
-        let hint = match (v.resumable && focused, resumes(v, agent)) {
-            (true, Some(name)) => t!("hint-resume", name = name),
-            (true, None) => t!("hint-restart"),
-            _ => String::new(),
-        };
-        let status = pane_status(v, agent, self.procs.get(&v.session_id().0), false);
-        let needs_you = status.mark == Mark::NeedsYou;
-        let mark = plume_kit::status_mark(
-            t,
-            status.mark,
-            SharedString::from(format!("mark-pane-{}-{}", v.session_id().0, status.since)),
-        );
-        let state = match (v.pending, v.exit_code) {
-            (true, _) => Some((t!("state-pending") + &hint, Tone::Pending)),
-            (_, Some(0)) => Some((t!("state-exited") + &hint, Tone::Quiet)),
-            (_, Some(c)) => Some((t!("state-exited-code", code = c) + &hint, Tone::Error)),
-            // 有代理時：狀態詞與一行說明（等你時是請求的內容）。
-            (_, None) => agent.filter(|a| a.state != AgentState::Unknown).map(|_| {
-                // 計劃進度畫在底部的雙線，這裡不重複。
-                match &status.meta {
-                    Some(m) => (format!("{} · {m}", status.word), status.tone),
-                    None => (status.word.clone(), status.tone),
-                }
-            }),
-        };
-        let term_bg = v.theme().background;
-        let repo = self.git_info.get(&v.session_id().0).map(|g| {
-            let name = g
-                .root
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            match &g.branch {
-                Some(b) => format!("{name} · {b}"),
-                None => name,
-            }
-        });
-        // 有已知計劃時，底部畫雙線。
-        let session = v.session_id().0;
-        let plan = agent
-            .filter(|_| v.exit_code.is_none() && !v.pending)
-            .and_then(|a| Some((a.plan?, plan_ratio(a.plan)?)));
-        let footer = plan.map(|(p, to)| {
-            let from = self.plan_from.get(&session).copied().unwrap_or(to);
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(12.0))
-                .px(px(14.0))
-                .pt(px(7.0))
-                .pb(px(9.0))
-                .border_t_1()
-                .border_color(hair(t))
-                .child(
-                    plume_kit::two_lines(
-                        t,
-                        SharedString::from(format!("two-{session}-{}-{}", p.done, p.total)),
-                        from,
-                        to,
-                    )
-                    .flex_1()
-                    .min_w(px(110.0))
-                    .max_w(px(300.0)),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(color(t.color.ink_muted))
-                        .whitespace_nowrap()
-                        .child(t!("plan-progress", done = p.done, total = p.total)),
-                )
-        });
-        let group = SharedString::from(format!("pane-{session}"));
-        let header_bg = color(t.color.surface_card);
-        let ink = color(t.color.ink_muted);
-        let tool = |id: &'static str, g: plume_kit::Glyph, tip: String| {
-            div()
-                .id((id, session as usize))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.0))
-                .rounded(px(SHAPE.radius_control - 2.0))
-                .cursor_pointer()
-                .hover(|d| d.bg(color(t.color.surface_mist)))
-                .tooltip(move |_, cx| plume_kit::tooltip(tip.clone(), cx))
-                .child(plume_kit::glyph(g, ink))
-        };
-        let zoom_glyph = if self.zoomed {
-            plume_kit::Glyph::Unzoom
-        } else {
-            plume_kit::Glyph::Zoom
-        };
-        let tools = div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right(px(6.0))
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .pl(px(8.0))
-            .bg(header_bg)
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible())
-            // 按在按鈕上不要先把焦點換過去再動作（動作自己會處理焦點）。
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                tool(
-                    "pane-split-right",
-                    plume_kit::Glyph::SplitRight,
-                    t!("cmd-split-right"),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.focus_pane(i, window, cx);
-                    this.split_focused(Axis::Row, window, cx);
-                })),
-            )
-            .child(
-                tool(
-                    "pane-split-down",
-                    plume_kit::Glyph::SplitDown,
-                    t!("cmd-split-down"),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.focus_pane(i, window, cx);
-                    this.split_focused(Axis::Column, window, cx);
-                })),
-            )
-            .child(
-                tool("pane-zoom", zoom_glyph, t!("cmd-zoom")).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.focus_pane(i, window, cx);
-                        this.zoomed = !this.zoomed;
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                tool("pane-close", plume_kit::Glyph::Close, t!("cmd-close-pane")).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.focus_pane(i, window, cx);
-                        this.close_pane(&ClosePane, window, cx);
-                    }),
-                ),
-            );
-        plume_kit::card_with(t, focused, needs_you)
-            .group(group)
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| this.focus_pane(i, window, cx)),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .pt(px(6.0))
-                    .pb(px(5.0))
-                    .border_b_1()
-                    .border_color(hair(t))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(numeral(t, roman(i + 1), 13.0))
-                    .child(mark)
-                    .child(
-                        div()
-                            .font_weight(if needs_you || status.mark == Mark::Done {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_size(px(13.0))
-                            .text_color(color(if focused {
-                                t.color.ink_body
-                            } else {
-                                t.color.ink_muted
-                            }))
-                            .min_w(px(30.0))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(name),
-                    )
-                    // 倉庫與分支（在 git 倉庫裡時）。
-                    .children(repo.map(|r| {
-                        div()
-                            .flex_shrink(2.0)
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .font_family(fonts::MONO)
-                            .text_size(px(11.0))
-                            .text_color(color(t.color.ink_soft))
-                            .child(r)
-                    }))
-                    // 狀態太長時（活動文字）和標題一起縮，結尾以刪節號收。
-                    .children(state.map(|(text, tone)| {
-                        div().ml_auto().min_w_0().flex_shrink(4.0).child(
-                            plume_kit::status_text(t, text, tone)
-                                .flex_shrink(1.0)
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis(),
-                        )
-                    }))
-                    // 最後畫：蓋在標題文字上面。
-                    .child(tools),
-            )
-            // 終端自己留邊距：全螢幕的程式（nvim）有自己的底色時，邊距延伸那個顏色，
-            // 不會在終端外面留一圈主題的底色。
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .bg(term_bg)
-                    .child(pane.cached(StyleRefinement::default().size_full())),
-            )
-            .children(footer)
     }
 
     /// 佈局存在 plumed（JSON）：daemon 重啟或 Plume 重開後恢復。
@@ -3985,64 +3127,6 @@ impl Workbench {
         }
     }
 
-    /// 分隔條：拖曳調整兩邊的比例，雙擊讓這一層平分。
-    fn render_split(
-        &self,
-        axis: Axis,
-        path: &[usize],
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let t = plume_kit::tokens(cx);
-        let drag = SplitDrag {
-            path: path.to_vec(),
-            index,
-        };
-        let group = SharedString::from(format!("split-{path:?}-{index}"));
-        let line = div()
-            .absolute()
-            .bg(color(t.color.line_control))
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible());
-        let at = path.to_vec();
-        let bar = div()
-            .id(group.clone())
-            .group(group)
-            .relative()
-            .flex_none()
-            .on_drag(drag, |_, _, _, cx| cx.new(|_| Empty))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                    if ev.click_count == 2 {
-                        if let Some(split::Node::Split { children, .. }) = this
-                            .tabs
-                            .get_mut(this.tab)
-                            .and_then(|t| t.root.as_mut())
-                            .and_then(|r| r.at_mut(&at))
-                        {
-                            children.iter_mut().for_each(|c| c.0 = 1.0);
-                        }
-                        cx.notify();
-                    }
-                }),
-            );
-        match axis {
-            Axis::Column => bar.h(px(SPLIT)).w_full().cursor_row_resize().child(
-                line.left_0()
-                    .right_0()
-                    .top(px(SPLIT / 2.0 - 0.5))
-                    .h(px(1.0)),
-            ),
-            Axis::Row => bar.w(px(SPLIT)).h_full().cursor_col_resize().child(
-                line.top_0()
-                    .bottom_0()
-                    .left(px(SPLIT / 2.0 - 0.5))
-                    .w(px(1.0)),
-            ),
-        }
-    }
-
     /// 拖分隔條：每一層分割都收得到，只有路徑對得上的那一層照游標重新分配。
     fn on_split_drag(
         &mut self,
@@ -4089,160 +3173,6 @@ impl Workbench {
         cx.notify();
     }
 
-    /// 畫分割樹的一個節點：葉子是面板，分割是一列（或一欄）子節點，中間夾著分隔條。
-    fn render_node(
-        &self,
-        node: &split::Node,
-        path: &mut Vec<usize>,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        match node {
-            split::Node::Leaf(s) => match self.index_of(*s) {
-                Some(i) => div()
-                    .flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(self.render_pane(i, cx))
-                    .into_any_element(),
-                None => div().into_any_element(),
-            },
-            split::Node::Split { axis, children } => {
-                let here = path.clone();
-                let mut d = div()
-                    .id(SharedString::from(format!("node-{here:?}")))
-                    .flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .on_drag_move(
-                        cx.listener(move |this, ev, _, cx| this.on_split_drag(&here, ev, cx)),
-                    );
-                if *axis == Axis::Column {
-                    d = d.flex_col();
-                }
-                for (k, (w, child)) in children.iter().enumerate() {
-                    if k > 0 {
-                        d = d.child(self.render_split(*axis, path, k - 1, cx));
-                    }
-                    path.push(k);
-                    let cell = div()
-                        .flex()
-                        .flex_basis(px(0.0))
-                        .flex_grow(*w)
-                        .min_w_0()
-                        .min_h_0()
-                        .child(self.render_node(child, path, cx));
-                    path.pop();
-                    d = d.child(cell);
-                }
-                d.into_any_element()
-            }
-        }
-    }
-
-    fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let vis = self.visible();
-        let body = match (
-            self.zoomed,
-            self.tabs.get(self.tab).and_then(|t| t.root.as_ref()),
-        ) {
-            (false, Some(root)) => self.render_node(root, &mut Vec::new(), cx),
-            _ => match vis.first() {
-                Some(&i) => div()
-                    .flex()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(self.render_pane(i, cx))
-                    .into_any_element(),
-                None => div().into_any_element(),
-            },
-        };
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .p(px(10.0))
-            .pt(px(4.0))
-            .child(self.render_tabs(cx))
-            .child(div().flex().flex_1().min_h_0().child(body))
-    }
-
-    /// 分頁列：名稱、終端數、有人等你時的粉點；「+」開新分頁。
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = plume_kit::tokens(cx);
-        let c = t.color;
-        let mut bar = div()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .h(px(30.0))
-            .mb(px(6.0));
-        for (i, tab) in self.tabs.iter().enumerate() {
-            let on = i == self.tab;
-            let waiting = tab.sessions().iter().any(|s| {
-                self.agents
-                    .get(s)
-                    .is_some_and(|a| a.state == AgentState::Blocked)
-            });
-            bar = bar.child(
-                div()
-                    .id(("tab", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(10.0))
-                    .h(px(26.0))
-                    .rounded(px(SHAPE.radius_control))
-                    .cursor_pointer()
-                    .text_size(px(12.0))
-                    .when(on, |d| {
-                        d.bg(color(c.surface_card))
-                            .border_1()
-                            .border_color(color(c.line_hair))
-                            .text_color(color(c.ink_body))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!on, |d| {
-                        d.text_color(color(c.ink_muted))
-                            .hover(|d| d.text_color(color(c.ink_body)))
-                    })
-                    .when(waiting, |d| {
-                        d.child(div().size(px(6.0)).rounded_full().bg(color(c.voice_b)))
-                    })
-                    .child(self.tab_name(i))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(color(c.ink_soft))
-                            .font_weight(FontWeight::NORMAL)
-                            .child(tab.sessions().len().to_string()),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_tab(i, window, cx)),
-                    ),
-            );
-        }
-        bar.child(
-            div()
-                .id("tab-new")
-                .px(px(8.0))
-                .h(px(26.0))
-                .flex()
-                .items_center()
-                .rounded(px(SHAPE.radius_control))
-                .cursor_pointer()
-                .text_size(px(14.0))
-                .text_color(color(c.ink_soft))
-                .hover(|d| d.text_color(color(c.ink_body)))
-                .child("+")
-                .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
-        )
-    }
-
     // ---------- 變更（M4-02） ----------
 
     fn focused_session(&self, cx: &App) -> Option<u64> {
@@ -4251,9 +3181,9 @@ impl Workbench {
             .map(|p| p.read(cx).session_id().0)
     }
 
-    /// 「變更」分頁開著、焦點換到別的終端時，換成它的清單。
+    /// 右欄開著「變更」、焦點換到別的終端時，換成它的清單。
     fn sync_changes(&mut self, cx: &mut Context<Self>) {
-        if self.inspector_tab != 0 {
+        if self.side != Some(Side::Changes) {
             return;
         }
         let focused = self.focused_session(cx);
@@ -4394,166 +3324,10 @@ impl Workbench {
         let _ = (session, path, old_path, cx);
     }
 
-    fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = plume_kit::tokens(cx);
-        let wb = cx.entity().downgrade();
-        let daemon = !matches!(self.spawner.backend, Backend::Local(_));
-        let empty = match self.inspector_tab {
-            0 => t!("inspector-changes-need-daemon"),
-            1 => t!("inspector-handoffs-empty"),
-            _ => t!("inspector-notes-empty"),
-        };
-        let diff_open = self.inspector_tab == 0 && self.changes.open.is_some();
-        let count = self
-            .focused_session(cx)
-            .and_then(|s| self.git_stats.get(&s))
-            .map(|st| st.files as usize)
-            .filter(|n| *n > 0);
-        let welcome = self.render_welcome(cx);
-        let body = if let Some(w) = welcome {
-            w
-        } else if self.inspector_tab == 1 && daemon {
-            let mut list: Vec<&plume_handoff::Handoff> = self.handoffs.values().collect();
-            list.reverse();
-            let runs: Vec<&plume_handoff::Run> = self.runs.values().rev().collect();
-            let (wb_new, wb_act, wb_run) = (wb.clone(), wb.clone(), wb.clone());
-            crate::handoffs::render_list(
-                &list,
-                &runs,
-                self.confirm_clean,
-                t,
-                std::rc::Rc::new(move |window, cx| {
-                    wb_new
-                        .update(cx, |this, cx| {
-                            this.open_sheet(crate::handoffs::Prefill::blank(), window, cx)
-                        })
-                        .ok();
-                }),
-                std::rc::Rc::new(move |id, action, window, cx| {
-                    wb_act
-                        .update(cx, |this, cx| this.handoff_action(id, action, window, cx))
-                        .ok();
-                }),
-                std::rc::Rc::new(move |id, action, window, cx| {
-                    wb_run
-                        .update(cx, |this, cx| this.run_action(id, action, window, cx))
-                        .ok();
-                }),
-            )
-        } else if self.inspector_tab == 0 && daemon {
-            let term = &self.spawner.theme;
-            if let Some(o) = &self.changes.open {
-                let wb = wb.clone();
-                crate::changes::render_diff(
-                    o,
-                    t,
-                    term,
-                    std::rc::Rc::new(move |_, cx| {
-                        wb.update(cx, |this, cx| {
-                            this.changes.open = None;
-                            cx.notify();
-                        })
-                        .ok();
-                    }),
-                )
-            } else {
-                let wb = wb.clone();
-                crate::changes::render_list(
-                    &self.changes,
-                    t,
-                    term,
-                    std::rc::Rc::new(move |i, _, cx| {
-                        wb.update(cx, |this, cx| this.open_change(i, cx)).ok();
-                    }),
-                )
-            }
-        } else {
-            let (head, glyph) = match self.inspector_tab {
-                0 => (t!("inspector-changes-none"), "±"),
-                1 => (t!("inspector-handoffs-none"), "⇄"),
-                _ => (t!("inspector-notes-none"), "¶"),
-            };
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(28.0))
-                .pt(px(56.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(36.0))
-                        .rounded(px(10.0))
-                        .bg(color(t.color.surface_mist))
-                        .text_size(px(16.0))
-                        .text_color(color(t.color.ink_soft))
-                        .child(glyph),
-                )
-                .child(plume_kit::title(t, head, 13.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .line_height(px(18.0))
-                        .text_center()
-                        .text_color(color(t.color.ink_soft))
-                        .child(empty),
-                )
-                .into_any_element()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(if diff_open {
-                crate::changes::WIDE
-            } else {
-                312.0
-            }))
-            .min_h_0()
-            .border_l_1()
-            .border_color(hair(t))
-            .child(
-                Tabs::new("inspector", self.inspector_tab)
-                    .tab(t!("tab-changes"), count)
-                    .tab(
-                        t!("tab-handoffs"),
-                        // 進行中的交接與並行執行（lane 的交接算在它的並行執行裡）。
-                        Some(
-                            self.handoffs
-                                .values()
-                                .filter(|h| h.run.is_none() && h.state.active())
-                                .count()
-                                + self
-                                    .runs
-                                    .values()
-                                    .filter(|r| r.lanes.iter().any(|l| l.state.active()))
-                                    .count(),
-                        )
-                        .filter(|n| *n > 0),
-                    )
-                    .tab(t!("tab-notes"), None)
-                    .when(self.has_welcome(), |tabs| tabs.tab(t!("tab-start"), None))
-                    .on_select(move |i, _, cx| {
-                        wb.update(cx, |this, cx| {
-                            this.inspector_tab = i;
-                            cx.notify();
-                        })
-                        .ok();
-                    }),
-            )
-            .child(body)
-    }
-
     /// 「開始」分頁的內容（引導開著、選了那一頁時）。
     #[cfg(unix)]
     fn render_welcome(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let g = self.welcome.as_ref()?;
-        if self.inspector_tab != WELCOME_TAB {
-            return None;
-        }
         let wb = cx.entity().downgrade();
         Some(crate::welcome::render(
             g,
@@ -4577,174 +3351,6 @@ impl Workbench {
         return self.welcome.is_some();
         #[cfg(not(unix))]
         false
-    }
-
-    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = plume_kit::tokens(cx);
-        let light = plume_kit::light(cx);
-        let term = self.spawner.theme.name;
-        let agents = self.agents.len();
-        let waiting = self
-            .agents
-            .values()
-            .filter(|a| a.state == AgentState::Blocked)
-            .count();
-        let daemon = !matches!(self.spawner.backend, Backend::Local(_));
-        let ok = daemon && !self.daemon_lost;
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(14.0))
-            .h(px(28.0))
-            .px(px(14.0))
-            .border_t_1()
-            .border_color(hair(t))
-            .text_size(px(12.0))
-            .text_color(color(t.color.ink_soft))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(div().size(px(6.0)).rounded_full().bg(color(if ok {
-                        t.color.voice_a_sky
-                    } else {
-                        t.color.state_error
-                    })))
-                    .child(if daemon {
-                        t!("status-this-mac")
-                    } else {
-                        t!("status-window-only")
-                    }),
-            )
-            .child(t!(
-                "status-counts",
-                terminals = self.panes.len(),
-                agents = agents,
-                focus = roman(self.focused + 1)
-            ))
-            .when(waiting > 0, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_color(color(t.color.voice_b))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t!("needs-you-count", n = waiting)),
-                )
-            })
-            .children(self.daemon_lost.then(|| {
-                let retry = cx.listener(|this, _, window, cx| {
-                    #[cfg(unix)]
-                    this.reconnect(window, cx);
-                    #[cfg(not(unix))]
-                    let _ = (this, window, cx);
-                });
-                div()
-                    .id("daemon-lost")
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(color(t.color.state_error))
-                    .map(|d| match &self.daemon_error {
-                        Some(e) => d
-                            .cursor_pointer()
-                            .on_click(retry)
-                            .child(t!("status-daemon-unreachable", e = e.to_string())),
-                        None => d.child(t!("status-daemon-reconnecting")),
-                    })
-            }))
-            .children(self.local_reason.clone().map(|why| {
-                let old = self.old_daemon;
-                let restart = cx.listener(move |this, _, window, cx| {
-                    #[cfg(unix)]
-                    if let Some(pid) = old {
-                        this.restart_old_daemon(pid, window, cx);
-                    }
-                    #[cfg(not(unix))]
-                    let _ = (this, window, cx, old);
-                });
-                div()
-                    .id("local-mode")
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(color(t.color.state_error))
-                    .map(|d| match old {
-                        Some(_) => d
-                            .cursor_pointer()
-                            .on_click(restart)
-                            .child(t!("status-daemon-old")),
-                        None => d.child(t!("status-local-only", why = why.to_string())),
-                    })
-            }))
-            .children(self.storage.clone().map(|problem| {
-                div()
-                    .id("storage")
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(color(t.color.state_error))
-                    .child(problem)
-            }))
-            .children(self.config_note.clone().map(|note| {
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(color(t.color.state_error))
-                    .child(note)
-            }))
-            .child(
-                div()
-                    .id("light")
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(color(t.color.voice_a)))
-                    .child(t!(
-                        "status-theme",
-                        light = crate::light_name(light),
-                        term = term.to_string()
-                    ))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.cycle_light(&CycleLight, window, cx)
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .ml_auto()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .children(
-                        [
-                            ("plume::OpenPalette", "status-hint-palette"),
-                            ("plume::NewPane", "status-hint-new"),
-                            ("plume::NextPane", "status-hint-next"),
-                        ]
-                        .into_iter()
-                        .filter_map(|(a, label)| {
-                            hint(cx, a).map(|k| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .child(
-                                        div()
-                                            .font_family(fonts::MONO)
-                                            .text_size(px(11.0))
-                                            .text_color(color(t.color.ink_muted))
-                                            .child(k),
-                                    )
-                                    .child(tr(label, &[]))
-                            })
-                        }),
-                    ),
-            )
     }
 
     // ---------- 量測 ----------
@@ -4856,6 +3462,12 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames += 1;
+        // 有焦點的終端是白紙，其他看得見的是玻璃；畫面上只有一個時一定是白紙。
+        let shown = self.visible();
+        for &i in &shown {
+            let glass = shown.len() > 1 && i != self.focused;
+            self.panes[i].update(cx, |v, cx| v.set_glass(glass, cx));
+        }
         self.tidy_tabs(cx);
         self.sync_menubar();
         self.tick(cx);
@@ -4913,12 +3525,15 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::uncovered(Self::split_down)))
             .on_action(cx.listener(Self::uncovered(Self::toggle_zoom)))
             .on_action(cx.listener(Self::cycle_light))
+            .on_action(cx.listener(|this, _: &LightDay, _, cx| this.choose_light(Light::Day, cx)))
+            .on_action(cx.listener(Self::uncovered(|this, _: &ShowChanges, _, cx| {
+                this.toggle_side(Side::Changes, cx)
+            })))
             .on_action(
-                cx.listener(|this, _: &LightMorning, _, cx| this.choose_light(Light::Morning, cx)),
+                cx.listener(Self::uncovered(|this, _: &ShowHandoffs, _, cx| {
+                    this.toggle_side(Side::Handoffs, cx)
+                })),
             )
-            .on_action(cx.listener(|this, _: &LightAfternoon, _, cx| {
-                this.choose_light(Light::Afternoon, cx)
-            }))
             .on_action(
                 cx.listener(|this, _: &LightNight, _, cx| this.choose_light(Light::Night, cx)),
             )
@@ -4953,8 +3568,8 @@ impl Render for Workbench {
                 let _ = (this, w, cx);
             }))
             .on_action(cx.listener(Self::go_to_request))
-            .child(plume_kit::paper(t, window.viewport_size()))
-            .child(self.render_app_bar(cx))
+            .bg(color(t.color.surface_paper))
+            .child(self.render_title(window, cx))
             .child(
                 div()
                     .flex()
@@ -4962,24 +3577,23 @@ impl Render for Workbench {
                     .min_h_0()
                     .child(self.render_side(cx))
                     .child(self.render_stage(cx))
-                    .child(self.render_inspector(cx)),
+                    .children(self.render_panel(window, cx)),
             )
-            .children(self.render_prompt(cx))
-            .child(self.render_status(cx))
+            .child(self.render_strip(cx))
             .children(
                 self.sheet
                     .as_ref()
-                    .map(|(s, _)| overlay("overlay-sheet", s.clone())),
+                    .map(|(s, _)| overlay("overlay-sheet", plume_kit::veil(t), s.clone())),
             )
             .children(
                 self.tutti
                     .as_ref()
-                    .map(|(s, _)| overlay("overlay-tutti", s.clone())),
+                    .map(|(s, _)| overlay("overlay-tutti", plume_kit::veil(t), s.clone())),
             )
             .children(
                 self.palette
                     .as_ref()
-                    .map(|(p, _)| overlay("overlay-palette", p.clone())),
+                    .map(|(p, _)| overlay("overlay-palette", plume_kit::veil(t), p.clone())),
             )
             .children(self.onboarding_overlay())
     }
@@ -5002,18 +3616,24 @@ static PUT_AWAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 
 /// 浮在上面的面板（命令面板、交接單、廣播確認）：不取代下面，從下面 4px 淡入。
 /// 整個視窗都擋住滑鼠：點在面板上不會點到後面的終端，點在外面只是關掉它。
-fn overlay(id: &'static str, child: impl IntoElement) -> impl IntoElement {
-    div().absolute().inset_0().occlude().child(plume_kit::rise(
-        id,
-        60.0,
-        div()
-            .absolute()
-            .left_0()
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(child),
-    ))
+/// 後面蓋一層薄紙，所有的字都還在，只是淡了。
+fn overlay(id: &'static str, veil: gpui::Hsla, child: impl IntoElement) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(veil)
+        .child(plume_kit::rise(
+            id,
+            60.0,
+            div()
+                .absolute()
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(child),
+        ))
 }
 
 /// 家目錄換成 `~`（標題列不顯示使用者名稱）。
@@ -5174,8 +3794,22 @@ fn request_text(a: &AgentStatus) -> String {
     })
 }
 
-fn trail_ticks(agent: Option<&AgentStatus>, now: u64) -> Vec<plume_kit::Tick> {
-    use plume_kit::{Tick, TickKind};
+/// 最近十分鐘裡的一次工具呼叫：在細線上的位置（0 最舊、1 現在）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Tick {
+    pos: f32,
+    kind: TickKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TickKind {
+    Step,
+    Failed,
+    /// 剛剛（十五秒內）。
+    Now,
+}
+
+fn trail_ticks(agent: Option<&AgentStatus>, now: u64) -> Vec<Tick> {
     let Some(a) = agent else { return Vec::new() };
     let n = a.trail.len();
     a.trail
@@ -5211,7 +3845,6 @@ struct PaneStatus {
     since: u64,
     /// 一行說明：活動、等你的內容、計劃與測試進度。
     meta: Option<String>,
-    agent: Option<String>,
 }
 
 /// 計劃完成的比例（沒有計劃、或計劃是空的就沒有）。
@@ -5274,17 +3907,6 @@ fn is_shell(name: &str) -> bool {
     SHELLS.contains(&name) || LOGIN.as_deref() == Some(name)
 }
 
-/// 終端的名稱：程式自己設的標題；沒有就是前景在跑的程式，再沒有就是開的程式（zsh）。
-fn pane_name(v: &TerminalView, proc: Option<&Proc>) -> SharedString {
-    if !v.title.is_empty() {
-        return v.title.clone();
-    }
-    match proc {
-        Some(p) => p.busy().unwrap_or(&p.program).to_string().into(),
-        None => t!("terminal").into(),
-    }
-}
-
 fn pane_status(
     v: &TerminalView,
     agent: Option<&AgentStatus>,
@@ -5297,7 +3919,6 @@ fn pane_status(
         mark,
         since: 0,
         meta: None,
-        agent: None,
     };
     match (v.pending, v.exit_code) {
         (true, _) => {
@@ -5360,7 +3981,6 @@ fn pane_status(
         mark: agent_mark(a.state),
         since: a.since,
         meta: (!parts.is_empty()).then(|| parts.join(" · ")),
-        agent: a.agent.clone(),
     }
 }
 
@@ -5567,3 +4187,7 @@ mod tests {
 #[cfg(all(test, target_os = "macos"))]
 #[path = "window_tests.rs"]
 mod window_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "shots.rs"]
+mod shots;

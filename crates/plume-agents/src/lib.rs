@@ -282,7 +282,7 @@ pub struct AgentStatus {
 }
 
 impl AgentStatus {
-    /// 可以代為回答（提示列的允許、拒絕，`plume approve`）的請求：是權限請求、知道全文。
+    /// 可以代為回答（側欄「等你」的允許、拒絕，`plume approve`）的請求：是權限請求、知道全文。
     pub fn answerable(&self) -> bool {
         self.state == AgentState::Blocked
             && self.reason == Some(BlockReason::Permission)

@@ -1,53 +1,39 @@
-//! 設定式的版面（設定視窗、歡迎設定共用）：一組一組的卡片，每一列左邊是標籤與一行說明，
-//! 右邊是控制項，列與列之間一條細線（設計畫布「Plume 1.0 最終成品」的設定視窗）。
-//! 還有開關、分類的圖示方塊與一組單色圖示。
+//! 記錄頁式的版面（設定視窗、歡迎設定共用）：每一組上面是宋體的標題，下面一列一列用細線隔開；
+//! 一列左邊是標籤與一行說明，右邊是控制項。沒有卡片。還有開關、引用的程式碼與一組單色圖示。
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, prelude::*, px,
+    AnyElement, App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, prelude::*, px,
 };
 
 use crate::plume_theme::{UiTokens, fonts};
-use crate::{color, hair, shadow, tokens};
+use crate::{color, hair, tokens};
 
-/// 卡片的圓角。
-pub const CARD_RADIUS: f32 = 10.0;
 /// 一列最矮的高度。
-pub const ROW_MIN_HEIGHT: f32 = 46.0;
+pub const ROW_MIN_HEIGHT: f32 = 52.0;
 
-/// 一組：上面一行小標題（可以沒有），下面一張卡片，列與列之間細線。
+/// 一組：標題（可以沒有）壓在一條線上，下面一列一列。
 pub fn group(t: &UiTokens, name: Option<SharedString>, rows: Vec<AnyElement>) -> gpui::Div {
-    let c = t.color;
     div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .children(name.map(|n| {
-            div()
-                .pl(px(2.0))
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(c.ink_soft))
-                .child(n)
-        }))
-        .child(card(t).children(rows.into_iter().enumerate().map(|(i, r)| {
-            div()
-                .when(i > 0, |d| d.border_t_1().border_color(hair(t)))
-                .child(r)
-        })))
+        .children(name.map(|n| div().pb(px(8.0)).child(crate::heading(t, n))))
+        .child(list(t, rows))
 }
 
-/// 一組的卡片（白底、細框、圓角）。
-pub fn card(t: &UiTokens) -> gpui::Div {
+/// 一列一列，中間和上下都是細線。
+pub fn list(t: &UiTokens, rows: Vec<AnyElement>) -> gpui::Div {
     div()
         .flex()
         .flex_col()
-        .rounded(px(CARD_RADIUS))
-        .bg(color(t.color.surface_card))
-        .border_1()
-        .border_color(hair(t))
+        .border_t_1()
+        .border_color(color(t.color.line_control))
+        .children(
+            rows.into_iter()
+                .map(|r| div().border_b_1().border_color(hair(t)).child(r)),
+        )
 }
 
 /// 一列：左邊標籤（下面一行說明），右邊控制項；`below` 是整列寬的補充（命令、清單）。
@@ -110,16 +96,15 @@ impl RenderOnce for Row {
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .min_h(px(ROW_MIN_HEIGHT))
-            .px(px(16.0))
-            .py(px(10.0))
+            .py(px(12.0))
             .justify_center()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(16.0))
+                    .gap(px(20.0))
                     .children(self.lead)
                     .child(
                         div()
@@ -127,12 +112,12 @@ impl RenderOnce for Row {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(3.0))
+                            .gap(px(2.0))
                             .when(!self.label.is_empty(), |d| {
                                 d.child(
                                     div()
-                                        .text_size(px(13.0))
-                                        .line_height(px(18.0))
+                                        .text_size(px(14.0))
+                                        .line_height(px(22.0))
                                         .text_color(color(c.ink_body))
                                         .child(self.label),
                                 )
@@ -145,33 +130,32 @@ impl RenderOnce for Row {
     }
 }
 
-/// 說明文字：小一號、淡一點、行距寬。
+/// 說明文字：13，行距寬。
 pub fn note(t: &UiTokens, text: impl Into<SharedString>) -> gpui::Div {
     div()
-        .text_size(px(11.5))
-        .line_height(px(17.0))
+        .text_size(px(13.0))
+        .line_height(px(20.0))
         .text_color(color(t.color.ink_soft))
         .child(text.into())
 }
 
-/// 一段等寬的字（命令、路徑），放在淡底的框裡，可以選取複製。
+/// 引用的命令、路徑：等寬字，放在玻璃上（只看、可以複製，不能在這裡改）。
 pub fn code_block(t: &UiTokens, text: impl Into<SharedString>) -> gpui::Div {
     let c = t.color;
     div()
-        .px(px(12.0))
-        .py(px(9.0))
-        .rounded(px(7.0))
-        .bg(color(c.surface_mist))
+        .px(px(14.0))
+        .py(px(10.0))
+        .bg(color(c.surface_glass))
         .font_family(fonts::MONO)
         .text_size(px(12.0))
-        .line_height(px(18.0))
+        .line_height(px(20.0))
         .text_color(color(c.ink_body))
         .child(text.into())
 }
 
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// 開關（macOS 的 switch）：藍色是開。
+/// 開關：圓頭的軌道，旁邊寫著開或關。
 #[derive(IntoElement)]
 pub struct Switch {
     id: ElementId,
@@ -207,29 +191,43 @@ impl RenderOnce for Switch {
         let t = tokens(cx);
         let c = t.color;
         let on = self.on;
-        let track = if on {
-            color(c.voice_a)
-        } else {
-            color(c.line_control)
-        };
         let mut d = div()
             .id(self.id)
+            .flex()
             .flex_none()
-            .w(px(32.0))
-            .h(px(19.0))
-            .rounded_full()
-            .bg(track)
-            .relative()
+            .items_center()
+            .gap(px(10.0))
+            .min_h(px(28.0))
             .when(self.disabled, |d| d.opacity(0.5))
             .child(
                 div()
-                    .absolute()
-                    .top(px(2.0))
-                    .left(px(if on { 15.0 } else { 2.0 }))
-                    .size(px(15.0))
+                    .text_size(px(13.0))
+                    .text_color(color(if on { c.voice_a } else { c.ink_soft }))
+                    .child(if on {
+                        plume_i18n::t!("switch-on")
+                    } else {
+                        plume_i18n::t!("switch-off")
+                    }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(px(42.0))
+                    .h(px(22.0))
                     .rounded_full()
-                    .bg(color(c.surface_card))
-                    .shadow(vec![shadow(t.shadow_float)]),
+                    .border_1()
+                    .border_color(color(if on { c.voice_a } else { c.line_control }))
+                    .when(on, |d| d.bg(color(c.voice_a)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.0))
+                            .left(px(if on { 22.0 } else { 2.0 }))
+                            .size(px(16.0))
+                            .rounded_full()
+                            .bg(color(if on { c.surface_paper } else { c.line_control })),
+                    ),
             );
         if !self.disabled {
             d = d.cursor_pointer();
@@ -241,24 +239,6 @@ impl RenderOnce for Switch {
     }
 }
 
-/// 分類的圖示方塊：彩色的圓角方塊，白色的圖示（macOS 系統設定的樣子）。
-pub fn icon_tile(icon: &'static [u8], bg: Hsla, size: f32) -> gpui::Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded(px(size * 0.3))
-        .bg(bg)
-        .child(
-            gpui::svg()
-                .data(icon)
-                .size(px(size * 0.68))
-                .text_color(gpui::white()),
-        )
-}
-
 /// 單色圖示（`svg().data(..)` 照字的顏色上色）。
 pub fn icon(data: &'static [u8], size: f32, ink: Hsla) -> gpui::Svg {
     gpui::svg()
@@ -268,12 +248,12 @@ pub fn icon(data: &'static [u8], size: f32, ink: Hsla) -> gpui::Svg {
         .text_color(ink)
 }
 
-/// 一組 16×16 的單色圖示：線條 1.5，圓頭。
+/// 一組 16×16 的單色圖示：細線，圓頭。
 pub mod icons {
     macro_rules! svg {
         ($body:literal) => {
             concat!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"##,
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">"##,
                 $body,
                 "</svg>"
             )
@@ -319,7 +299,7 @@ pub mod icons {
     pub const SEARCH: &[u8] =
         svg!(r##"<circle cx="7" cy="7" r="4.4"/><path d="M10.3 10.3l3.4 3.4"/>"##);
     /// 打勾。
-    pub const CHECK: &[u8] = svg!(r##"<path d="M3.4 8.4l3 3 6.2-6.6" stroke-width="1.9"/>"##);
+    pub const CHECK: &[u8] = svg!(r##"<path d="M3.4 8.4l3 3 6.2-6.6" stroke-width="1.5"/>"##);
     /// 資料夾。
     pub const FOLDER: &[u8] = svg!(
         r##"<path d="M1.9 4.4c0-.7.5-1.2 1.2-1.2h3l1.5 1.6h5.3c.7 0 1.2.5 1.2 1.2v6.1c0 .7-.5 1.2-1.2 1.2H3.1c-.7 0-1.2-.5-1.2-1.2z"/>"##

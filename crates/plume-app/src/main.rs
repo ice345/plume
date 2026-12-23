@@ -19,7 +19,6 @@ mod handoffs;
 mod highlight;
 mod lang;
 mod menubar;
-pub(crate) use lang::light_name;
 #[cfg(unix)]
 mod onboarding;
 #[cfg(unix)]
@@ -110,7 +109,7 @@ pub(crate) fn plumed_path() -> Option<std::path::PathBuf> {
 type Connected = (remote::Remote, async_channel::Receiver<plume_ipc::Event>);
 
 /// 連上 plumed。連不上時回傳原因與（是更新前的舊版 plumed 時）它的 pid：終端改在 Plume 裡跑，
-/// 狀態列會說；量測或 `PLUME_DAEMON=0` 是刻意不用，沒有原因。
+/// 視窗底部會說；量測或 `PLUME_DAEMON=0` 是刻意不用，沒有原因。
 #[cfg(unix)]
 fn connect_daemon(bench: bool) -> Result<Connected, Option<(String, Option<u32>)>> {
     if bench || std::env::var("PLUME_DAEMON").is_ok_and(|v| v == "0") {
@@ -213,32 +212,12 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-f", "terminal::Find"),
 ];
 
-/// 自動光線要看的：系統是不是深色、本地時間幾點。
-pub(crate) fn light_inputs(cx: &App) -> (bool, u32) {
-    let dark = matches!(
+/// 系統現在是不是深色（自動光線用）。
+pub(crate) fn system_dark(cx: &App) -> bool {
+    matches!(
         cx.window_appearance(),
         gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
-    );
-    (dark, local_hour())
-}
-
-/// 本地時間的小時（0–23）。
-#[cfg(unix)]
-fn local_hour() -> u32 {
-    // SAFETY：time 與 localtime_r 只寫進這裡的本地變數。
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            return 9;
-        }
-        tm.tm_hour.clamp(0, 23) as u32
-    }
-}
-
-#[cfg(not(unix))]
-fn local_hour() -> u32 {
-    9
+    )
 }
 
 /// 系統設定了「減少動態效果」（輔助使用 → 顯示器）。
@@ -396,8 +375,10 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
             MenuItem::action(t!("cmd-arrange-row"), w::LayoutDuet),
             MenuItem::action(t!("cmd-arrange-grid"), w::LayoutGrid),
             MenuItem::separator(),
-            MenuItem::action(t!("light-morning"), w::LightMorning),
-            MenuItem::action(t!("light-afternoon"), w::LightAfternoon),
+            MenuItem::action(t!("cmd-show-changes"), w::ShowChanges),
+            MenuItem::action(t!("cmd-show-handoffs"), w::ShowHandoffs),
+            MenuItem::separator(),
+            MenuItem::action(t!("light-day"), w::LightDay),
             MenuItem::action(t!("light-night"), w::LightNight),
         ]),
         Menu::new(t!("menu-agents")).items([
@@ -474,7 +455,10 @@ fn main() {
         std::process::exit(code);
     }
     // 視窗：設定檔，沒設就跟著 macOS 的偏好語言。
-    lang::apply(language);
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    let shown = lang::apply(language);
+    #[cfg(target_os = "macos")]
+    lang::prefer_glyphs(shown);
     // 主執行緒在 macOS 的回呼裡 panic 時無法 unwind，程序直接中止，預設也不印 backtrace：
     // 一律印出來，才查得到是哪裡。
     let default_hook = std::panic::take_hook();
@@ -496,8 +480,7 @@ fn main() {
     let loaded = plume_config::load();
     application().run(move |cx: &mut App| {
         let mut config = loaded.config.clone();
-        let (dark, hour) = light_inputs(cx);
-        config.ui.resolve(dark, hour);
+        config.ui.resolve(system_dark(cx));
         let mut warnings = loaded.warnings.clone();
         warnings.extend(bind_keys(cx, &config.keys));
         for w in &warnings {
@@ -523,8 +506,11 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Plume".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.0), px(14.0))),
+                    // 標題列 50 高：紅綠燈（14 高）在中間，左邊和側欄對齊。
+                    traffic_light_position: Some(point(px(20.0), px(18.0))),
                 }),
+                // 側欄加一個能用的終端。
+                window_min_size: Some(size(px(820.0), px(480.0))),
                 ..Default::default()
             },
             move |window, cx| {

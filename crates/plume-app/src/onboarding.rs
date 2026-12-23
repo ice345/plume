@@ -14,15 +14,15 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
-    Window, div, prelude::*, px,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, SharedString, Window, div,
+    prelude::*, px,
 };
 use plume_config::import::{Cursor, Found, Item, Source, Tool};
 use plume_config::{Change, Value};
 use plume_i18n::{Lang, t};
 use plume_kit::form;
-use plume_kit::plume_theme::{Light, SHAPE, UiTokens, fonts};
-use plume_kit::{QuietButton, Segmented, color, hair, heading};
+use plume_kit::plume_theme::{Light, UiTokens, fonts};
+use plume_kit::{Button, Choices, color, mincho, page_title, ring};
 
 use crate::setup_ui::{SetupHost, SetupState};
 
@@ -312,106 +312,90 @@ impl Onboarding {
     fn render_welcome(&mut self, t: &'static UiTokens, cx: &mut Context<Self>) -> AnyElement {
         let c = t.color;
         let light = plume_kit::light(cx);
-        // 語言：一排按鈕片，選中的有藍框。名稱用那個語言自己的寫法。
+        // 語言的名稱用那個語言自己的寫法。
         let current = match self.config.ui.language {
             None => 0,
             Some(l) => 1 + Lang::ALL.iter().position(|x| *x == l).unwrap_or(0),
         };
-        let names = std::iter::once(t!("language-system"))
-            .chain(Lang::ALL.iter().map(|l| l.native_name().to_string()));
-        let languages = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(10.0))
-            .children(names.enumerate().map(|(i, name)| {
-                let pick = self.picker(cx, |i| {
-                    let v = match i.checked_sub(1).and_then(|i| Lang::ALL.get(i)) {
-                        Some(l) => Value::Str(l.code().into()),
-                        None => Value::Remove,
-                    };
-                    vec![Change::new("ui", "language", v)]
-                });
-                chip(t, ("onb-lang", i), name, i == current)
-                    .on_click(move |_, w, cx| pick(i, w, cx))
-            }));
-        // 光線：四張小預覽（晨、午後、夜、自動），點了整個介面跟著換。
+        let languages = Choices::new(
+            "onb-lang",
+            std::iter::once(t!("language-system"))
+                .chain(Lang::ALL.iter().map(|l| l.native_name().to_string())),
+            current,
+        )
+        .on_select(self.picker(cx, |i| {
+            let v = match i.checked_sub(1).and_then(|i| Lang::ALL.get(i)) {
+                Some(l) => Value::Str(l.code().into()),
+                None => Value::Remove,
+            };
+            vec![Change::new("ui", "language", v)]
+        }));
+        // 光線：三張小預覽（白天、夜、自動），點了整個介面跟著換。
         let chosen = if self.config.ui.auto_light {
             Light::ALL.len()
         } else {
             Light::ALL.iter().position(|l| *l == light).unwrap_or(0)
         };
-        let cards = (0..=Light::ALL.len()).map(|i| {
-            let (name, sub) = match Light::ALL.get(i) {
-                Some(Light::Morning) => (t!("light-morning"), t!("onb-light-morning")),
-                Some(Light::Afternoon) => (t!("light-afternoon"), t!("onb-light-afternoon")),
-                Some(Light::Night) => (t!("light-night"), t!("onb-light-night")),
-                None => (t!("light-auto"), t!("onb-light-auto")),
-            };
-            let pick = self.picker(cx, |i| {
-                let name = Light::ALL.get(i).map_or("auto", |l| l.name());
-                vec![Change::new("ui", "light", Value::Str(name.to_string()))]
-            });
-            let on = i == chosen;
-            div()
-                .id(("onb-light", i))
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .on_click(move |_, w, cx| pick(i, w, cx))
-                .child(
-                    div()
-                        .h(px(104.0))
-                        .rounded(px(10.0))
-                        .overflow_hidden()
-                        .border(px(if on { 2.0 } else { 1.0 }))
-                        .border_color(color(if on { c.voice_a } else { c.line_strong }))
-                        .child(match Light::ALL.get(i) {
-                            Some(l) => mini_window(*l),
-                            // 自動：一半晨、一半夜。
-                            None => div()
-                                .size_full()
-                                .flex()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .h_full()
-                                        .overflow_hidden()
-                                        .child(mini_window(Light::Morning)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .h_full()
-                                        .overflow_hidden()
-                                        .child(mini_window(Light::Night)),
+        let cards =
+            (0..=Light::ALL.len()).map(|i| {
+                let (name, sub) = match Light::ALL.get(i) {
+                    Some(Light::Day) => (t!("light-day"), t!("onb-light-day")),
+                    Some(Light::Night) => (t!("light-night"), t!("onb-light-night")),
+                    None => (t!("light-auto"), t!("onb-light-auto")),
+                };
+                let pick = self.picker(cx, |i| {
+                    let name = Light::ALL.get(i).map_or("auto", |l| l.name());
+                    vec![Change::new("ui", "light", Value::Str(name.to_string()))]
+                });
+                let on = i == chosen;
+                div()
+                    .id(("onb-light", i))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .on_click(move |_, w, cx| pick(i, w, cx))
+                    .child(
+                        div()
+                            .h(px(124.0))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(color(if on { c.voice_a } else { c.line_strong }))
+                            .child(match Light::ALL.get(i) {
+                                Some(l) => mini_window(*l),
+                                // 自動：一半白天、一半夜。
+                                None => div().size_full().flex().children(
+                                    [Light::Day, Light::Night].map(|l| {
+                                        div()
+                                            .flex_1()
+                                            .h_full()
+                                            .overflow_hidden()
+                                            .child(mini_window(l))
+                                    }),
                                 ),
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(if on {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .line_height(px(16.0))
-                        .text_color(color(c.ink_soft))
-                        .child(sub),
-                )
-        });
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(ring(t, on, false))
+                            .child(mincho(
+                                name,
+                                14.0,
+                                0.08,
+                                if on { c.voice_a } else { c.ink_muted },
+                            )),
+                    )
+                    .child(form::note(t, sub))
+            });
         div()
             .flex()
             .flex_col()
-            .gap(px(26.0))
+            .gap(px(32.0))
             .child(section(t, t!("row-language"), languages))
             .child(section(
                 t,
@@ -419,8 +403,8 @@ impl Onboarding {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(18.0))
-                    .child(div().flex().gap(px(14.0)).children(cards))
+                    .gap(px(16.0))
+                    .child(div().flex().gap(px(24.0)).children(cards))
                     .child(soft(t, t!("onb-light-note"))),
             ))
             .into_any_element()
@@ -447,7 +431,7 @@ impl Onboarding {
         } else {
             if found.len() > 1 {
                 let this = cx.entity().downgrade();
-                let sources = Segmented::new(
+                let sources = Choices::new(
                     "onb-sources",
                     found.iter().map(|f| f.source.name().to_string()),
                     self.source,
@@ -494,25 +478,16 @@ impl Onboarding {
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .px(px(16.0))
-                .py(px(11.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(f.source.name().to_string()),
-                )
+                .gap(px(12.0))
+                .min_h(px(form::ROW_MIN_HEIGHT))
+                .child(plume_kit::label(t, f.source.name().to_string()).flex_none())
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(
-                            plume_kit::mono(t, crate::workbench::tilde(&f.path))
-                                .text_size(px(11.5)),
-                        ),
+                        .child(plume_kit::mono(t, crate::workbench::tilde(&f.path))),
                 )
                 .into_any_element(),
         );
@@ -529,7 +504,7 @@ impl Onboarding {
                             .child(mono_value(t, name))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(13.0))
                                     .text_color(color(c.state_error))
                                     .child(t!("onb-font-missing")),
                             )
@@ -559,7 +534,7 @@ impl Onboarding {
                     .id(SharedString::from(format!("onb-pick-{item:?}")))
                     .cursor_pointer()
                     .on_click(cx.listener(move |s, _, _, cx| s.toggle_pick(item, cx)))
-                    .child(form::Row::new(label).lead(check(t, on)).control(value))
+                    .child(form::Row::new(label).lead(ring(t, on, true)).control(value))
                     .into_any_element(),
             );
         }
@@ -586,34 +561,19 @@ impl Onboarding {
         {
             later.push(t!("onb-scheme-unreadable", name = name));
         }
-        let mut list = form::card(t);
-        for (i, r) in rows.into_iter().enumerate() {
-            list = list.child(
-                div()
-                    .when(i > 0, |d| d.border_t_1().border_color(hair(t)))
-                    .child(r),
-            );
-        }
         if !later.is_empty() {
-            list = list.child(
-                div()
-                    .px(px(16.0))
-                    .py(px(10.0))
-                    .border_t_1()
-                    .border_color(hair(t))
-                    .bg(color(c.surface_mist).opacity(0.5))
-                    .rounded_b(px(form::CARD_RADIUS))
-                    .child(form::note(
-                        t,
-                        t!("onb-not-yet-list", items = later.join("、")),
-                    )),
+            rows.push(
+                form::note(t, t!("onb-not-yet-list", items = later.join("、")))
+                    .py(px(12.0))
+                    .into_any_element(),
             );
         }
+        let list = form::list(t, rows);
 
         let applied = self.applied == Some(f.source);
         div()
             .flex()
-            .gap(px(20.0))
+            .gap(px(32.0))
             .child(div().flex_1().min_w_0().child(list))
             .child(
                 div()
@@ -622,7 +582,7 @@ impl Onboarding {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(eyebrow(t, t!("onb-preview")))
+                    .child(plume_kit::label(t, t!("onb-preview")))
                     .child(self.preview(t, f))
                     .child(
                         div()
@@ -630,25 +590,15 @@ impl Onboarding {
                             .items_center()
                             .gap(px(10.0))
                             .child(
-                                QuietButton::new("onb-apply", t!("onb-apply"))
-                                    .primary()
+                                Button::new("onb-apply", t!("onb-apply"))
+                                    .glyph(plume_kit::Glyph::Check)
                                     .disabled(self.picks.is_empty())
                                     .on_click(cx.listener(|s, _, _, cx| s.apply_import(cx))),
                             )
                             .when(applied, |d| {
                                 d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .text_size(px(12.0))
-                                        .text_color(color(c.voice_a))
-                                        .child(form::icon(
-                                            form::icons::CHECK,
-                                            12.0,
-                                            color(c.voice_a),
-                                        ))
-                                        .child(t!("onb-applied")),
+                                    soft(t, format!("✓ {}", t!("onb-applied")))
+                                        .text_color(color(c.voice_a)),
                                 )
                             }),
                     )
@@ -693,10 +643,9 @@ impl Onboarding {
         };
         let a = theme.ansi;
         div()
-            .p(px(12.0))
+            .p(px(14.0))
             .overflow_hidden()
             .whitespace_nowrap()
-            .rounded(px(SHAPE.radius_panel))
             .border_1()
             .border_color(color(t.color.line_hair))
             .bg(theme.background)
@@ -777,12 +726,11 @@ impl Onboarding {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .px(px(16.0))
+            .px(px(18.0))
             .py(px(14.0))
-            .rounded(px(form::CARD_RADIUS))
-            .bg(color(c.surface_mist).opacity(0.7))
+            .bg(color(c.surface_glass))
             .font_family(fonts::MONO)
-            .text_size(px(12.5))
+            .text_size(px(12.0))
             .line_height(px(20.0))
             .text_color(color(c.ink_body))
             .child(prompt("plume ls"))
@@ -825,7 +773,7 @@ impl Onboarding {
                     .flex_col()
                     .gap(px(10.0))
                     .child(form::group(t, None, rows))
-                    .child(form::note(t, t!("onb-notify-front")).px(px(4.0))),
+                    .child(form::note(t, t!("onb-notify-front"))),
             )
             .child(
                 div()
@@ -833,11 +781,9 @@ impl Onboarding {
                     .items_center()
                     .gap(px(12.0))
                     .child(
-                        QuietButton::new("onb-notify-test", t!("onb-notify-allow"))
-                            .primary()
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(OnboardingEvent::TestNotification)
-                            })),
+                        Button::new("onb-notify-test", t!("onb-notify-allow")).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(OnboardingEvent::TestNotification)),
+                        ),
                     )
                     .when(self.notified, |d| d.child(soft(t, t!("onb-notify-sent")))),
             )
@@ -864,12 +810,12 @@ impl Onboarding {
                 div()
                     .id(SharedString::from(format!("onb-project-{i}")))
                     .cursor_pointer()
-                    .hover(|d| d.bg(color(c.surface_mist).opacity(0.4)))
+                    .hover(|d| d.bg(color(c.voice_a_wash)))
                     .on_click(cx.listener(move |s, _, _, cx| s.toggle_project(p.clone(), cx)))
                     .child(
                         form::Row::new(name)
-                            .lead(check(t, on))
-                            .subtitle(plume_kit::mono(t, path).text_size(px(11.5))),
+                            .lead(ring(t, on, true))
+                            .subtitle(plume_kit::mono(t, path)),
                     )
                     .into_any_element(),
             );
@@ -878,7 +824,7 @@ impl Onboarding {
             div()
                 .id("onb-choose")
                 .cursor_pointer()
-                .hover(|d| d.bg(color(c.surface_mist).opacity(0.4)))
+                .hover(|d| d.bg(color(c.voice_a_wash)))
                 .on_click(cx.listener(|s, _, _, cx| s.choose_folders(cx)))
                 .child(form::Row::new(t!("onb-choose-folders")).lead(form::icon(
                     form::icons::FOLDER,
@@ -899,8 +845,8 @@ impl Onboarding {
     fn note(&self, t: &'static UiTokens) -> AnyElement {
         let c = t.color;
         div()
-            .min_h(px(18.0))
-            .text_size(px(12.0))
+            .min_h(px(20.0))
+            .text_size(px(13.0))
             .when_some(self.setup.note.clone(), |d, (n, err)| {
                 d.text_color(color(if err { c.state_error } else { c.voice_a }))
                     .child(n)
@@ -922,10 +868,9 @@ impl Onboarding {
 }
 
 impl Render for Onboarding {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = plume_kit::tokens(cx);
         let c = t.color;
-        let size = window.viewport_size();
         let step = self.step;
         let body = match step {
             0 => self.render_welcome(t, cx),
@@ -936,138 +881,94 @@ impl Render for Onboarding {
             _ => self.render_workspace(t, cx),
         };
 
-        // 左邊：Plume 與六步（走過的打勾，現在這一步藍圈）。
+        // 左邊：Plume 與六步。走過的打勾，現在的環裡一個點；沒有底色，也沒有線。
         let steps = div().flex().flex_col().children((0..STEPS).map(|i| {
             let (now, done) = (i == step, i < step);
-            let dot = div()
-                .size(px(22.0))
-                .flex_none()
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .when(done, |d| {
-                    d.bg(color(c.voice_a)).child(form::icon(
-                        form::icons::CHECK,
-                        12.0,
-                        color(c.surface_card),
-                    ))
-                })
-                .when(now, |d| {
-                    d.border_2()
-                        .border_color(color(c.voice_a))
-                        .bg(color(c.surface_card))
-                        .text_color(color(c.voice_a))
-                        .child((i + 1).to_string())
-                })
-                .when(!now && !done, |d| {
-                    d.border_1()
-                        .border_color(color(c.line_control))
-                        .text_color(color(c.ink_soft))
-                        .child((i + 1).to_string())
-                });
             div()
                 .id(SharedString::from(format!("onb-dot-{i}")))
                 .flex()
-                .gap(px(12.0))
+                .items_start()
+                .gap(px(14.0))
+                .pb(px(18.0))
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _, _, cx| s.go(i, cx)))
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .items_center()
                         .flex_none()
-                        .child(dot)
-                        .child(div().w(px(2.0)).h(px(24.0)).when(i + 1 < STEPS, |d| {
-                            d.bg(color(if done { c.voice_a } else { c.line_hair }))
-                        })),
+                        .items_center()
+                        .justify_center()
+                        .w(px(18.0))
+                        .h(px(22.0))
+                        .child(if done {
+                            ring(t, true, true)
+                        } else {
+                            ring(t, now, false)
+                        }),
                 )
                 .child(
                     div()
-                        .pt(px(2.0))
                         .flex()
                         .flex_col()
-                        .gap(px(1.0))
+                        .min_w_0()
                         .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(color(if now || !done {
-                                    c.ink_body
-                                } else {
-                                    c.ink_muted
-                                }))
-                                .when(now, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                .child(Self::step_title(i)),
+                            mincho(
+                                Self::step_title(i),
+                                15.0,
+                                0.1,
+                                if now || done { c.voice_a } else { c.ink_muted },
+                            )
+                            .line_height(px(22.0)),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(color(c.ink_soft))
-                                .child(Self::step_sub(i)),
-                        ),
+                        .child(form::note(t, Self::step_sub(i))),
                 )
         }));
         let rail = div()
-            .w(px(250.0))
+            .w(px(272.0))
             .flex_none()
             .h_full()
-            .pt(px(52.0))
-            .px(px(22.0))
-            .bg(color(c.surface_mist).opacity(0.45))
-            .border_r_1()
-            .border_color(hair(t))
+            .pt(px(58.0))
+            .px(px(32.0))
             .flex()
             .flex_col()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .pb(px(28.0))
+                    .gap(px(12.0))
+                    .pb(px(36.0))
                     .child(crate::brand_icon(34.0))
-                    .child(
-                        div()
-                            .text_size(px(17.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Plume"),
-                    ),
+                    .child(mincho("Plume", 20.0, 0.12, c.voice_a)),
             )
             .child(steps);
 
-        // 上面：第幾步、進度條、略過。
+        // 上面：兩條線走到第幾步、略過。
+        let ratio = |s: usize| (s + 1) as f32 / STEPS as f32;
         let top = div()
             .flex_none()
-            .h(px(52.0))
+            .h(px(58.0))
             .px(px(44.0))
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(px(16.0))
             .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(color(c.ink_soft))
-                    .child(format!("{} / {}", step + 1, STEPS)),
+                plume_kit::two_lines(
+                    t,
+                    SharedString::from(format!("onb-two-{step}")),
+                    ratio(step.saturating_sub(1)),
+                    ratio(step),
+                )
+                .w(px(260.0)),
             )
-            .child(
-                div()
-                    .w(px(220.0))
-                    .flex()
-                    .gap(px(4.0))
-                    .children((0..STEPS).map(|i| {
-                        div()
-                            .flex_1()
-                            .h(px(4.0))
-                            .rounded(px(2.0))
-                            .bg(color(if i <= step { c.voice_a } else { c.line_hair }))
-                    })),
-            )
+            .child(plume_kit::numeral(
+                t,
+                format!("{} / {}", step + 1, STEPS),
+                13.0,
+            ))
             .child(div().flex_1())
             .child(
-                QuietButton::new("onb-skip", t!("onb-skip"))
-                    .ghost()
+                Button::new("onb-skip", t!("onb-skip"))
+                    .quiet()
                     .small()
                     .on_click(cx.listener(|s, _, _, cx| s.go(STEPS, cx))),
             );
@@ -1076,33 +977,35 @@ impl Render for Onboarding {
         let footer = div()
             .flex_none()
             .px(px(44.0))
-            .py(px(16.0))
+            .py(px(18.0))
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(32.0))
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.0))
+                    .text_size(px(13.0))
                     .when_some(self.error.clone(), |d, e| {
                         d.text_color(color(c.state_error)).child(e)
                     }),
             )
             .when(step > 0, |d| {
                 d.child(
-                    QuietButton::new("onb-back", t!("onb-back"))
-                        .ghost()
+                    Button::new("onb-back", t!("onb-back"))
+                        .small()
+                        .glyph(plume_kit::Glyph::Back)
                         .on_click(cx.listener(move |s, _, _, cx| s.go(step - 1, cx))),
                 )
             })
             .when(!last, |d| {
                 d.child(
-                    QuietButton::new("onb-later", t!("onb-later"))
+                    Button::new("onb-later", t!("onb-later"))
+                        .quiet()
                         .on_click(cx.listener(move |s, _, _, cx| s.go(step + 1, cx))),
                 )
             })
             .child(
-                QuietButton::new(
+                Button::new(
                     "onb-next",
                     if last {
                         if self.projects.is_empty() {
@@ -1144,8 +1047,8 @@ impl Render for Onboarding {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(12.0))
-                                    .child(heading(t, Self::step_heading(step), 28.0))
+                                    .gap(px(10.0))
+                                    .child(page_title(t, Self::step_heading(step)))
                                     .child(lead(t, Self::step_lead(step)).max_w(px(620.0))),
                             )
                             .child(body),
@@ -1163,71 +1066,11 @@ impl Render for Onboarding {
             .occlude()
             .font_family(fonts::SANS)
             .text_color(color(c.ink_body))
-            .child(plume_kit::paper(t, size))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .flex()
-                    .child(rail)
-                    .child(main),
-            )
+            .bg(color(c.surface_paper))
+            .flex()
+            .child(rail)
+            .child(main)
     }
-}
-
-/// 打勾的方框。
-fn check(t: &UiTokens, on: bool) -> gpui::Div {
-    let c = t.color;
-    div()
-        .size(px(16.0))
-        .flex_none()
-        .rounded(px(4.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(on, |d| {
-            d.bg(color(c.voice_a)).child(form::icon(
-                form::icons::CHECK,
-                11.0,
-                color(c.surface_card),
-            ))
-        })
-        .when(!on, |d| {
-            d.border(px(1.5))
-                .border_color(color(c.line_control))
-                .bg(color(c.surface_card))
-        })
-}
-
-/// 可以選的按鈕片：選中的是藍色粗框。
-fn chip(
-    t: &UiTokens,
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let c = t.color;
-    div()
-        .id(id.into())
-        .px(px(14.0))
-        .py(px(7.0))
-        .rounded(px(8.0))
-        .bg(color(c.surface_card))
-        .text_size(px(13.0))
-        .cursor_pointer()
-        .when(on, |d| {
-            d.border_2()
-                .border_color(color(c.voice_a))
-                .font_weight(FontWeight::SEMIBOLD)
-        })
-        .when(!on, |d| {
-            d.border_1()
-                .border_color(color(c.line_strong))
-                .hover(|d| d.border_color(color(c.voice_a)))
-        })
-        .child(label.into())
 }
 
 /// 一段：小標題、內容。
@@ -1235,101 +1078,58 @@ fn section(t: &UiTokens, name: impl Into<SharedString>, body: impl IntoElement) 
     div()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .child(eyebrow(t, name))
+        .gap(px(12.0))
+        .child(plume_kit::label(t, name))
         .child(body)
-}
-
-/// 小標題。
-fn eyebrow(t: &UiTokens, text: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .text_size(px(11.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(color(t.color.ink_soft))
-        .child(text.into())
 }
 
 /// 讀到的值（等寬）。
 fn mono_value(t: &UiTokens, text: impl Into<SharedString>) -> gpui::Div {
-    plume_kit::mono(t, text).text_size(px(12.0))
+    plume_kit::mono(t, text)
 }
 
-/// 光線的小預覽：用那種光線的色票畫一個縮小的主視窗（側欄、終端面板）。
+/// 光線的小預覽：用那種光線的顏色畫一個縮小的主視窗（側欄的字、一張白紙、一片玻璃）。
 fn mini_window(light: Light) -> gpui::Div {
-    let t = light.tokens();
-    let c = t.color;
+    let c = light.tokens().color;
+    let bar = |w: f32, ink| div().h(px(2.0)).w(px(w)).bg(color(ink));
+    let pane = |ground, rule, thick: f32| {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .bg(color(ground))
+            .p(px(6.0))
+            .gap(px(6.0))
+            .child(bar(24.0, c.ink_muted))
+            .child(div().h(px(thick)).w_full().bg(color(rule)))
+            .child(bar(44.0, c.ink_soft))
+            .child(bar(30.0, c.ink_soft))
+            .child(bar(38.0, c.ink_soft))
+    };
     div()
         .size_full()
-        .p(px(9.0))
+        .p(px(10.0))
         .flex()
-        .gap(px(6.0))
+        .gap(px(10.0))
         .bg(color(c.surface_paper))
         .child(
             div()
-                .w(px(38.0))
-                .h_full()
-                .rounded(px(5.0))
-                .bg(color(c.surface_mist))
-                .p(px(6.0))
                 .flex()
                 .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .h(px(4.0))
-                        .w(px(20.0))
-                        .rounded(px(2.0))
-                        .bg(color(c.ink_soft).opacity(0.5)),
-                )
-                .child(
-                    div()
-                        .h(px(4.0))
-                        .w(px(16.0))
-                        .rounded(px(2.0))
-                        .bg(color(c.voice_b)),
-                )
-                .child(
-                    div()
-                        .h(px(4.0))
-                        .w(px(22.0))
-                        .rounded(px(2.0))
-                        .bg(color(c.ink_soft).opacity(0.35)),
-                ),
+                .flex_none()
+                .w(px(34.0))
+                .pt(px(8.0))
+                .gap(px(8.0))
+                .child(bar(22.0, c.voice_a))
+                .child(bar(34.0, c.line_strong))
+                .child(bar(26.0, c.ink_soft))
+                .child(bar(18.0, c.voice_b))
+                .child(bar(28.0, c.ink_soft)),
         )
-        .child(
-            div()
-                .flex_1()
-                .h_full()
-                .rounded(px(5.0))
-                .bg(color(c.surface_card))
-                .border_1()
-                .border_color(color(c.line_hair))
-                .p(px(7.0))
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .h(px(4.0))
-                        .w(px(36.0))
-                        .rounded(px(2.0))
-                        .bg(color(c.voice_a)),
-                )
-                .child(
-                    div()
-                        .h(px(4.0))
-                        .w(px(52.0))
-                        .rounded(px(2.0))
-                        .bg(color(c.ink_soft).opacity(0.45)),
-                )
-                .child(
-                    div()
-                        .h(px(4.0))
-                        .w(px(28.0))
-                        .rounded(px(2.0))
-                        .bg(color(c.ink_soft).opacity(0.45)),
-                ),
-        )
+        .child(pane(c.surface_paper, c.voice_a, 2.0))
+        .child(pane(c.surface_glass, c.surface_paper, 1.0))
 }
 
 /// 配色的色票：前景在背景上，加 16 色。

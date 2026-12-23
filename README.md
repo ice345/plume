@@ -74,11 +74,11 @@ plume approve q-3                                                               
 ```
 
 `approve` / `deny` 送按鍵之前，plumed 先確認畫面上真的是那個代理的權限對話框，不是就不送；每一筆寫進 socket 旁的 `audit.log`。
-GUI 在有代理等你時，終端區下方出現提示列（代理、工作區、分支、請求內容）；⌘↵ 把焦點移到最早的請求，不代為回答。
+GUI 在有代理等你時，側欄最上面是「等你」（誰、等了多久、請求的全文，可以直接允許或拒絕）；⌘↵ 把焦點移到最早的請求，不代為回答。
 Plume 不在前景時：等你立即通知（Dock 圖示跳一下），完成、出錯、代理在工作中結束（崩潰、被中斷）2.4 秒內合併成一則；Dock 徽章是等你的終端數。
 
 變更（M4）：plumed 追蹤每個終端所在的 git 工作目錄，輸出停下來或代理做完一步時重算相對 HEAD 的變更（含未追蹤的檔案）。
-GUI 的詳情欄「變更」分頁依檔案列出，點一個檔案看 diff。命令列：
+GUI 的右欄「變更」依檔案列出，點一個檔案看 diff。命令列：
 
 ```sh
 plume changes $id          # README.md  +3 −1 …（在 Plume 的終端裡可以省略 ID）
@@ -96,7 +96,7 @@ plume handoffs                                                   # h-1 done 1 co
 plume handoff retry h-2                                          # 失敗或取消的重試；草稿用 send，排隊中的用 cancel
 ```
 
-在 Plume 裡：⌘⇧H 打開交接單（或命令面板的「交給另一個代理審閱」），詳情欄的「交接」分頁看進度與回覆。
+在 Plume 裡：⌘⇧H 打開交接單（或命令面板的「交給另一個代理審閱」），右欄的「交接」看進度與回覆。
 
 並行執行：同一個任務交給幾個代理，各自在倉庫裡的 worktree（`.plume/worktrees/p-N-代理`）從目前的提交開始做，
 做完後比較，採用一個。
@@ -137,8 +137,8 @@ plumed 對不上就什麼都不記。2026-12-17 以前裝過的，重新執行 `
 
 終端、回滾與佈局存在 socket 旁的 `plume.db`（SQLite，0600）。plumed 重啟後終端依原來的順序回來：上次還在跑的標為「待續」，
 在面板按 Enter（或 `plume resume`）重新開始，新的輸出接在原來的回滾後面。
-資料庫寫不進去（磁碟滿、沒有權限）時 plumed 照常跑，GUI 的狀態列與 `plume ls` 會說明原因；plumed 重啟後會少掉最近的內容。
-GUI 開著時 plumed 結束或重啟，GUI 會自己重新連上、接回終端；啟動時連不上 plumed 則終端改在 GUI 裡跑（關掉就結束），狀態列會說原因。
+資料庫寫不進去（磁碟滿、沒有權限）時 plumed 照常跑，視窗底部與 `plume ls` 會說明原因；plumed 重啟後會少掉最近的內容。
+GUI 開著時 plumed 結束或重啟，GUI 會自己重新連上、接回終端；啟動時連不上 plumed 則終端改在 GUI 裡跑（關掉就結束），視窗底部會說原因。
 
 結束碼：0 成功、1 錯誤、2 用法錯誤、3 plumed 沒有在跑、4 沒有這個會話、124 逾時；`wait` 傳回程式的結束碼（被訊號結束是 128 + 訊號編號）。
 
@@ -173,10 +173,9 @@ GPUI 只出現在 `plume-term-view` 與 `plume-app`（之後加上 `plume-kit`�
 
 ```toml
 [ui]
-light = "morning"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
-                        # auto：系統深色時夜，淺色時中午前晨、之後午後
+light = "day"           # 介面光線：day（白天）、night（夜）、auto（跟著系統的深淺色）
 sound = false           # 聲音：等你時輕叩、交接做完時合上（每 10 秒最多兩聲；macOS）
-menu_bar = true         # 選單列的羽毛：有人等你加粉點，點開是收件匣（macOS）
+menu_bar = true         # 選單列的羽毛：有人等你加粉點，點開是等你的清單（macOS）
 language = "auto"       # 介面語言：auto（跟著系統；命令列跟著 LANG）、zh-TW、en
 
 [font]
@@ -187,7 +186,7 @@ fallback = ["Symbols Nerd Font Mono", "PingFang TC"]
 ligatures = true        # 連字
 
 [terminal]
-theme = "auto"          # 跟著介面光線（晨 plume-light、午後 plume-afternoon、夜 plume-dark）；
+theme = "auto"          # 跟著介面光線（白天 plume-light、夜 plume-dark）；另有 plume-afternoon；
                         # 或指定其中一個；"imported"：用 [colors]
 scrollback = 10000
 
@@ -203,7 +202,7 @@ color0 = "#45475a"      # color0–color15：ANSI 16 色
 "cmd-a" = ""            # 空字串：取消這個按鍵的預設鍵位（終端與輸入框都取消）
 ```
 
-存檔後一秒內自動套用。寫錯的項目會顯示在狀態列（也會印到 stderr），並沿用預設值。
+存檔後一秒內自動套用。寫錯的項目會顯示在視窗底部（也會印到 stderr），並沿用預設值。
 
 ## 介面 tokens
 
@@ -212,5 +211,12 @@ color0 = "#45475a"      # color0–color15：ANSI 16 色
 ```sh
 cargo xtask tokens          # 重新生成（需要 Node ≥ 18，skill 放在 .agents/skills/bluebird-design-skill）
 cargo xtask tokens --check  # 檢查有沒有漂移
+```
+
+看畫面（macOS）：不開視窗，把主視窗、設定、歡迎設定的各種樣子畫成 PNG（假的家目錄與假的代理狀態，沒有個人資訊；
+不寫 `PLUME_SHOT` 就全部畫，場景名稱在 `crates/plume-app/src/shots.rs` 的 `SCENES`）：
+
+```sh
+PLUME_SHOTS=/tmp/plume-shots PLUME_SHOT=main,night cargo test -p plume-app --bin plume shots::shots -- --ignored
 ```
 

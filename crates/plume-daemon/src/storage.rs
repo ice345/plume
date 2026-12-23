@@ -1,7 +1,7 @@
 //! 存不存得下來（M5-03）：把資料庫的錯誤翻成使用者看得懂的一句話。
 //!
 //! 存檔失敗時 plumed 照常跑（終端、代理不受影響），只是 plumed 重啟後少掉最近的內容；
-//! 這句話經 `Event::Storage` 與 hello 的回應交給 GUI 與 `plume ls`。狀態列可能截斷，
+//! 這句話經 `Event::Storage` 與 hello 的回應交給 GUI 與 `plume ls`。視窗底部可能截斷，
 //! 所以先說結果，路徑放最後。
 
 use std::path::Path;

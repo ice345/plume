@@ -8,6 +8,8 @@ group-edit = Edit
 group-light = Light
 group-plume = Plume
 cmd-new-pane = New Terminal
+cmd-show-changes = Changes
+cmd-show-handoffs = Handoffs
 close-anyway = Close
 close-agent-busy = { $agent } is still working. Close it?
 close-agent-busy-detail = Closing the terminal stops it, and unfinished work won't continue.
@@ -28,9 +30,8 @@ cmd-copy = Copy
 cmd-paste = Paste
 cmd-select-all = Select All
 cmd-find = Find
-light-morning = Morning
-light-afternoon = Afternoon
 light-night = Night
+light-day = Day
 cmd-licenses = Third-Party Licenses
 cmd-settings = Settings…
 cmd-welcome = Getting Started
@@ -75,7 +76,6 @@ reason-login = Needs you to sign in
 prompt-go = Go
 prompt-deny = Deny
 prompt-allow = Allow
-prompt-more = { $request } · { $n } more
 state-needs-you = Needs you
 state-running = Working
 state-done = Done
@@ -84,7 +84,6 @@ state-errored = Failed
 state-pending = Paused
 state-exited = Exited
 state-exited-code = Exited { $code }
-needs-you-count = { $n } need you
 running-count = { $n } working
 hint-resume = {" "}· Enter resumes { $name }
 hint-restart = {" "}· Enter restarts
@@ -95,33 +94,15 @@ meta-tests = Tests { $tests }
 meta-failures = { $n } failures in a row
 activity-ago = { $act } ({ $min } min ago)
 inspector-changes-need-daemon = Changes need plumed: terminals running inside the GUI process don't track the git working tree.
-inspector-handoffs-empty = No handoffs yet. When you hand a piece of work to another agent, the handoff appears here.
-inspector-notes-empty = This workspace's notes and shared context go here, and are attached to every handoff.
-inspector-changes-none = No tracked changes
-inspector-handoffs-none = No handoffs yet
-inspector-notes-none = No notes yet
 tab-changes = Changes
 tab-handoffs = Handoffs
-tab-notes = Notes
 tab-start = Start
-status-this-mac = This Mac
-status-window-only = This window only
-status-counts =
-    { $terminals ->
-        [one] 1 terminal
-       *[other] { $terminals } terminals
-    } · { $agents ->
-        [one] 1 agent
-       *[other] { $agents } agents
-    } · focus { $focus }
-status-daemon-unreachable = Can't reach plumed · click to retry ({ $e })
+status-daemon-unreachable = Can't reach plumed ({ $e })
 status-daemon-reconnecting = Lost the connection to plumed. Reconnecting…
-status-daemon-old = plumed is an older version · click to restart it (running programs will pause)
+status-daemon-old = plumed is an older version. Restarting it pauses the running programs
+strip-retry = Try again
+strip-restart = Restart it
 status-local-only = Terminals run inside Plume and end when it closes · not connected to plumed ({ $why })
-status-theme = Interface { $light } · Terminal { $term }
-status-hint-palette = Commands
-status-hint-new = New
-status-hint-next = Next
 
 ## 設定檔
 cfg-no-home = Can't find the home folder; using the default settings
@@ -218,7 +199,6 @@ welcome-own-handoff = To write your own handoff: "Hand Off…" in the command pa
 welcome-finished = All done in { $time }
 welcome-next = Next: ⌘K lists every command; Run in Parallel lets several agents each try, then you compare; ⌘, opens Settings.
 welcome-close = Close Guide
-welcome-title = Getting Started
 welcome-subtitle = Start two agents and finish your first handoff, in about 5 minutes.
 welcome-skip = Skip Guide
 
@@ -239,7 +219,7 @@ perm-read-only = Read-only
 perm-write-files = Can edit files
 perm-write = Can edit
 note-dirty = Uncommitted changes aren't carried into the worktrees (they start from the current commit)
-note-parallel = Each gets its own worktree; compare and adopt in the Handoffs tab when done
+note-parallel = Each gets its own worktree; compare and adopt under Handoffs when done
 note-handoff = Sent when the receiver is free; its reply is written back to the handoff when it's done
 previewing = Previewing…
 preview = Preview Full Text
@@ -279,17 +259,8 @@ clean-confirm = Clean Up
 clean-keep = Keep
 clean-worktrees = Clean Up Worktrees
 run-note = Note: { $note }
-handoff-count =
-    { $n ->
-        [one] 1 handoff
-       *[other] { $n } handoffs
-    }
-run-count =
-    { $n ->
-        [one] 1 parallel run
-       *[other] { $n } parallel runs
-    }
 attempt = Attempt { $n }
+handoff-new = New handoff
 handoffs-empty-long = When you hand work to another agent, the handoff appears here: queued, in progress, and the agent's reply when done.
 
 ## 廣播
@@ -319,6 +290,7 @@ files-count =
         [one] 1 file
        *[other] { $n } files
     }
+diff-back = All files
 changes-none = No changes against HEAD.
 binary = binary
 diff-error = Couldn't read the diff: { $e }
@@ -669,7 +641,7 @@ language-note = “Follow system” uses your macOS preferred languages; the com
 row-cli = Command-line tool
 row-privacy = Privacy
 privacy-note = Plume collects and sends no data; terminals, handoffs and settings stay on this computer
-light-note = Auto: night when macOS is dark; otherwise morning before noon and afternoon after
+light-note = Auto: follows the macOS light or dark appearance
 row-motion = Motion
 motion-note = Only fades and small shifts; none at night or when macOS has Reduce Motion on
 row-font-family = Font
@@ -740,7 +712,7 @@ onb-agents-lead = Once recognized, Plume knows right away when an agent needs yo
 onb-agent-files = Will change: { $files }
 onb-cli-lead = Use plume from other terminals and scripts too: look at terminals, hand off work, wait for agents.
 onb-notify-lead = Plume only notifies you when it’s worth interrupting:
-onb-notify-front = Nothing is sent while Plume is in front — the sidebar and prompt bar already show it.
+onb-notify-front = Nothing is sent while Plume is in front — the top of the sidebar and the bottom of the window already show it.
 onb-notify-allow = Allow and send a test
 onb-notify-sent = Sent. If nothing appeared, turn on Plume in System Settings → Notifications.
 onb-test-title = Plume notifications look like this
@@ -760,8 +732,11 @@ onb-finish-open =
 onb-skip = Skip
 
 ## 收件匣與分頁
-inbox = Inbox
-this-mac = This Mac
+inbox = Needs you
+inbox-too-long = Too long to show here: read it in the terminal, then decide
+waited-now = just now
+waited-min = { $n } min
+waited-hours = { $n } h
 other = Other
 cmd-new-tab = New tab
 cmd-next-tab = Next tab
@@ -769,7 +744,6 @@ cmd-prev-tab = Previous tab
 cmd-move-to-new-tab = Move terminal to new tab
 
 ## 自由分割
-layout-split = Split
 cmd-split-right = Split right
 cmd-split-down = Split down
 cmd-zoom = Zoom or restore terminal
@@ -792,7 +766,7 @@ cmd-hide = Hide Plume
 cmd-hide-others = Hide Others
 cmd-show-all = Show All
 row-menu-bar = Menu bar
-menu-bar-note = A feather: a pink dot when an agent needs you; click it for the inbox
+menu-bar-note = A feather: a pink dot when an agent needs you; click it to see who is waiting
 menubar-item = { $label } ({ $waited })
 
 ## 設定視窗：分組
@@ -811,7 +785,7 @@ grp-keys-edit = Customize
 grp-files = Files
 grp-daemon = Background service
 ligatures-note = Draw -> != and friends as one glyph (when the font has ligatures)
-theme-note = “Follow light”: Plume Light in the morning, Plume Afternoon after noon, Plume Dark at night
+theme-note = “Follow light”: Plume Light by day, Plume Dark at night
 scrollback-lines = { $n } lines
 row-this-mac = This Mac
 this-mac-note = Terminals and agents run in the background plumed
@@ -834,9 +808,8 @@ onb-sub-notify = When to interrupt you
 onb-sub-workspace = Project folders
 onb-welcome-title = Welcome to Plume
 onb-notify-title = When Plume notifies you
-onb-light-morning = Cool white, clear
-onb-light-afternoon = Warm ivory, window light
 onb-light-night = Deep blue-black for late hours
+onb-light-day = White paper, pale blue lines
 onb-light-auto = Follows the system appearance
 onb-import-none-title = No other terminal settings found
 onb-tools = Also spotted
@@ -852,11 +825,10 @@ onb-notify-error-note = Failed or ended mid-task: notified, events a few seconds
 onb-notify-done-note = Finished or a handoff came back: only when you are not looking at that terminal
 
 ## 側欄
-terminals-count =
-    { $n ->
-        [one] 1 terminal
-       *[other] { $n } terminals
-    }
 
 ## 標題列
-command-bar = Search or run a command
+command-bar = Search
+
+# 開關旁邊的字
+switch-on = On
+switch-off = Off

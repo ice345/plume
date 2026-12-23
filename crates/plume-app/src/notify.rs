@@ -45,7 +45,7 @@ pub fn init(mode: Mode) {
 }
 
 /// 送出一則通知。`urgent` 的（等你）也讓 Dock 圖示跳一下。
-/// `away`：Plume 不在前景。在前景時不送（提示列、側欄就看得到）；log 模式照樣記下，量測用。
+/// `away`：Plume 不在前景。在前景時不送（側欄與視窗底部就看得到）；log 模式照樣記下，量測用。
 pub fn post(mode: Mode, n: &Notice, away: bool) {
     if !away && mode != Mode::Log {
         return;

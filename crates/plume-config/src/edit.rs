@@ -103,13 +103,12 @@ pub fn edit_text(text: &str, changes: &[Change]) -> Result<String, String> {
 /// 新的設定檔：每一項都是註解，寫出可以改什麼。
 pub const TEMPLATE: &str = "\
 # Plume 的設定：存檔後一秒內套用；每一項都可以省略（拿掉就回到預設值）。
-# 寫錯的項目會顯示在狀態列。
+# 寫錯的項目會顯示在視窗底部。
 #
 # [ui]
-# light = \"morning\"       # 介面光線：morning（晨）、afternoon（午後）、night（夜）；
-#                         # auto：系統深色時夜，淺色時中午前晨、之後午後
+# light = \"day\"           # 介面光線：day（白天）、night（夜）、auto（跟著系統的深淺色）
 # sound = false           # 聲音：等你輕叩、交接做完合上（每 10 秒最多兩聲）
-# menu_bar = true         # 選單列的羽毛：有人等你時加粉點，點開是收件匣（macOS）
+# menu_bar = true         # 選單列的羽毛：有人等你時加粉點，點開是等你的清單（macOS）
 # language = \"auto\"       # 介面語言：auto（跟著系統）、zh-TW、en
 #
 # [font]
@@ -132,11 +131,10 @@ pub const TEMPLATE: &str = "\
 /// 英文介面時寫的範本（同樣的項目）。
 pub const TEMPLATE_EN: &str = "\
 # Plume settings: applied within a second of saving. Every item is optional
-# (remove it to go back to the default). Mistakes are shown in the status bar.
+# (remove it to go back to the default). Mistakes are shown at the bottom of the window.
 #
 # [ui]
-# light = \"morning\"       # interface light: morning, afternoon, night;
-#                         # auto: night when the system is dark, otherwise morning before noon, afternoon after
+# light = \"day\"           # interface light: day, night, or auto (follow the system appearance)
 # sound = false           # sounds: a soft tap when an agent needs you, a close when a handoff is done (at most two per 10 s)
 # menu_bar = true         # the feather in the menu bar: a pink dot when an agent needs you; click for the inbox (macOS)
 # language = \"auto\"       # interface language: auto (follow the system), zh-TW, en
@@ -287,10 +285,10 @@ size = 13
     fn removes_and_creates() {
         let out = edit_text(
             "",
-            &[Change::new("ui", "light", Value::Str("afternoon".into()))],
+            &[Change::new("ui", "light", Value::Str("night".into()))],
         )
         .unwrap();
-        assert_eq!(out, "[ui]\nlight = \"afternoon\"\n");
+        assert_eq!(out, "[ui]\nlight = \"night\"\n");
         let out = edit_text(&out, &[Change::new("ui", "light", Value::Remove)]).unwrap();
         assert_eq!(crate::parse(&out).config, crate::Config::default());
         let out = edit_text(

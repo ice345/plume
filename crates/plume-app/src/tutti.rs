@@ -11,10 +11,9 @@ use gpui::{
 use plume_i18n::{t, tr};
 use plume_ipc::BroadcastSpec;
 use plume_kit::field::{Field, FieldEvent};
-use plume_kit::plume_theme::SHAPE;
-use plume_kit::{QuietButton, Segmented, color, heading, panel_shadows};
+use plume_kit::{Button, Choices, color, form};
 
-use crate::handoffs::{Dismiss, KEY_CONTEXT, Send, Sheet};
+use crate::handoffs::{Dismiss, KEY_CONTEXT, LABEL_W, Send, Sheet, frame, title};
 
 /// 廣播的收件者，給人確認：「II codex」、會不會送、不送的原因。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,7 +166,7 @@ impl Render for Tutti {
                 .ok();
             }
         };
-        let agents = Segmented::new(
+        let agents = Choices::new(
             "tutti-agent",
             TUTTI_AGENTS.map(|(l, a)| {
                 if a.is_none() {
@@ -180,29 +179,26 @@ impl Render for Tutti {
         )
         .on_select(pick);
         let list: AnyElement = match &self.recipients {
-            None => div()
-                .text_size(px(13.0))
-                .text_color(color(c.ink_soft))
-                .child(t!("tutti-finding"))
-                .into_any_element(),
-            Some(l) if l.is_empty() => div()
-                .text_size(px(13.0))
-                .text_color(color(c.ink_soft))
-                .child(t!("tutti-no-others"))
-                .into_any_element(),
+            None => form::note(t, t!("tutti-finding")).into_any_element(),
+            Some(l) if l.is_empty() => form::note(t, t!("tutti-no-others")).into_any_element(),
             Some(l) => div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
                 .children(l.iter().map(|r| {
                     div()
                         .flex()
                         .items_baseline()
-                        .gap(px(10.0))
+                        .gap(px(14.0))
+                        .py(px(6.0))
+                        .border_b_1()
+                        .border_color(plume_kit::hair(t))
                         .text_size(px(13.0))
                         .child(
                             div()
-                                .w(px(110.0))
+                                .w(px(200.0))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
                                 .flex_none()
                                 .text_color(color(if r.send { c.ink_body } else { c.ink_soft }))
                                 .child(r.label.clone()),
@@ -229,13 +225,14 @@ impl Render for Tutti {
         let footer = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .mt(px(14.0))
+            .gap(px(24.0))
+            .mt(px(24.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.0))
+                    .line_height(px(20.0))
                     .when_some(self.error.clone(), |d, e| {
                         d.text_color(color(c.state_error)).child(e)
                     })
@@ -244,15 +241,16 @@ impl Render for Tutti {
                     }),
             )
             .child(
-                QuietButton::new("tutti-cancel", t!("cancel"))
-                    .ghost()
+                Button::new("tutti-cancel", t!("cancel"))
+                    .small()
+                    .glyph(plume_kit::Glyph::Close)
                     .keys("Esc")
                     .on_click(move |_, _, cx| {
                         d_this.update(cx, |_, cx| cx.emit(TuttiEvent::Dismiss)).ok();
                     }),
             )
             .child(
-                QuietButton::new(
+                Button::new(
                     "tutti-send",
                     match (self.sending, count) {
                         (true, _) => SharedString::from(t!("sending")),
@@ -267,65 +265,24 @@ impl Render for Tutti {
                     s_this.update(cx, |s, cx| s.send(cx)).ok();
                 }),
             );
-        div()
-            .id("tutti-sheet")
+        frame(t, "tutti-sheet")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
             .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(TuttiEvent::Dismiss)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(TuttiEvent::Dismiss)))
-            .w(px(640.0))
-            .p(px(18.0))
-            .border_1()
-            .border_color(color(c.line_control))
-            .rounded(px(SHAPE.radius_panel))
-            .bg(color(c.surface_card))
-            .shadow(panel_shadows(t))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .mb(px(8.0))
-                    .child(heading(t, t!("tutti-title"), 18.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(color(c.ink_soft))
-                            .child(t!("tutti-subtitle")),
-                    ),
-            )
+            .child(title(t, t!("tutti-title"), t!("tutti-subtitle")))
             .child(Sheet::row(
                 t,
                 t!("row-from"),
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .text_color(color(c.ink_body))
                     .child(self.from_label.clone()),
             ))
-            .child(Sheet::row(
-                t,
-                t!("row-message"),
-                div()
-                    .border_1()
-                    .border_color(color(c.line_control))
-                    .rounded(px(SHAPE.radius_control))
-                    .bg(color(c.surface_card))
-                    .child(self.text.clone()),
-            ))
+            .child(Sheet::row(t, t!("row-message"), self.text.clone()))
             .child(Sheet::row(t, t!("row-recipients"), agents))
-            .child(
-                div()
-                    .mt(px(6.0))
-                    .ml(px(50.0))
-                    .p(px(12.0))
-                    .rounded(px(SHAPE.radius_control))
-                    .bg(color(c.surface_glass))
-                    .child(list),
-            )
+            .child(div().ml(px(LABEL_W + 18.0)).child(list))
             .child(footer)
     }
 }

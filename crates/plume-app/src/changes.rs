@@ -1,7 +1,7 @@
-//! 詳情欄的「變更」分頁與 Diff 檢視（M4-02）。
+//! 右欄的「變更」與 Diff 檢視（M4-02）。
 //!
 //! 變更：焦點終端所在的 git 工作目錄相對 HEAD 的變更（plumed 算，`Request::Changes`），
-//! 依檔案列出記號、路徑與增刪行數。點一個檔案打開它的 diff：詳情欄變寬，
+//! 依檔案列出記號、路徑與增刪行數。點一個檔案打開它的 diff：右欄變寬，
 //! 每行有舊、新行號，新增與刪除用終端主題的綠與紅底色，另加左側色條與 + / − 記號（不只靠顏色）。
 //! 很長的 diff 用 `uniform_list`，只畫看得見的行；長的行可以左右捲動。程式碼依副檔名輕量上色
 //! （註解、字串、數字、關鍵字，見 `highlight`）。
@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, HighlightStyle, Hsla, ListHorizontalSizingBehavior,
-    SharedString, StyledText, Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, HighlightStyle, Hsla, ListHorizontalSizingBehavior, SharedString,
+    StyledText, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::highlight::{self, Tok};
@@ -22,12 +22,12 @@ use plume_git::{Changes, FileDiff, LineKind, Status};
 use plume_i18n::t;
 use plume_kit::plume_theme::UiTokens;
 use plume_kit::plume_theme::fonts;
-use plume_kit::{QuietButton, color, hair, numeral};
+use plume_kit::{Button, color, form, hair, mono, numeral};
 use plume_term_view::TerminalTheme;
 
 /// Diff 一行的高度。
 const LINE_H: f32 = 18.0;
-/// 打開 diff 時詳情欄的寬度。
+/// 打開 diff 時右欄的寬度。
 pub const WIDE: f32 = 620.0;
 
 #[derive(Default)]
@@ -113,15 +113,7 @@ type OnBack = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// 變更清單。`on_open(i)`：點了第 i 個檔案。
 pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpen) -> AnyElement {
-    let note = |text: SharedString| {
-        div()
-            .p(px(16.0))
-            .text_size(px(13.0))
-            .line_height(px(20.0))
-            .text_color(color(t.color.ink_soft))
-            .child(text)
-            .into_any_element()
-    };
+    let note = |text: SharedString| form::note(t, text).pt(px(4.0)).into_any_element();
     if let Some(e) = &p.error {
         return note(t!("changes-error", e = e.to_string()).into());
     }
@@ -144,46 +136,15 @@ pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpe
     let stat = ch.stat();
     let head = div()
         .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .px(px(16.0))
-        .pt(px(12.0))
-        .pb(px(10.0))
+        .flex_none()
+        .items_baseline()
+        .gap(px(10.0))
+        .pb(px(8.0))
         .border_b_1()
-        .border_color(hair(t))
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(8.0))
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(color(t.color.ink_body))
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .font_family(fonts::MONO)
-                        .text_size(px(12.0))
-                        .text_color(color(t.color.ink_soft))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(at),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .gap(px(10.0))
-                .items_baseline()
-                .child(numeral(t, t!("files-count", n = stat.files), 13.0))
-                .child(counts(t, term, stat.insertions, stat.deletions, false)),
-        );
+        .border_color(color(t.color.line_control))
+        .child(mono(t, format!("{name} · {at}")).flex_1().min_w_0())
+        .child(numeral(t, t!("files-count", n = stat.files), 13.0).flex_none())
+        .child(counts(t, term, stat.insertions, stat.deletions, false));
     if ch.files.is_empty() {
         return div()
             .flex()
@@ -206,12 +167,14 @@ pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpe
             .id(("change", i))
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .px(px(16.0))
-            .h(px(28.0))
+            .gap(px(10.0))
+            .h(px(34.0))
+            .flex_none()
+            .border_b_1()
+            .border_color(hair(t))
             .cursor_pointer()
             .when(opened, |d| d.bg(color(t.color.voice_a_wash)))
-            .hover(|s| s.bg(color(t.color.voice_a_wash).opacity(0.6)))
+            .hover(|s| s.bg(color(t.color.voice_a_wash)))
             .on_click(move |_: &ClickEvent, w, cx| on_open(i, w, cx))
             .child(
                 div()
@@ -261,14 +224,13 @@ pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpe
                 .id("changes-list")
                 .flex()
                 .flex_col()
-                .py(px(4.0))
                 .overflow_y_scroll()
                 .children(rows),
         )
         .into_any_element()
 }
 
-/// 「+12 −3」：數字用襯線斜體，增刪用終端主題的綠與紅。
+/// 「+12 −3」：增刪用終端主題的綠與紅。
 fn counts(t: &UiTokens, term: &TerminalTheme, ins: u32, del: u32, binary: bool) -> AnyElement {
     if binary {
         return numeral(t, t!("binary"), 12.0).into_any_element();
@@ -277,8 +239,7 @@ fn counts(t: &UiTokens, term: &TerminalTheme, ins: u32, del: u32, binary: bool) 
         .flex()
         .flex_none()
         .gap(px(6.0))
-        .font_family(fonts::NUMERAL)
-        .italic()
+        .font_family(fonts::MONO)
         .text_size(px(12.0))
         .when(ins > 0, |d| {
             d.child(div().text_color(term.ansi[2]).child(format!("+{ins}")))
@@ -298,15 +259,15 @@ pub fn render_diff(o: &Open, t: &UiTokens, term: &TerminalTheme, on_back: OnBack
     let bar = div()
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .px(px(12.0))
-        .h(px(40.0))
+        .gap(px(16.0))
+        .pb(px(8.0))
         .flex_none()
         .border_b_1()
-        .border_color(hair(t))
+        .border_color(color(t.color.line_control))
         .child(
-            QuietButton::new("diff-back", format!("← {}", t!("tab-changes")))
-                .ghost()
+            Button::new("diff-back", t!("diff-back"))
+                .small()
+                .glyph(plume_kit::Glyph::Back)
                 .on_click(move |_, w, cx| on_back(w, cx)),
         )
         .child(
@@ -321,13 +282,7 @@ pub fn render_diff(o: &Open, t: &UiTokens, term: &TerminalTheme, on_back: OnBack
                 .text_ellipsis()
                 .child(title),
         );
-    let note = |text: SharedString| {
-        div()
-            .p(px(16.0))
-            .text_size(px(13.0))
-            .text_color(color(t.color.ink_soft))
-            .child(text)
-    };
+    let note = |text: SharedString| form::note(t, text).pt(px(14.0));
     let body: AnyElement = if let Some(e) = &o.error {
         note(t!("diff-error", e = e.to_string()).into()).into_any_element()
     } else if o.binary {
@@ -350,14 +305,10 @@ pub fn render_diff(o: &Open, t: &UiTokens, term: &TerminalTheme, on_back: OnBack
         .child(body)
         .when(o.truncated, |d| {
             d.child(
-                div()
-                    .px(px(16.0))
+                form::note(t, t!("diff-truncated", n = plume_git::MAX_DIFF_LINES))
                     .py(px(6.0))
                     .border_t_1()
-                    .border_color(hair(t))
-                    .text_size(px(12.0))
-                    .text_color(color(t.color.ink_soft))
-                    .child(t!("diff-truncated", n = plume_git::MAX_DIFF_LINES)),
+                    .border_color(hair(t)),
             )
         })
         .into_any_element()

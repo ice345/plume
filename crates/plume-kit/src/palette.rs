@@ -4,12 +4,12 @@
 //! 由 app 建立動作並送到焦點面板。
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Window,
+    div, prelude::*, px,
 };
 
 use crate::field::{Field, FieldEvent};
-use crate::{SHAPE, color, fonts, panel_shadows, tokens};
+use crate::{color, fonts, hair, mincho, sheet, tokens};
 
 /// 一條命令。
 #[derive(Debug, Clone)]
@@ -171,15 +171,15 @@ impl Render for Palette {
             .id("palette-list")
             .flex()
             .flex_col()
-            .mt(px(8.0))
-            .max_h(px(340.0))
+            .mt(px(10.0))
+            .max_h(px(372.0))
             .overflow_y_scroll();
         if self.matches.is_empty() {
             list = list.child(
                 div()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .text_size(px(13.0))
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .text_size(px(14.0))
                     .text_color(color(c.ink_soft))
                     .child(plume_i18n::t!("palette-none")),
             );
@@ -191,31 +191,41 @@ impl Render for Palette {
                 div()
                     .id(("palette-item", row))
                     .flex()
-                    .items_baseline()
-                    .gap(px(12.0))
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(SHAPE.radius_control))
+                    .flex_none()
+                    .items_center()
+                    .gap(px(14.0))
+                    .h(px(38.0))
+                    .pl(px(10.0))
+                    .pr(px(12.0))
+                    // 現在這一列：淡藍的底、左邊一條藍線、字變藍。
+                    .border_l_2()
+                    .border_color(if on {
+                        color(c.voice_a)
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .cursor_pointer()
                     .when(on, |d| d.bg(color(c.voice_a_wash)))
-                    .when(!on, |d| d.hover(move |s| s.bg(color(c.surface_glass))))
+                    .when(!on, |d| d.hover(move |s| s.bg(color(c.voice_a_wash))))
                     .child(
-                        div()
-                            .min_w(px(44.0))
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(color(c.voice_a))
-                            .child(cmd.group.clone()),
+                        mincho(cmd.group.clone(), 13.0, 0.08, c.ink_soft)
+                            .flex_none()
+                            .w(px(76.0)),
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
                             .text_size(px(14.0))
-                            .text_color(color(c.ink_body))
+                            .text_color(color(if on { c.voice_a } else { c.ink_body }))
                             .child(cmd.title.clone()),
                     )
                     .children(cmd.keys.clone().map(|k| {
                         div()
-                            .ml_auto()
+                            .flex_none()
                             .font_family(fonts::MONO)
                             .text_size(px(12.0))
                             .text_color(color(c.ink_soft))
@@ -224,23 +234,20 @@ impl Render for Palette {
                     .on_click(cx.listener(move |this, _, _, cx| this.run(row, cx))),
             );
         }
-        // 浮層用不透明的底：GPUI 裡半透明的底（即使 0.98）會讓後面終端的字明顯透出來。
-        let bg = color(c.surface_card);
-        div()
-            .w(px(580.0))
-            .p(px(10.0))
-            .border_1()
-            .border_color(color(c.line_control))
-            .rounded(px(SHAPE.radius_panel))
-            .bg(bg)
-            .shadow(panel_shadows(t))
+        sheet(t)
+            .w(px(620.0))
+            .px(px(20.0))
+            .pt(px(16.0))
+            .pb(px(12.0))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismiss)))
             .child(self.field.clone())
             .child(list)
             .child(
                 div()
-                    .mt(px(8.0))
-                    .mx(px(4.0))
+                    .mt(px(10.0))
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(hair(t))
                     .text_size(px(13.0))
                     .text_color(color(c.ink_soft))
                     .child(plume_i18n::t!("palette-keys")),

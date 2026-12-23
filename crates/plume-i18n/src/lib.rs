@@ -147,13 +147,18 @@ fn env_languages() -> Vec<String> {
         .collect()
 }
 
-/// 系統偏好的語言，依序（macOS：系統設定 → 一般 → 語言與地區）。
+/// 系統偏好的語言，依序（macOS：系統設定 → 一般 → 語言與地區）。只讀一次：
+/// Plume 之後會為了標點的字形改自己程序裡的清單（plume-app 的 `lang::prefer_glyphs`），再讀就不是使用者的了。
 #[cfg(target_os = "macos")]
 pub fn system_languages() -> Vec<String> {
-    objc2_foundation::NSLocale::preferredLanguages()
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
+    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        objc2_foundation::NSLocale::preferredLanguages()
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    })
+    .clone()
 }
 
 /// 系統偏好的語言：`LC_ALL`、`LC_MESSAGES`、`LANG`。

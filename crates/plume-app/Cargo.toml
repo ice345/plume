@@ -43,7 +43,7 @@ libc.workspace = true
 gpui_platform_apple.workspace = true
 # Dock 徽章與跳動（已經在依賴樹裡的版本）。
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSBundle", "NSError", "NSData", "NSAttributedString", "NSDictionary", "NSGeometry", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSBundle", "NSError", "NSData", "NSAttributedString", "NSDictionary", "NSGeometry", "NSObject", "NSArray", "NSUserDefaults", "NSLocale"] }
 # 通知中心（打包成 .app 時；點通知回到 Plume）。
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger"] }
 block2 = "0.6"
@@ -51,13 +51,18 @@ block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace", "NSAccessibility", "NSFont", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSMenu", "NSMenuItem", "NSImage", "NSColor", "NSAttributedString", "NSButton", "NSControl", "NSView", "NSCell", "NSButtonCell"] }
 
 [dev-dependencies]
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 # 視窗測試（src/window_tests.rs）：真的 Workbench、測試用的平台（不開視窗、不碰滑鼠鍵盤）。
 gpui = { workspace = true, features = ["test-support"] }
 plume-daemon.workspace = true
 tokio.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# 離屏畫出整個視窗存成圖（src/shots.rs）。
+gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_platform_apple = { workspace = true, features = ["font-kit", "test-support"] }
 
 [lints]
 workspace = true

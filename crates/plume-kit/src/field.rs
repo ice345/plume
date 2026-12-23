@@ -16,7 +16,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{SHAPE, color, tint, tokens};
+use crate::{color, tint, tokens};
 
 actions!(
     field,
@@ -526,25 +526,23 @@ impl Render for Field {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(7.0))
-            .px(px(if self.compact { 9.0 } else { 11.0 }))
-            .py(px(if self.compact { 5.0 } else { 8.0 }))
-            .rounded(px(SHAPE.radius_control))
-            .bg(color(if self.compact {
-                c.surface_card
-            } else {
-                c.surface_glass
-            }))
-            .border_1()
-            .border_color(color(if focused {
-                c.voice_a
-            } else if self.compact {
-                c.line_hair
-            } else {
-                c.line_control
-            }))
-            .text_size(px(if self.compact { 12.5 } else { 14.0 }))
-            .line_height(px(if self.compact { 17.0 } else { 20.0 }))
+            .gap(px(8.0))
+            .px(px(2.0))
+            .pt(px(if self.compact { 4.0 } else { 7.0 }))
+            // 寫字的地方是一條線；游標在裡面時是兩倍粗的藍線（留一樣高，字不會跳）。
+            .pb(px(
+                if self.compact { 4.0 } else { 7.0 } + if focused { 0.0 } else { 1.0 }
+            ))
+            .map(|d| {
+                if focused {
+                    d.border_b_2()
+                } else {
+                    d.border_b_1()
+                }
+            })
+            .border_color(color(if focused { c.voice_a } else { c.line_control }))
+            .text_size(px(if self.compact { 13.0 } else { 14.0 }))
+            .line_height(px(if self.compact { 18.0 } else { 22.0 }))
             .text_color(color(c.ink_body))
             .children(
                 self.icon

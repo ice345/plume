@@ -15,7 +15,7 @@ use plume_config::{Change, Value};
 use plume_i18n::{Lang, t, tr};
 use plume_kit::field::{Field, FieldEvent};
 use plume_kit::plume_theme::{Light, fonts};
-use plume_kit::{QuietButton, Segmented, color, hair};
+use plume_kit::{Button, Choices, color, hair};
 
 use crate::handoffs::{Dismiss, KEY_CONTEXT};
 use crate::setup_ui::{SetupHost, SetupState};
@@ -124,25 +124,20 @@ impl Item {
 }
 
 impl Category {
-    /// 側欄的圖示與它的底色（macOS 系統設定的樣子；不跟著光線變）。
-    fn icon(self) -> (&'static [u8], u32) {
+    /// 側欄的圖示：細線，跟著字的顏色。
+    fn icon(self) -> &'static [u8] {
         use plume_kit::form::icons;
         match self {
-            Category::General => (icons::GEAR, 0x7b8c98),
-            Category::Appearance => (icons::APPEARANCE, 0x2a6fa8),
-            Category::Terminal => (icons::TERMINAL, 0x3d5568),
-            Category::Agents => (icons::SPARKLE, 0x6a5fb0),
-            Category::Notifications => (icons::BELL, 0xb23a6f),
-            Category::Handoffs => (icons::HANDOFF, 0x2b8a8a),
-            Category::Remote => (icons::GLOBE, 0x3a9fd0),
-            Category::Keyboard => (icons::KEYBOARD, 0x586e7b),
-            Category::Advanced => (icons::SLIDERS, 0x7b8c98),
+            Category::General => icons::GEAR,
+            Category::Appearance => icons::APPEARANCE,
+            Category::Terminal => icons::TERMINAL,
+            Category::Agents => icons::SPARKLE,
+            Category::Notifications => icons::BELL,
+            Category::Handoffs => icons::HANDOFF,
+            Category::Remote => icons::GLOBE,
+            Category::Keyboard => icons::KEYBOARD,
+            Category::Advanced => icons::SLIDERS,
         }
-    }
-
-    fn tile(self, size: f32) -> gpui::Div {
-        let (icon, bg) = self.icon();
-        plume_kit::form::icon_tile(icon, gpui::rgb(bg).into(), size)
     }
 }
 
@@ -315,7 +310,7 @@ impl Settings {
 
         // ---- 一般 ----
         // 語言的名稱用那個語言自己的寫法，不跟著介面語言變。
-        let languages = Segmented::new(
+        let languages = Choices::new(
             "settings-language",
             std::iter::once(t!("language-system"))
                 .chain(Lang::ALL.iter().map(|l| l.native_name().to_string())),
@@ -336,9 +331,7 @@ impl Settings {
             t!("grp-language"),
             t!("row-language"),
             "language lang english chinese 語言 中文 英文 介面",
-            Row::new(t!("row-language"))
-                .note(t, t!("language-note"))
-                .control(languages),
+            Row::new("").note(t, t!("language-note")).control(languages),
         ));
         let cli = match self.setup.setup.clone() {
             Some(s) => crate::setup_ui::cli_parts(self, &s, cx).row(t!("row-cli")),
@@ -356,18 +349,13 @@ impl Settings {
             t!("grp-privacy"),
             t!("row-privacy"),
             "privacy telemetry data analytics 隱私 資料 上傳",
-            Row::new(t!("row-privacy")).note(t, t!("privacy-note")),
+            Row::new("").note(t, t!("privacy-note")),
         ));
 
         // ---- 外觀 ----
-        let lights = Segmented::new(
+        let lights = Choices::new(
             "settings-light",
-            [
-                t!("light-morning"),
-                t!("light-afternoon"),
-                t!("light-night"),
-                t!("light-auto"),
-            ],
+            [t!("light-day"), t!("light-night"), t!("light-auto")],
             if self.config.ui.auto_light {
                 Light::ALL.len()
             } else {
@@ -382,7 +370,7 @@ impl Settings {
             Appearance,
             t!("grp-light"),
             t!("row-light"),
-            "light theme appearance morning afternoon night auto dark 光線 外觀 晨 午後 夜 自動 深色",
+            "light theme appearance day night auto dark 光線 外觀 白天 夜 自動 深色 淺色",
             Row::new(t!("row-light"))
                 .note(t, t!("light-note"))
                 .control(lights),
@@ -412,20 +400,16 @@ impl Settings {
                 ),
         ));
         let size = self.config.font.size;
-        let sizes = Segmented::new(
-            "settings-size",
-            SIZES.map(|s| format!("{s:.0}")),
-            usize::MAX,
-        )
-        .chosen(SIZES.iter().position(|s| (s - size).abs() < 0.01))
-        .on_select(pick(cx, |i| {
-            let v = if SIZES[i] == 13.0 {
-                Value::Remove
-            } else {
-                Value::Float(f64::from(SIZES[i]))
-            };
-            vec![Change::new("font", "size", v)]
-        }));
+        let sizes = Choices::new("settings-size", SIZES.map(|s| format!("{s:.0}")), 0)
+            .at(SIZES.iter().position(|s| (s - size).abs() < 0.01))
+            .on_select(pick(cx, |i| {
+                let v = if SIZES[i] == 13.0 {
+                    Value::Remove
+                } else {
+                    Value::Float(f64::from(SIZES[i]))
+                };
+                vec![Change::new("font", "size", v)]
+            }));
         items.push(Item::new(
             Terminal,
             t!("grp-font"),
@@ -434,12 +418,12 @@ impl Settings {
             Row::new(t!("row-font-size")).control(sizes),
         ));
         let lh = self.config.font.line_height;
-        let heights = Segmented::new(
+        let heights = Choices::new(
             "settings-line-height",
             LINE_HEIGHTS.map(|h| format!("{h:.1}")),
-            usize::MAX,
+            0,
         )
-        .chosen(LINE_HEIGHTS.iter().position(|h| (h - lh).abs() < 0.01))
+        .at(LINE_HEIGHTS.iter().position(|h| (h - lh).abs() < 0.01))
         .on_select(pick(cx, |i| {
             let v = if LINE_HEIGHTS[i] == 1.2 {
                 Value::Remove
@@ -478,7 +462,7 @@ impl Settings {
         ));
         // 匯入過配色（設定檔有 [colors]）才多一個「匯入的」。
         let has_imported = self.config.colors.is_some();
-        let theme = Segmented::new(
+        let theme = Choices::new(
             "settings-theme",
             [
                 t!("theme-follow"),
@@ -513,15 +497,15 @@ impl Settings {
             "theme color colour palette scheme 配色 主題 顏色 淺色 深色 午後",
             Row::new(t!("row-terminal-theme"))
                 .note(t, t!("theme-note"))
-                .control(theme),
+                .below(theme),
         ));
         let lines = self.config.terminal.scrollback;
-        let scrollbacks = Segmented::new(
+        let scrollbacks = Choices::new(
             "settings-scrollback",
-            SCROLLBACKS.map(|n| t!("scrollback-lines", n = n)),
-            usize::MAX,
+            SCROLLBACKS.map(|n| t!("scrollback-lines", n = grouped(n))),
+            0,
         )
-        .chosen(SCROLLBACKS.iter().position(|n| *n == lines))
+        .at(SCROLLBACKS.iter().position(|n| *n == lines))
         .on_select(pick(cx, |i| {
             let v = if SCROLLBACKS[i] == 10_000 {
                 Value::Remove
@@ -608,13 +592,11 @@ impl Settings {
             t!("grp-system-notifications"),
             t!("row-system-notifications"),
             "notification banner alert focus 通知 系統 專注",
-            Row::new(t!("row-system-notifications"))
-                .note(t, t!("notifications-note"))
-                .control(
-                    QuietButton::new("open-notifications", t!("open-system-settings"))
-                        .small()
-                        .on_click(cx.listener(|s, _, _, cx| s.open_notification_settings(cx))),
-                ),
+            Row::new("").note(t, t!("notifications-note")).control(
+                Button::new("open-notifications", t!("open-system-settings"))
+                    .small()
+                    .on_click(cx.listener(|s, _, _, cx| s.open_notification_settings(cx))),
+            ),
         ));
 
         // ---- 交接 ----
@@ -671,7 +653,7 @@ impl Settings {
             Row::new(t!("row-keys-edit"))
                 .note(t, t!("keys-note"))
                 .control(
-                    QuietButton::new("open-config-keys", t!("open-config"))
+                    Button::new("open-config-keys", t!("open-config"))
                         .small()
                         .disabled(self.setup.busy)
                         .on_click(cx.listener(|s, _, _, cx| s.open_config_file(cx))),
@@ -688,7 +670,8 @@ impl Settings {
             let pretty = crate::workbench::pretty_keys(&keys);
             // 搜尋得到動作名稱、按鍵（cmd-k 與 ⌘K 都行）。
             let words = format!("{action} {keys} {pretty} shortcut 快捷鍵");
-            let mut row = Row::new(label.clone()).control(plume_kit::kbd(t, pretty));
+            let mut row = Row::new(label.clone())
+                .control(plume_kit::mono(t, pretty).text_color(color(t.color.ink_body)));
             if let Some(n) = scope_note(scope) {
                 row = row.note(t, n);
             }
@@ -706,9 +689,9 @@ impl Settings {
             t!("row-config-file"),
             "config file toml edit 設定檔 編輯",
             Row::new(t!("row-config-file"))
-                .subtitle(plume_kit::mono(t, config_path).text_size(px(11.5)))
+                .subtitle(plume_kit::mono(t, config_path))
                 .control(
-                    QuietButton::new("open-config", t!("open"))
+                    Button::new("open-config", t!("open"))
                         .small()
                         .disabled(self.setup.busy)
                         .on_click(cx.listener(|s, _, _, cx| s.open_config_file(cx))),
@@ -759,10 +742,9 @@ impl Settings {
 }
 
 impl Render for Settings {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = plume_kit::tokens(cx);
         let c = t.color;
-        let size = window.viewport_size();
         let query = self.query.trim().to_string();
         let searching = !query.is_empty();
         let items: Vec<Item> = self
@@ -777,43 +759,34 @@ impl Render for Settings {
             })
             .collect();
 
-        // 左邊：搜尋與九個分類（各有一個彩色的圖示方塊）。
+        // 左邊：搜尋與九個分類。沒有底色也沒有線；現在的那一個和主視窗的側欄一樣，淡藍的底、左邊一條藍線。
         let sidebar = div()
-            .w(px(216.0))
+            .w(px(228.0))
             .flex_none()
             .h_full()
-            .pt(px(44.0))
-            .px(px(10.0))
-            .bg(color(c.surface_mist).opacity(0.45))
-            .border_r_1()
-            .border_color(hair(t))
+            .pt(px(50.0))
+            .pl(px(22.0))
+            .pr(px(22.0))
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .child(div().pb(px(10.0)).child(self.search.clone()))
+            .child(div().pb(px(18.0)).child(self.search.clone()))
             .children(Category::ALL.into_iter().map(|cat| {
                 let on = !searching && cat == self.category;
+                let ink = if on { c.voice_a } else { c.ink_muted };
                 div()
                     .id(SharedString::from(format!("settings-cat-{}", cat.key())))
+                    .relative()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .h(px(32.0))
-                    .px(px(8.0))
-                    .rounded(px(7.0))
-                    .text_size(px(13.0))
+                    .gap(px(12.0))
+                    .h(px(38.0))
+                    .border_b_1()
+                    .border_color(hair(t))
                     .cursor_pointer()
-                    .child(cat.tile(20.0))
-                    .child(cat.name())
-                    .when(on, |d| {
-                        d.bg(color(c.voice_a_wash))
-                            .text_color(color(c.ink_body))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
-                    .when(!on, |d| {
-                        d.text_color(color(c.ink_body))
-                            .hover(|d| d.bg(color(c.surface_mist).opacity(0.7)))
-                    })
+                    .group(cat.key())
+                    .child(plume_kit::wash(t, cat.key().into(), on))
+                    .child(plume_kit::form::icon(cat.icon(), 16.0, color(ink)))
+                    .child(plume_kit::mincho(cat.name(), 14.0, 0.1, ink))
                     .on_click(cx.listener(move |s, _, window, cx| {
                         s.category = cat;
                         s.query.clear();
@@ -823,9 +796,9 @@ impl Render for Settings {
                     }))
             }));
 
-        // 右邊：一組一組的卡片。搜尋時照分類排，分類名稱當組名。
+        // 右邊：一組一組，標題壓在線上。搜尋時照分類排，分類名稱當組名。
         let mut groups: Vec<(String, Vec<AnyElement>)> = Vec::new();
-        let mut list = div().flex().flex_col().gap(px(20.0));
+        let mut list = div().flex().flex_col().gap(px(36.0));
         let empty = items.is_empty();
         for item in items {
             let name = if searching {
@@ -839,20 +812,17 @@ impl Render for Settings {
             }
         }
         if self.category == Category::Agents && !searching {
-            list = list.child(plume_kit::form::note(t, t!("section-agents-note")).px(px(2.0)));
+            list = list.child(plume_kit::form::note(t, t!("section-agents-note")));
         }
         for (name, rows) in groups {
             let name = (!name.is_empty()).then(|| SharedString::from(name));
             list = list.child(plume_kit::form::group(t, name, rows));
         }
         if searching && empty {
-            list = list.child(
-                div()
-                    .pt(px(24.0))
-                    .text_size(px(13.0))
-                    .text_color(color(c.ink_soft))
-                    .child(t!("settings-no-match", query = &query)),
-            );
+            list = list.child(plume_kit::form::note(
+                t,
+                t!("settings-no-match", query = &query),
+            ));
         }
 
         let title = if searching {
@@ -863,7 +833,7 @@ impl Render for Settings {
         // 右上：剛才那個動作的結果（錯的是紅字），平常是「改了立即套用」。
         let status = div()
             .min_w_0()
-            .text_size(px(12.0))
+            .text_size(px(13.0))
             .text_color(color(c.ink_soft))
             .whitespace_nowrap()
             .text_ellipsis()
@@ -883,21 +853,13 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_none()
-                    .h(px(52.0))
-                    .px(px(28.0))
+                    .pt(px(46.0))
+                    .pb(px(24.0))
+                    .px(px(36.0))
                     .flex()
-                    .items_center()
+                    .items_baseline()
                     .gap(px(16.0))
-                    .border_b_1()
-                    .border_color(hair(t))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(17.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(color(c.ink_body))
-                            .child(title),
-                    )
+                    .child(plume_kit::page_title(t, title).flex_none())
                     .child(div().flex_1())
                     .child(status),
             )
@@ -907,9 +869,8 @@ impl Render for Settings {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(28.0))
-                    .pt(px(22.0))
-                    .pb(px(32.0))
+                    .px(px(36.0))
+                    .pb(px(40.0))
                     .child(div().max_w(px(720.0)).child(list)),
             );
 
@@ -922,20 +883,12 @@ impl Render for Settings {
                 cx.listener(|_, _: &crate::workbench::ClosePane, window, _| window.remove_window()),
             )
             .size_full()
-            .relative()
             .font_family(fonts::SANS)
             .text_color(color(c.ink_body))
-            .child(plume_kit::paper(t, size))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .flex()
-                    .child(sidebar)
-                    .child(main),
-            )
+            .bg(color(c.surface_paper))
+            .flex()
+            .child(sidebar)
+            .child(main)
     }
 }
 
@@ -959,6 +912,20 @@ fn toggle(
     move |on, _, cx| {
         this.update(cx, |s, cx| s.write(changes(on), cx)).ok();
     }
+}
+
+/// 10000 → 「10,000」。
+fn grouped(n: usize) -> String {
+    let s = n.to_string();
+    let head = s.len() % 3;
+    let mut out = s[..head].to_string();
+    for (i, part) in s.as_bytes()[head..].chunks(3).enumerate() {
+        if i > 0 || head > 0 {
+            out.push(',');
+        }
+        out.push_str(std::str::from_utf8(part).unwrap_or_default());
+    }
+    out
 }
 
 /// 鍵位的作用範圍說明：終端裡、輸入框裡、交接單裡；全域的不寫。
@@ -1006,8 +973,9 @@ fn action_label(action: &str) -> String {
         "plume::SplitDown" => "cmd-split-down",
         "plume::ToggleZoom" => "cmd-zoom",
         "plume::CycleLight" => "keys-cycle-light",
-        "plume::LightMorning" => "light-morning",
-        "plume::LightAfternoon" => "light-afternoon",
+        "plume::ShowChanges" => "cmd-show-changes",
+        "plume::ShowHandoffs" => "cmd-show-handoffs",
+        "plume::LightDay" => "light-day",
         "plume::LightNight" => "light-night",
         "handoff::Send" => "keys-sheet-send",
         "handoff::Dismiss" => "keys-sheet-dismiss",
@@ -1050,6 +1018,8 @@ fn key_group(action: &str) -> (usize, usize) {
             "plume::ClosePane",
             "plume::NextTab",
             "plume::PrevTab",
+            "plume::ShowChanges",
+            "plume::ShowHandoffs",
         ],
         &[
             "plume::GoToRequest",

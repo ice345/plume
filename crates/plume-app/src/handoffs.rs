@@ -1,4 +1,4 @@
-//! 交接單（M4-04）：浮在終端區上面的交接單，與詳情欄的「交接」分頁。
+//! 交接單（M4-04）：浮在終端區上面的交接單，與右欄的「交接」。
 //!
 //! 交接單：從哪個終端（焦點的那個）、交給誰（開著的代理，或在這裡的工作目錄開新的 Claude Code / Codex）、
 //! 任務、驗收條件、帶上什麼、權限。「預覽全文」向 plumed 要接手者會收到的全文；「送出」開單，
@@ -16,14 +16,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
+    Subscription, Window, actions, div, prelude::*, px,
 };
 use plume_handoff::{DiffMode, Handoff, Permission, Run, RunSpec, Spec, State, Target};
 use plume_i18n::t;
 use plume_kit::field::{Field, FieldEvent};
-use plume_kit::plume_theme::{SHAPE, UiTokens, fonts};
-use plume_kit::{QuietButton, Segmented, Tone, color, hair, heading, panel_shadows};
+use plume_kit::plume_theme::UiTokens;
+use plume_kit::{Button, Choices, Glyph, Tone, color, form, hair, mono, page_title};
 
 actions!(handoff, [Send, Dismiss]);
 
@@ -308,16 +308,9 @@ impl Sheet {
         div()
             .flex()
             .items_center()
-            .gap(px(14.0))
-            .min_h(px(34.0))
-            .child(
-                div()
-                    .w(px(36.0))
-                    .flex_none()
-                    .text_size(px(13.0))
-                    .text_color(color(t.color.ink_soft))
-                    .child(label),
-            )
+            .gap(px(18.0))
+            .min_h(px(44.0))
+            .child(plume_kit::label(t, label).w(px(LABEL_W)).flex_none())
             .child(div().flex_1().min_w_0().child(body))
     }
 }
@@ -339,7 +332,7 @@ impl Render for Sheet {
                 .ok();
             }
         };
-        let to = Segmented::new(
+        let to = Choices::new(
             "handoff-to",
             self.choices.iter().map(|c| c.label.clone()),
             self.choice,
@@ -348,7 +341,7 @@ impl Render for Sheet {
         let parallel = self.parallel.is_some();
         // 並行執行：代理可以選好幾個，點一下切換。
         let lanes = self.parallel.as_ref().map(|picked| {
-            Segmented::new(
+            Choices::new(
                 "parallel-agents",
                 PARALLEL_AGENTS.map(|(label, _)| label),
                 0,
@@ -366,7 +359,7 @@ impl Render for Sheet {
                 }
             })))
         });
-        let diff = Segmented::new(
+        let diff = Choices::new(
             "handoff-diff",
             [t!("diff-none"), t!("diff-files"), t!("diff-full")],
             match self.diff {
@@ -378,13 +371,13 @@ impl Render for Sheet {
         .on_select(set(Rc::new(|s, i| {
             s.diff = [DiffMode::None, DiffMode::Files, DiffMode::Full][i.min(2)]
         })));
-        let summary = Segmented::new(
+        let summary = Choices::new(
             "handoff-summary",
             [t!("summary-include"), t!("summary-skip")],
             if self.summary { 0 } else { 1 },
         )
         .on_select(set(Rc::new(|s, i| s.summary = i == 0)));
-        let permission = Segmented::new(
+        let permission = Choices::new(
             "handoff-permission",
             [t!("perm-read-only"), t!("perm-write-files")],
             match self.permission {
@@ -399,42 +392,25 @@ impl Render for Sheet {
                 Permission::Write
             }
         })));
-        let field = |f: &Entity<Field>| {
-            div()
-                .border_1()
-                .border_color(color(c.line_control))
-                .rounded(px(SHAPE.radius_control))
-                .bg(color(c.surface_card))
-                .child(f.clone())
-        };
         let preview = self.preview.clone().map(|text| {
-            div()
+            form::code_block(t, text)
                 .id("handoff-preview")
-                .mt(px(10.0))
+                .mt(px(14.0))
                 .max_h(px(260.0))
                 .overflow_y_scroll()
-                .p(px(12.0))
-                .rounded(px(SHAPE.radius_control))
-                .border_1()
-                .border_color(hair(t))
-                .bg(color(c.surface_glass))
-                .font_family(fonts::MONO)
-                .text_size(px(12.0))
-                .line_height(px(18.0))
-                .text_color(color(c.ink_body))
-                .child(text)
         });
         let (p_this, s_this, d_this) = (this.clone(), this.clone(), this.clone());
         let footer = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .mt(px(14.0))
+            .gap(px(24.0))
+            .mt(px(24.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.0))
+                    .line_height(px(20.0))
                     .when_some(self.error.clone(), |d, e| {
                         d.text_color(color(c.state_error)).child(e)
                     })
@@ -449,7 +425,7 @@ impl Render for Sheet {
             )
             .when(!parallel, |d| {
                 d.child(
-                    QuietButton::new(
+                    Button::new(
                         "handoff-preview-btn",
                         if self.previewing {
                             t!("previewing")
@@ -457,22 +433,23 @@ impl Render for Sheet {
                             t!("preview")
                         },
                     )
-                    .ghost()
+                    .quiet()
                     .on_click(move |_, _, cx| {
                         p_this.update(cx, |s, cx| s.preview(cx)).ok();
                     }),
                 )
             })
             .child(
-                QuietButton::new("handoff-cancel", t!("cancel"))
-                    .ghost()
+                Button::new("handoff-cancel", t!("cancel"))
+                    .small()
+                    .glyph(plume_kit::Glyph::Close)
                     .keys("Esc")
                     .on_click(move |_, _, cx| {
                         d_this.update(cx, |_, cx| cx.emit(SheetEvent::Dismiss)).ok();
                     }),
             )
             .child(
-                QuietButton::new(
+                Button::new(
                     "handoff-send",
                     match (self.sending, parallel) {
                         (true, true) => t!("opening-worktrees"),
@@ -488,55 +465,22 @@ impl Render for Sheet {
                     s_this.update(cx, |s, cx| s.send(cx)).ok();
                 }),
             );
-        div()
-            .id("handoff-sheet")
+        frame(t, "handoff-sheet")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
             .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(SheetEvent::Dismiss)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(SheetEvent::Dismiss)))
-            .w(px(640.0))
-            .p(px(18.0))
-            .border_1()
-            .border_color(color(c.line_control))
-            .rounded(px(SHAPE.radius_panel))
-            // 不透明的底：GPUI 裡半透明的底（即使 0.98）會讓後面終端的字明顯透出來。
-            .bg(color(c.surface_card))
-            .shadow(panel_shadows(t))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .mb(px(8.0))
-                    .child(heading(
-                        t,
-                        if parallel {
-                            t!("title-parallel")
-                        } else {
-                            t!("title-handoff")
-                        },
-                        18.0,
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(color(c.ink_soft))
-                            .child(if parallel {
-                                t!("subtitle-parallel")
-                            } else {
-                                t!("subtitle-handoff")
-                            }),
-                    ),
-            )
+            .child(if parallel {
+                title(t, t!("title-parallel"), t!("subtitle-parallel"))
+            } else {
+                title(t, t!("title-handoff"), t!("subtitle-handoff"))
+            })
             .child(Self::row(
                 t,
                 t!("row-from"),
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .text_color(color(c.ink_body))
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -547,19 +491,45 @@ impl Render for Sheet {
                 Some(lanes) => d.child(Self::row(t, t!("row-agents"), lanes)),
                 None => d.child(Self::row(t, t!("row-to"), to)),
             })
-            .child(Self::row(t, t!("row-task"), field(&self.task)))
-            .child(Self::row(t, t!("row-accept"), field(&self.accept)))
+            .child(Self::row(t, t!("row-task"), self.task.clone()))
+            .child(Self::row(t, t!("row-accept"), self.accept.clone()))
             .when(!parallel, |d| {
                 d.child(Self::row(
                     t,
                     t!("row-include"),
-                    div().flex().gap(px(8.0)).child(diff).child(summary),
+                    div().flex().flex_col().child(diff).child(summary),
                 ))
                 .child(Self::row(t, t!("row-permission"), permission))
             })
             .children(preview)
             .child(footer)
     }
+}
+
+/// 交接單、廣播左邊那一欄的寬度。
+pub(crate) const LABEL_W: f32 = 76.0;
+
+/// 交接單與廣播共用的紙。
+pub(crate) fn frame(t: &UiTokens, id: &'static str) -> gpui::Stateful<gpui::Div> {
+    plume_kit::sheet(t)
+        .id(id)
+        .flex()
+        .flex_col()
+        .w(px(680.0))
+        .px(px(36.0))
+        .pt(px(30.0))
+        .pb(px(26.0))
+}
+
+/// 紙上的標題與一行說明。
+pub(crate) fn title(t: &UiTokens, text: String, sub: String) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .mb(px(16.0))
+        .child(page_title(t, text))
+        .child(form::note(t, sub))
 }
 
 /// 交接單上的狀態（顏色跟側欄一樣：進行中是藍，失敗是錯誤色）。
@@ -654,6 +624,62 @@ pub fn lane_meta(l: &plume_handoff::Lane) -> String {
     parts.join(" · ")
 }
 
+/// 一筆記錄（交接、並行執行）的開頭：任務一行，下面是編號、狀態、從誰到誰。
+fn record(
+    t: &UiTokens,
+    task: &str,
+    label: String,
+    status: gpui::Div,
+    extra: Option<String>,
+    route: String,
+) -> gpui::Div {
+    let c = t.color;
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(14.0))
+                        .line_height(px(22.0))
+                        .text_color(color(c.ink_body))
+                        .child(task.lines().next().unwrap_or("").to_owned()),
+                )
+                .child(status),
+        )
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(8.0))
+                .child(mono(t, label).flex_none())
+                .children(extra.map(|e| form::note(t, e).flex_none()))
+                .child(form::note(t, route).flex_1().min_w_0()),
+        )
+}
+
+/// 代理說的話、出錯的原因：引用，放在玻璃上。
+fn quote(t: &UiTokens, text: String, ink: plume_kit::plume_theme::Rgb) -> gpui::Div {
+    div()
+        .mt(px(8.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .bg(color(t.color.surface_glass))
+        .text_size(px(13.0))
+        .line_height(px(20.0))
+        .text_color(color(ink))
+        .child(text)
+}
+
 /// 一次並行執行：每個 lane 一列，可以前往、採用；做完後清掉 worktree。
 fn render_run(
     r: &Run,
@@ -664,11 +690,11 @@ fn render_run(
 ) -> impl IntoElement {
     let c = t.color;
     let id = r.id;
-    let button = |a: RunCardAction, key: String, label: String, primary: bool| {
+    let button = |a: RunCardAction, key: String, label: String| {
         let on_run = on_run.clone();
-        let b = QuietButton::new(SharedString::from(format!("run-{id}-{key}")), label);
-        let b = if primary { b } else { b.ghost() };
-        b.on_click(move |_, w, cx| on_run(id, a, w, cx))
+        Button::new(SharedString::from(format!("run-{id}-{key}")), label)
+            .small()
+            .on_click(move |_, w, cx| on_run(id, a, w, cx))
     };
     let (status, status_tone) = run_status(r);
     let base = &r.base[..r.base.len().min(7)];
@@ -687,37 +713,30 @@ fn render_run(
             && l.state.finished()
             && l.stat.as_ref().is_none_or(|s| s.files > 0);
         let mut actions = Vec::new();
-        if to_session.is_some() && !matches!(l.state, State::Queued) {
-            actions.push(button(
-                RunCardAction::Go(i),
-                format!("go-{i}"),
-                t!("prompt-go"),
-                false,
-            ));
-        }
         if can_adopt {
-            actions.push(button(
-                RunCardAction::Adopt(i),
-                format!("adopt-{i}"),
-                t!("adopt"),
-                true,
-            ));
+            actions.push(
+                button(RunCardAction::Adopt(i), format!("adopt-{i}"), t!("adopt"))
+                    .glyph(Glyph::Check),
+            );
+        }
+        if to_session.is_some() && !matches!(l.state, State::Queued) {
+            actions.push(button(RunCardAction::Go(i), format!("go-{i}"), t!("prompt-go")).quiet());
         }
         div()
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .when(i > 0, |d| d.pt(px(8.0)).border_t_1().border_color(hair(t)))
+            .py(px(8.0))
+            .border_t_1()
+            .border_color(hair(t))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .min_h(px(30.0))
+                    .gap(px(12.0))
+                    .min_h(px(28.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(14.0))
                             .text_color(color(if adopted { c.voice_a } else { c.ink_body }))
                             .child(if adopted {
                                 format!("✓ {}", l.name)
@@ -729,144 +748,75 @@ fn render_run(
                     .child(div().flex_1())
                     .children(actions),
             )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(color(c.ink_soft))
-                    .child(lane_meta(l)),
+            .child(form::note(t, lane_meta(l)))
+            .children(l.error.clone().map(|e| quote(t, e, c.state_error)))
+            .children(
+                l.result
+                    .clone()
+                    .map(|res| quote(t, clip_lines(&res, 3), c.ink_body)),
             )
-            .children(l.error.clone().map(|e| {
-                div()
-                    .text_size(px(12.0))
-                    .line_height(px(18.0))
-                    .text_color(color(c.state_error))
-                    .child(e)
-            }))
-            .children(l.result.clone().map(|res| {
-                div()
-                    .mt(px(4.0))
-                    .pl(px(8.0))
-                    .border_l_2()
-                    .border_color(color(c.voice_a_sky))
-                    .text_size(px(12.0))
-                    .line_height(px(18.0))
-                    .text_color(color(c.ink_body))
-                    .child(clip_lines(&res, 3))
-            }))
     });
     let footer = if r.cleaned || !r.finished() {
         None
     } else if confirm_clean {
         Some(
             div()
-                .mt(px(10.0))
+                .mt(px(8.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .line_height(px(18.0))
-                        .text_color(color(c.state_error))
-                        .child(t!("clean-warning")),
-                )
+                .gap(px(8.0))
+                .child(form::note(t, t!("clean-warning")).text_color(color(c.state_error)))
                 .child(
                     div()
                         .flex()
-                        .gap(px(8.0))
-                        .child(button(
-                            RunCardAction::ConfirmClean,
-                            "confirm".into(),
-                            t!("clean-confirm"),
-                            true,
-                        ))
-                        .child(button(
-                            RunCardAction::KeepClean,
-                            "keep".into(),
-                            t!("clean-keep"),
-                            false,
-                        )),
+                        .gap(px(20.0))
+                        .child(
+                            button(
+                                RunCardAction::ConfirmClean,
+                                "confirm".into(),
+                                t!("clean-confirm"),
+                            )
+                            .glyph(Glyph::Close),
+                        )
+                        .child(
+                            button(RunCardAction::KeepClean, "keep".into(), t!("clean-keep"))
+                                .quiet(),
+                        ),
                 ),
         )
     } else {
-        Some(div().mt(px(10.0)).flex().child(button(
-            RunCardAction::Clean,
-            "clean".into(),
-            t!("clean-worktrees"),
-            false,
-        )))
+        Some(
+            div()
+                .mt(px(6.0))
+                .flex()
+                .child(button(RunCardAction::Clean, "clean".into(), t!("clean-worktrees")).quiet()),
+        )
     };
     div()
         .id(("run-card", id))
-        .px(px(16.0))
-        .py(px(12.0))
+        .py(px(14.0))
         .border_b_1()
-        .border_color(hair(t))
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .font_family(fonts::MONO)
-                        .text_size(px(12.0))
-                        .text_color(color(c.ink_soft))
-                        .child(r.label()),
-                )
-                .child(plume_kit::status_text(t, status, status_tone))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(color(c.ink_soft))
-                        .child(t!("title-parallel")),
-                ),
-        )
-        .child(
-            div()
-                .mt(px(4.0))
-                .text_size(px(14.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color(c.ink_body))
-                .child(r.task.lines().next().unwrap_or("").to_owned()),
-        )
-        .child(
-            div()
-                .mt(px(2.0))
-                .text_size(px(12.0))
-                .text_color(color(c.ink_soft))
-                .child(meta),
-        )
+        .border_color(color(c.line_control))
+        .child(record(
+            t,
+            &r.task,
+            r.label(),
+            plume_kit::status_text(t, status, status_tone),
+            Some(t!("title-parallel")),
+            meta,
+        ))
         // 「原本的工作目錄有沒提交的變更」：採用或清掉之後就不用再提醒。
         .children(
             r.note
                 .clone()
                 .filter(|_| r.adopted.is_none() && !r.cleaned)
-                .map(|n| {
-                    div()
-                        .mt(px(2.0))
-                        .text_size(px(12.0))
-                        .line_height(px(18.0))
-                        .text_color(color(c.ink_soft))
-                        .child(t!("run-note", note = n))
-                }),
+                .map(|n| form::note(t, t!("run-note", note = n))),
         )
-        .child(
-            div()
-                .mt(px(8.0))
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(SHAPE.radius_control))
-                .bg(color(c.surface_glass))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .children(lanes),
-        )
+        .child(div().mt(px(10.0)).flex().flex_col().children(lanes))
         .children(footer)
 }
 
-/// 「交接」分頁：並行執行在上面，其餘的交接新的在上面（lane 的交接只在並行執行裡出現）。
+/// 右欄「交接」：並行執行在上面，其餘的交接新的在上面（lane 的交接只在並行執行裡出現）。
 #[allow(clippy::too_many_arguments)]
 pub fn render_list(
     all: &[&Handoff],
@@ -879,125 +829,55 @@ pub fn render_list(
 ) -> AnyElement {
     let c = t.color;
     let list: Vec<&Handoff> = all.iter().copied().filter(|h| h.run.is_none()).collect();
-    let mut summary = Vec::new();
-    if !list.is_empty() {
-        summary.push(t!("handoff-count", n = list.len()));
-    }
-    if !runs.is_empty() {
-        summary.push(t!("run-count", n = runs.len()));
-    }
-    let empty = summary.is_empty();
-    let head = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .px(px(16.0))
-        .py(px(10.0))
-        .border_b_1()
-        .border_color(hair(t))
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(color(c.ink_soft))
-                .child(if empty {
-                    t!("inspector-handoffs-none")
-                } else {
-                    summary.join(" · ")
-                }),
-        )
-        .child(
-            QuietButton::new("handoff-new", t!("cmd-handoff"))
-                .keys("⌘⇧H")
-                .on_click(move |_, w, cx| on_new(w, cx)),
-        );
+    let empty = list.is_empty() && runs.is_empty();
     let cards = list.iter().map(|h| {
         let id = h.id;
-        let act = |a: CardAction, label: String, primary: bool| {
+        let act = |a: CardAction, label: String| {
             let on_action = on_action.clone();
-            let b = QuietButton::new(SharedString::from(format!("handoff-{id}-{a:?}")), label);
-            let b = if primary { b } else { b.ghost() };
-            b.on_click(move |_, w, cx| on_action(id, a, w, cx))
+            Button::new(SharedString::from(format!("handoff-{id}-{a:?}")), label)
+                .small()
+                .on_click(move |_, w, cx| on_action(id, a, w, cx))
         };
         let mut actions = Vec::new();
-        if h.to_session.is_some() && !matches!(h.state, State::Draft | State::Queued) {
-            actions.push(act(CardAction::Go, t!("prompt-go"), false));
-        }
         match h.state {
-            State::Draft => actions.push(act(CardAction::Send, t!("send"), true)),
+            State::Draft => actions.push(act(CardAction::Send, t!("send"))),
             State::Queued | State::Sent => {
-                actions.push(act(CardAction::Cancel, t!("cancel"), false))
+                actions.push(act(CardAction::Cancel, t!("cancel")).glyph(Glyph::Close))
             }
-            State::Failed | State::Cancelled => {
-                actions.push(act(CardAction::Retry, t!("retry"), false))
-            }
+            State::Failed | State::Cancelled => actions.push(act(CardAction::Retry, t!("retry"))),
             _ => {}
         }
-        let quote = |text: String, line: gpui::Hsla, ink: gpui::Hsla| {
-            div()
-                .mt(px(8.0))
-                .pl(px(10.0))
-                .border_l_2()
-                .border_color(line)
-                .text_size(px(13.0))
-                .line_height(px(20.0))
-                .text_color(ink)
-                .child(text)
-        };
-        let attempt = (h.attempt > 1).then(|| t!("attempt", n = h.attempt));
+        if h.to_session.is_some() && !matches!(h.state, State::Draft | State::Queued) {
+            actions.push(act(CardAction::Go, t!("prompt-go")).quiet());
+        }
         div()
             .id(("handoff-card", id))
-            .px(px(16.0))
             .py(px(12.0))
             .border_b_1()
             .border_color(hair(t))
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .font_family(fonts::MONO)
-                            .text_size(px(12.0))
-                            .text_color(color(c.ink_soft))
-                            .child(h.label()),
-                    )
-                    .child(plume_kit::status_text(t, h.state.name(), tone(h.state)))
-                    .children(attempt.map(|a| {
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(color(c.ink_soft))
-                            .child(a)
-                    })),
-            )
-            .child(
-                div()
-                    .mt(px(4.0))
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color(c.ink_body))
-                    .child(h.task.lines().next().unwrap_or("").to_owned()),
-            )
-            .child(
-                div()
-                    .mt(px(2.0))
-                    .text_size(px(12.0))
-                    .text_color(color(c.ink_soft))
-                    .child(route(h)),
-            )
-            // 結果是接手者的話：天藍的引文線（粉色只代表「需要你」）。
+            .child(record(
+                t,
+                &h.task,
+                h.label(),
+                plume_kit::status_text(t, h.state.name(), tone(h.state)),
+                (h.attempt > 1).then(|| t!("attempt", n = h.attempt)),
+                route(h),
+            ))
             .children(
                 h.result
                     .clone()
-                    .map(|r| quote(clip_lines(&r, 8), color(c.voice_a_sky), color(c.ink_body))),
+                    .map(|r| quote(t, clip_lines(&r, 8), c.ink_body)),
             )
-            .children(
-                h.error
-                    .clone()
-                    .map(|e| quote(e, color(c.state_error), color(c.state_error))),
-            )
+            .children(h.error.clone().map(|e| quote(t, e, c.state_error)))
             .when(!actions.is_empty(), |d| {
-                d.child(div().mt(px(10.0)).flex().gap(px(8.0)).children(actions))
+                d.child(
+                    div()
+                        .mt(px(8.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(20.0))
+                        .children(actions),
+                )
             })
     });
     div()
@@ -1005,7 +885,15 @@ pub fn render_list(
         .flex_col()
         .flex_1()
         .min_h_0()
-        .child(head)
+        .child(
+            div().flex().flex_none().pb(px(12.0)).child(
+                Button::new("handoff-new", t!("handoff-new"))
+                    .small()
+                    .glyph(Glyph::Plus)
+                    .keys("⌘⇧H")
+                    .on_click(move |_, w, cx| on_new(w, cx)),
+            ),
+        )
         .child(
             div()
                 .id("handoff-list")
@@ -1013,20 +901,15 @@ pub fn render_list(
                 .flex_col()
                 .flex_1()
                 .overflow_y_scroll()
+                .border_t_1()
+                .border_color(color(c.line_control))
                 .children(
                     runs.iter()
                         .map(|r| render_run(r, all, confirm_clean == Some(r.id), t, &on_run)),
                 )
                 .children(cards)
                 .when(empty, |d| {
-                    d.child(
-                        div()
-                            .p(px(16.0))
-                            .text_size(px(13.0))
-                            .line_height(px(20.0))
-                            .text_color(color(c.ink_soft))
-                            .child(t!("handoffs-empty-long")),
-                    )
+                    d.child(form::note(t, t!("handoffs-empty-long")).pt(px(14.0)))
                 }),
         )
         .into_any_element()

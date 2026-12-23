@@ -1,4 +1,4 @@
-//! 終端主題：與介面主題（晨 / 午後 / 夜）獨立。數值見 PROPOSAL §3.9。
+//! 終端主題：與介面主題（白天／夜）獨立，預設跟著介面。數值見 PROPOSAL §3.9。
 
 use gpui::{Hsla, Rgba};
 
@@ -6,6 +6,8 @@ use gpui::{Hsla, Rgba};
 pub struct TerminalTheme {
     pub name: &'static str,
     pub background: Hsla,
+    /// 沒有焦點、只是看著的終端用的底：隔著玻璃的紙。字色在兩種底上都讀得清楚。
+    pub glass: Hsla,
     pub foreground: Hsla,
     pub secondary: Hsla,
     /// 游標與「此刻」：沿用介面的 voice.a 藍。
@@ -78,6 +80,7 @@ impl TerminalTheme {
                 *slot = h(c);
             }
         }
+        self.glass = mix(self.background, self.foreground, 0.05);
         self.secondary = mix(self.foreground, self.background, 0.35);
         self.diff_add = mix(self.background, self.ansi[2], 0.18);
         self.diff_del = mix(self.background, self.ansi[1], 0.18);
@@ -100,18 +103,18 @@ impl TerminalTheme {
         }
     }
 
-    /// 淺色：底色就是介面卡片的顏色（面板和終端是同一張紙）。一般色在底色上
-    /// 對比至少 4.5:1；亮色稍淺、稍艷，仍然看得清楚（3:1 以上）。8 號是自動建議、
-    /// 註解常用的淡灰。
+    /// 淺色：底色就是介面的白紙。字是帶藍的墨；十四個顏色在白紙與玻璃上都至少 4.5:1，
+    /// 8 號（自動建議、註解常用的淡灰）至少 3:1。
     pub fn plume_light() -> Self {
-        let (ink, sub, faint) = (0x223349, 0x536378, 0x8593a5);
+        let (ink, sub, faint) = (0x1d2c33, 0x4f5f6b, 0x7a899d);
         Self {
             name: "Plume Light",
-            background: h(0xfdfefd),
+            background: h(0xffffff),
+            glass: h(0xe9efeb),
             foreground: h(ink),
             secondary: h(sub),
-            cursor: h(0x2a6fa8),
-            selection: h(0xd3e5f3),
+            cursor: h(0x006bca),
+            selection: h(0xcfe9f7),
             diff_add: h(0xdcf3e6),
             diff_del: h(0xfbe4e8),
             ansi: [
@@ -126,22 +129,22 @@ impl TerminalTheme {
                 h(faint),
                 h(0xc2304f),
                 h(0x167a55),
-                h(0xa56800),
-                h(0x2f74c4),
-                h(0x9d58b4),
-                h(0x0b8090),
+                h(0x975f00),
+                h(0x2c6cb7),
+                h(0x954dac),
+                h(0x0a7685),
                 h(0x101b29),
             ],
         }
     }
 
-    /// 午後：底色是午後的卡片色（象牙）。墨帶一點棕，顏色沉一點、暖一點；
-    /// 一般色在底色上至少 5.8:1，亮色至少 4.5:1，8 號淡灰 3.4:1（PRODUCT §5.2）。
+    /// 午後：象牙色的紙，墨帶一點棕，顏色沉一點、暖一點。介面不再有午後，這套配色留著給人選。
     pub fn plume_afternoon() -> Self {
         let (ink, sub, faint) = (0x3a332d, 0x6e6256, 0x968672);
         Self {
             name: "Plume Afternoon",
             background: h(0xfffdf8),
+            glass: h(0xf5eee1),
             foreground: h(ink),
             secondary: h(sub),
             cursor: h(0x2b6a93),
@@ -158,23 +161,24 @@ impl TerminalTheme {
                 h(0x1f6f6f),
                 h(sub),
                 h(faint),
-                h(0xbd4148),
-                h(0x4d7f34),
-                h(0x9e6a00),
-                h(0x3a71a6),
-                h(0x9e5a9a),
-                h(0x26817f),
+                h(0xbc4148),
+                h(0x487731),
+                h(0x936200),
+                h(0x396fa4),
+                h(0x955591),
+                h(0x237775),
                 h(0x1f1a16),
             ],
         }
     }
 
-    /// 深色：底色是夜裡的卡片色。亮色是最亮的那一組，一般色稍暗，兩組分得出來。
+    /// 深色：底色是夜裡的紙。亮色是最亮的那一組，一般色稍暗，兩組分得出來。
     pub fn plume_dark() -> Self {
         let (ink, sub, faint) = (0xe3ebf6, 0xa0b2c9, 0x687b93);
         Self {
             name: "Plume Dark",
-            background: h(0x161f2b),
+            background: h(0x10161f),
+            glass: h(0x1b2635),
             foreground: h(ink),
             secondary: h(sub),
             cursor: h(0x8fcff0),
@@ -249,7 +253,7 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-    /// 一般色與亮色在底色上都看得清楚（4.5:1），8 號淡灰至少 3:1，前景至少 7:1。
+    /// 一般色與亮色在紙上、玻璃後面都看得清楚（4.5:1），8 號淡灰至少 3:1，前景至少 7:1。
     #[test]
     fn every_theme_is_readable() {
         for t in [
@@ -257,14 +261,15 @@ mod tests {
             TerminalTheme::plume_afternoon(),
             TerminalTheme::plume_dark(),
         ] {
-            let bg = t.background;
-            assert!(contrast(t.foreground, bg) >= 7.0, "{} 前景", t.name);
-            for i in (1..=6).chain(9..=14) {
-                let r = contrast(t.ansi[i], bg);
-                assert!(r >= 4.5, "{} 的 {i} 號只有 {r:.2}", t.name);
+            for bg in [t.background, t.glass] {
+                assert!(contrast(t.foreground, bg) >= 7.0, "{} 前景", t.name);
+                for i in (1..=6).chain(9..=14) {
+                    let r = contrast(t.ansi[i], bg);
+                    assert!(r >= 4.5, "{} 的 {i} 號只有 {r:.2}", t.name);
+                }
+                let faint = contrast(t.ansi[8], bg);
+                assert!(faint >= 3.0, "{} 的 8 號只有 {faint:.2}", t.name);
             }
-            let faint = contrast(t.ansi[8], bg);
-            assert!(faint >= 3.0, "{} 的 8 號只有 {faint:.2}", t.name);
         }
     }
 }

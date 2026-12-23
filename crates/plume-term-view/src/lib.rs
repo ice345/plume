@@ -189,6 +189,8 @@ pub struct TerminalView {
     /// 行高是字級的幾倍。
     line_height_ratio: f32,
     /// 網格和面板邊緣的距離（左右、上下）。全螢幕的程式有自己的底色時，邊距延伸那個顏色。
+    /// 只是看著：底色用 [`TerminalTheme::glass`]。
+    glass: bool,
     padding: Size<Pixels>,
     scrollback: usize,
     requested: Option<GridSize>,
@@ -272,7 +274,8 @@ impl TerminalView {
             font: style.font(),
             font_size: px(style.font_size),
             line_height_ratio: style.line_height,
-            padding: size(px(12.0), px(8.0)),
+            glass: false,
+            padding: size(px(14.0), px(10.0)),
             scrollback: style.scrollback,
             requested: None,
             marked: None,
@@ -361,6 +364,23 @@ impl TerminalView {
         }
         self.send(ClientMessage::Colors(colors));
         cx.notify();
+    }
+
+    /// 只是看著（焦點在別的終端）：底色換成玻璃。
+    pub fn set_glass(&mut self, glass: bool, cx: &mut Context<Self>) {
+        if self.glass != glass {
+            self.glass = glass;
+            cx.notify();
+        }
+    }
+
+    /// 現在的底色。
+    pub fn ground(&self) -> Hsla {
+        if self.glass {
+            self.theme.glass
+        } else {
+            self.theme.background
+        }
     }
 
     fn send(&self, msg: ClientMessage) {
@@ -973,20 +993,17 @@ impl TerminalView {
             (n, None) => plume_i18n::t!("find-count", n = n),
         };
         Some(
-            div()
+            plume_kit::sheet(t)
                 .absolute()
-                .top(px(8.0))
-                .right(px(12.0))
-                .w(px(300.0))
+                .top(px(10.0))
+                .right(px(14.0))
+                .w(px(320.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .p(px(6.0))
-                .rounded(px(plume_kit::plume_theme::SHAPE.radius_control + 2.0))
-                .border_1()
-                .border_color(plume_kit::color(c.line_control))
-                .bg(plume_kit::color(c.surface_card))
-                .shadow(plume_kit::panel_shadows(t))
+                .gap(px(12.0))
+                .px(px(14.0))
+                .pt(px(6.0))
+                .pb(px(10.0))
                 .font_family(plume_kit::plume_theme::fonts::SANS)
                 // 點搜尋列不要讓終端開始選取、搶走焦點。
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -994,7 +1011,7 @@ impl TerminalView {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(12.0))
+                        .text_size(px(13.0))
                         .text_color(plume_kit::color(c.ink_soft))
                         .child(text),
                 ),
@@ -1034,7 +1051,7 @@ impl Render for TerminalView {
         div()
             .size_full()
             .relative()
-            .bg(self.theme.background)
+            .bg(self.ground())
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -1215,6 +1232,14 @@ pub struct Prepainted {
     started: Instant,
 }
 
+/// 兩個顏色是同一個 8 位元 RGB（引擎給的和主題的，經過換算後最後一位可能不同）。
+fn close(a: Hsla, b: Hsla) -> bool {
+    let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
+    [a.r - b.r, a.g - b.g, a.b - b.b]
+        .iter()
+        .all(|d| d.abs() < 0.6 / 255.0)
+}
+
 fn rgb_to_hsla(c: Rgb) -> Hsla {
     gpui::Rgba {
         r: c.r as f32 / 255.0,
@@ -1324,7 +1349,11 @@ impl Element for TerminalElement {
             let metrics = sprite::Metrics::new(view.font_size.as_f32(), scale);
             let focused = view.focus.is_focused(window);
             let mut out = Prepainted {
-                background: theme.background,
+                background: if view.glass {
+                    theme.glass
+                } else {
+                    theme.background
+                },
                 backgrounds: Vec::new(),
                 sprites: Vec::new(),
                 lines: Vec::new(),
@@ -1350,9 +1379,13 @@ impl Element for TerminalElement {
             let default_fg = colors
                 .as_ref()
                 .map_or(theme.foreground, |c| rgb_to_hsla(c.foreground));
-            let default_bg = colors
+            let mut default_bg = colors
                 .as_ref()
                 .map_or(theme.background, |c| rgb_to_hsla(c.background));
+            // 沒有焦點的終端換成玻璃的底。程式自己改了底色（OSC 11）就照它的。
+            if view.glass && close(default_bg, theme.background) {
+                default_bg = theme.glass;
+            }
             out.background = default_bg;
             let cursor_color = colors
                 .as_ref()

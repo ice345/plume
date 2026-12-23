@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*, px};
 use plume_agents::hooks::Agent;
 use plume_i18n::t;
-use plume_kit::{QuietButton, color};
+use plume_kit::{Button, color};
 
 use crate::setup::{CliLink, Setup};
 
@@ -143,8 +143,8 @@ fn status(t: &plume_kit::plume_theme::UiTokens, s: String, tone: Tone) -> AnyEle
     let c = t.color;
     div()
         .min_w_0()
-        .text_size(px(11.5))
-        .line_height(px(17.0))
+        .text_size(px(13.0))
+        .line_height(px(20.0))
         .text_color(color(match tone {
             Tone::Soft => c.ink_soft,
             Tone::Good => c.voice_a,
@@ -163,7 +163,7 @@ enum Tone {
 
 /// 複製一段字的按鈕。
 fn copy_button(id: impl Into<SharedString>, text: String) -> AnyElement {
-    QuietButton::new(id.into(), t!("copy"))
+    Button::new(id.into(), t!("copy"))
         .small()
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
         .into_any_element()
@@ -177,12 +177,12 @@ pub fn agent_parts<V: SetupHost>(
     let t = plume_kit::tokens(cx);
     let agent = a.agent;
     let button = |label: String, cx: &mut Context<V>| {
-        QuietButton::new(
+        Button::new(
             SharedString::from(format!("integrate-{}", a.command)),
             label,
         )
-        .primary()
         .small()
+        .glyph(plume_kit::Glyph::Plus)
         .disabled(this.state_ref().busy)
         .on_click(cx.listener(move |s, _, _, cx| integrate(s, agent, cx)))
         .into_any_element()
@@ -249,15 +249,15 @@ pub fn cli_parts<V: SetupHost>(this: &V, setup: &Setup, cx: &mut Context<V>) -> 
             Parts {
                 state: status(t, t!("cli-only-inside"), Tone::Soft),
                 action: Some(
-                    QuietButton::new(
+                    Button::new(
                         "link-cli",
                         t!(
                             "cli-link-to",
                             path = crate::workbench::tilde(p.parent().unwrap_or(p))
                         ),
                     )
-                    .primary()
                     .small()
+                    .glyph(plume_kit::Glyph::Plus)
                     .disabled(this.state_ref().busy)
                     .on_click(cx.listener(move |s, _, _, cx| link(s, target.clone(), cx)))
                     .into_any_element(),
