@@ -71,6 +71,8 @@ impl State {
                 ))
             } else if status.state == AgentState::Blocked {
                 Some(t!("d-skip-blocked"))
+            } else if e.typing() {
+                Some(t!("d-skip-typing"))
             } else {
                 None
             };

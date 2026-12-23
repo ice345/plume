@@ -30,6 +30,7 @@ const SCENES: &[&str] = &[
     "changes",
     "diff",
     "handoffs",
+    "adopt",
     "narrow",
     "en",
     "sheet",
@@ -190,6 +191,14 @@ fn one_scene() {
             s.act(|wb, _, cx| wb.open_change(0, cx));
         }
         "handoffs" => handoffs(&mut s),
+        "adopt" => {
+            let from = s.ids[0];
+            s.act(move |wb, _, cx| {
+                wb.runs.insert(2, run(from));
+                wb.confirm = Some(crate::handoffs::Confirm::Adopt(2, 0));
+                wb.toggle_side(Side::Handoffs, cx);
+            })
+        }
         "sheet" => s.act(|wb, w, cx| wb.open_sheet(crate::handoffs::Prefill::review(), w, cx)),
         "parallel" => s.act(|wb, w, cx| wb.open_sheet(crate::handoffs::Prefill::parallel(), w, cx)),
         "tutti" => s.act(|wb, w, cx| wb.open_tutti(w, cx)),
@@ -499,6 +508,30 @@ fn handoffs(s: &mut Stage) {
         println!("{r:?}");
     }
     s.act(|wb, _, cx| wb.toggle_side(Side::Handoffs, cx));
+}
+
+/// 做完的並行執行，正要採用第一個。
+fn run(from: u64) -> plume_handoff::Run {
+    serde_json::from_value(serde_json::json!({
+        "id": 2,
+        "from": {"session": from},
+        "task": "登入頁照錯誤顯示不同的說明",
+        "root": std::env::current_dir().unwrap().join("home/Code/aurora"),
+        "base": "1a2b3c4d5e",
+        "lanes": [
+            {"name": "claude", "agent": "claude", "handoff": 5, "worktree": "/w/a",
+             "branch": "plume/p-2-claude", "state": "done",
+             "stat": {"files": 4, "insertions": 61, "deletions": 18},
+             "tests": {"passed": 24, "total": 24}, "took": 372000},
+            {"name": "codex", "agent": "codex", "handoff": 6, "worktree": "/w/b",
+             "branch": "plume/p-2-codex", "state": "done",
+             "stat": {"files": 2, "insertions": 35, "deletions": 9},
+             "tests": {"passed": 23, "total": 24}, "took": 251000}
+        ],
+        "created": 0,
+        "updated": 0
+    }))
+    .unwrap()
 }
 
 fn settings(out: &Path, config: plume_config::Config, cat: &str) {

@@ -7,7 +7,8 @@
 //! Failed / Cancelled ─重試→ Queued（同一張單，attempt + 1）
 //! ```
 //!
-//! - **去重**：同一個交出者、同一個基準提交已經有排隊中、已送出或進行中的交接時，不送第二張。
+//! - **去重**：同一個交出者、同一個基準提交，把同一件事交給同一個接手者，已經有排隊中、已送出或
+//!   進行中的時候，不送第二張。換一個接手者、換一件事都是另一張。
 //! - **結果**：接手者完成時，它最後的回覆（hook 的 `last_assistant_message`）寫回交接單。
 //! - **權限**：唯讀交接在全文裡寫明不要修改檔案；交給新代理時，plumed 用代理的唯讀模式啟動它。
 
@@ -107,6 +108,31 @@ impl State {
     }
 }
 
+/// 排隊中的交接在等什麼。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hold {
+    /// 接手者還在做別的事。
+    Busy,
+    /// 接手者在等你回答。
+    Blocked,
+    /// 你正在接手者那裡打字：現在貼上會和打到一半的字黏在一起。
+    Typing,
+    /// 前一張交接還沒做完。
+    Earlier,
+}
+
+impl Hold {
+    pub fn text(self) -> String {
+        match self {
+            Hold::Busy => t!("hold-busy"),
+            Hold::Blocked => t!("hold-blocked"),
+            Hold::Typing => t!("hold-typing"),
+            Hold::Earlier => t!("hold-earlier"),
+        }
+    }
+}
+
 /// 建立交接單時給的。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
@@ -196,6 +222,9 @@ pub struct Handoff {
     #[serde(default)]
     pub permission: Permission,
     pub state: State,
+    /// 還在排隊的原因（還沒看過接手者時沒有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
     /// 接手者最後的回覆。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
@@ -311,6 +340,7 @@ impl Handoff {
             } else {
                 State::Queued
             },
+            hold: None,
             result: None,
             error: None,
             attempt: 1,
@@ -329,7 +359,7 @@ impl Handoff {
         self.worktree.as_ref().and_then(|w| w.head.as_deref())
     }
 
-    /// 和這張重複的、還在進行的交接（同一個交出者、同一個基準提交）。
+    /// 和這張重複的、還在進行的交接（同一個交出者、同一個基準提交，同一件事交給同一個接手者）。
     /// 並行執行的 lane 本來就是同一件事交給幾個代理，不算。
     pub fn duplicate<'a>(&self, others: impl IntoIterator<Item = &'a Handoff>) -> Option<Id> {
         if self.run.is_some() {
@@ -342,6 +372,10 @@ impl Handoff {
                     && o.run.is_none()
                     && o.state.active()
                     && o.from.session == self.from.session
+                    && o.to == self.to
+                    && o.task == self.task
+                    && o.acceptance == self.acceptance
+                    && o.permission == self.permission
                     && o.head() == self.head()
             })
             .map(|o| o.id)
@@ -380,6 +414,7 @@ impl Handoff {
             return Err(self.refuse("h-act-cancel"));
         }
         self.state = State::Cancelled;
+        self.hold = None;
         self.updated = now;
         Ok(())
     }
@@ -390,10 +425,21 @@ impl Handoff {
             return Err(self.refuse("h-act-send"));
         }
         self.state = State::Sent;
+        self.hold = None;
         self.to_session = Some(session);
         self.sent_at = Some(now);
         self.updated = now;
         Ok(())
+    }
+
+    /// 還不能送：記下在等什麼。回傳有沒有變。
+    pub fn wait_for(&mut self, hold: Hold, now: u64) -> bool {
+        if self.state != State::Queued || self.hold == Some(hold) {
+            return false;
+        }
+        self.hold = Some(hold);
+        self.updated = now;
+        true
     }
 
     /// 送不出去、接手的終端結束了。已經結束的交接不變。
@@ -402,6 +448,7 @@ impl Handoff {
             return false;
         }
         self.state = State::Failed;
+        self.hold = None;
         self.error = Some(error.into());
         self.updated = now;
         true

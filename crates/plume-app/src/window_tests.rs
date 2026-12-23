@@ -297,6 +297,10 @@ window_test! {
     fn clicks_on_a_sheet_stay_on_the_sheet(cx) {
         let (mut rig, cx) = open(cx, &[Some("cat > a"), Some("cat > b")]);
         let ids = rig.ids();
+        let outside = |cx: &mut VisualTestContext| {
+            cx.simulate_click(gpui::point(px(40.0), px(500.0)), Modifiers::default());
+            settle(cx);
+        };
         for (keys, open_it) in [("cmd-shift-h", true), ("cmd-k", false)] {
             press(cx, keys);
             let fields_ids: Vec<u64> = rig.wb.read_with(cx, |b, cx| match (&b.sheet, &b.palette) {
@@ -313,10 +317,14 @@ window_test! {
             settle(cx);
             assert_eq!((got("a").as_str(), got("b").as_str()), ("", ""));
             assert_eq!(rig.sheet_open(cx), open_it);
-            // 點在外面：關掉，那一下不算點終端。
-            cx.simulate_click(gpui::point(px(40.0), px(500.0)), Modifiers::default());
-            settle(cx);
-            assert!(!rig.sheet_open(cx));
+            // 點在外面：打過字的交接單留著（字不會不見），清空了才關；那一下不算點終端。
+            outside(cx);
+            assert_eq!(rig.sheet_open(cx), open_it);
+            if open_it {
+                press(cx, "backspace backspace");
+                outside(cx);
+                assert!(!rig.sheet_open(cx));
+            }
             if rig.palette_open(cx) {
                 press(cx, "escape");
             }
@@ -550,5 +558,192 @@ window_test! {
         settle(cx);
         assert!(cx.debug_bounds("past-0").is_none());
         assert_eq!(rig.wb.read_with(cx, |b, _| b.past.len()), 0);
+    }
+}
+
+window_test! {
+    /// ⌘↵ 從等最久的開始，再按去下一個，繞一圈回來；一個都沒回答也看得到每一個。
+    fn cmd_enter_goes_round_everyone_waiting(cx) {
+        let (mut rig, cx) = open(cx, &[Some("cat > a"), Some("cat > b"), Some("cat > c")]);
+        let ids = rig.ids();
+        rig.agent(cx, ids[0], "claude", AgentState::Working);
+        rig.report(cx, ids[2], permission("first"));
+        rig.report(cx, ids[1], permission("second"));
+        for expected in [ids[2], ids[1], ids[2]] {
+            press(cx, "cmd-enter");
+            assert_eq!(rig.focused(cx), Some(expected));
+        }
+        assert_eq!((got("b").as_str(), got("c").as_str()), ("", ""));
+    }
+}
+
+window_test! {
+    /// ⌘Q：還有代理在做事時先說，可以改成收起來；沒有人在做事就直接結束。
+    fn quitting_while_agents_work_asks_first(cx) {
+        let (mut rig, cx) = open(cx, &[Some("cat > a"), Some("exec sleep 600")]);
+        let ids = rig.ids();
+        rig.wait_for_program("sleep");
+        let away = || PUT_AWAY.load(std::sync::atomic::Ordering::Relaxed);
+        // 一般的程式在 plumed 裡繼續跑，也沒有要通知的事：不問。
+        cx.update(|_, cx| quit(cx));
+        settle(cx);
+        assert!(!cx.has_pending_prompt());
+        rig.agent(cx, ids[0], "claude", AgentState::Working);
+        cx.update(|_, cx| quit(cx));
+        settle(cx);
+        let (title, _) = cx.pending_prompt().expect("no question");
+        assert!(title.contains("1 個代理"), "{title}");
+        cx.simulate_prompt_answer("取消");
+        settle(cx);
+        assert_eq!(away(), 0);
+        cx.update(|_, cx| quit(cx));
+        settle(cx);
+        cx.simulate_prompt_answer("收起 Plume");
+        settle(cx);
+        assert_eq!(away(), 1);
+        assert_eq!(rig.ids(), ids);
+    }
+}
+
+window_test! {
+    /// 交給新的代理：它的終端開在交出者的分頁裡；你在別的分頁做事，畫面與鍵盤都不動。
+    fn a_new_receiver_opens_beside_the_sender(cx) {
+        let (mut rig, cx) = open(cx, &[Some("cat > a"), None]);
+        let ids = rig.ids();
+        rig.agent(cx, ids[0], "claude", AgentState::Working);
+        rig.wb.update_in(cx, |b, w, cx| {
+            let i = b.pane_of(ids[1], cx).unwrap();
+            b.focus_pane(i, w, cx);
+            b.move_to_new_tab(&MoveToNewTab, w, cx);
+        });
+        settle(cx);
+        rig.ctl
+            .call(Request::Handoff(
+                serde_json::from_value(serde_json::json!({
+                    "from": ids[0],
+                    "to": {"kind": "new", "agent": "codex"},
+                    "task": "審閱",
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        for _ in 0..50 {
+            settle(cx);
+            if rig.wb.read_with(cx, |b, _| b.panes.len()) == 3 {
+                break;
+            }
+        }
+        let new = *rig.ids().iter().find(|i| !ids.contains(i)).unwrap();
+        rig.wb.read_with(cx, |b, _| {
+            assert_eq!(b.tabs.len(), 2);
+            assert_eq!(b.tabs[0].sessions(), [ids[0], new]);
+            assert_eq!(b.tabs[1].sessions(), [ids[1]]);
+            assert_eq!(b.tab, 1);
+        });
+        assert_eq!(rig.focused(cx), Some(ids[1]));
+    }
+}
+
+window_test! {
+    /// 這台電腦上沒裝的代理：標出來，選了送不出去，也不會開出一個什麼都沒有的終端。
+    fn an_agent_that_is_not_installed_cannot_be_picked(cx) {
+        let (mut rig, cx) = open(cx, &[Some("cat > a")]);
+        let ids = rig.ids();
+        rig.agent(cx, ids[0], "claude", AgentState::Idle);
+        let sheet = |rig: &Rig, cx: &mut VisualTestContext| {
+            rig.wb.read_with(cx, |b, _| b.sheet.as_ref().unwrap().0.clone())
+        };
+        press(cx, "cmd-shift-h");
+        sheet(&rig, cx).update(cx, |s, cx| s.set_missing(vec!["claude", "codex"], cx));
+        cx.simulate_input("review");
+        press(cx, "cmd-enter");
+        assert!(rig.sheet_open(cx));
+        press(cx, "escape");
+        assert!(!rig.sheet_open(cx));
+        // 並行執行：沒裝的先不選，剩下的照樣能開始。
+        cx.dispatch_action(StartParallel);
+        settle(cx);
+        let s = sheet(&rig, cx);
+        s.update(cx, |s, cx| s.set_missing(vec!["codex"], cx));
+        let agents = s.read_with(cx, |s, cx| s.run_spec(cx).map(|r| r.agents));
+        assert_eq!(agents, Some(vec!["claude".to_owned()]));
+        assert_eq!(rig.ids(), ids);
+    }
+}
+
+window_test! {
+    /// 採用先問：第一下只說會改哪裡，「算了」什麼都沒做。等著送的與還沒開始的可以取消。
+    fn adopting_a_lane_asks_first(cx) {
+        use crate::handoffs::{Confirm, RunCardAction};
+        let (mut rig, cx) = open(cx, &[Some("cat > a")]);
+        let ids = rig.ids();
+        let run: plume_handoff::Run = serde_json::from_value(serde_json::json!({
+            "id": 7,
+            "from": {"session": ids[0]},
+            "task": "實作分頁 API",
+            "root": "/r",
+            "base": "1a2b3c4d5e",
+            "lanes": [
+                {"name": "claude", "agent": "claude", "handoff": 5, "worktree": "/w/a",
+                 "branch": "plume/p-7-claude", "state": "done",
+                 "stat": {"files": 2, "insertions": 13, "deletions": 3}},
+                {"name": "codex", "agent": "codex", "handoff": 6, "worktree": "/w/b",
+                 "branch": "plume/p-7-codex", "state": "done"}
+            ],
+            "created": 0,
+            "updated": 0
+        }))
+        .unwrap();
+        rig.wb.update(cx, |b, cx| {
+            b.runs.insert(7, run);
+            b.toggle_side(Side::Handoffs, cx);
+        });
+        settle(cx);
+        let act = |cx: &mut VisualTestContext, a: RunCardAction| {
+            rig.wb.update_in(cx, |b, w, cx| b.run_action(7, a, w, cx));
+            settle(cx);
+            rig.wb.read_with(cx, |b, _| (b.confirm, b.runs[&7].adopted))
+        };
+        assert_eq!(act(cx, RunCardAction::Adopt(0)), (Some(Confirm::Adopt(7, 0)), None));
+        // 改問另一件事：一次只問一件。
+        assert_eq!(act(cx, RunCardAction::Clean), (Some(Confirm::Clean(7)), None));
+        assert_eq!(act(cx, RunCardAction::Never), (None, None));
+    }
+}
+
+window_test! {
+    /// ⌘O 打開的資料夾：眼前是還沒用過的終端就換掉它，用過的留著、開在新分頁。
+    /// 命令面板打終端在的資料夾，就去那個終端。
+    fn a_project_opens_in_its_own_tab(cx) {
+        let (mut rig, cx) = open(cx, &[Some("cat > a"), None]);
+        let ids = rig.ids();
+        for d in ["alpha", "beta"] {
+            std::fs::create_dir(dir().join(d)).unwrap();
+        }
+        let to = |rig: &Rig, cx: &mut VisualTestContext, d: &str| {
+            let d = dir().join(d);
+            rig.wb.update_in(cx, |b, w, cx| b.open_folder(d, w, cx));
+            settle(cx);
+        };
+        // 眼前是用過的（腳本開的）：留著。
+        to(&rig, cx, "alpha");
+        assert_eq!(rig.ids().len(), 3);
+        let alpha = rig.focused(cx).unwrap();
+        assert!(!ids.contains(&alpha));
+        // alpha 的終端還沒用過：打開 beta 就換掉它。
+        to(&rig, cx, "beta");
+        let now = rig.ids();
+        assert!(now.len() == 3 && !now.contains(&alpha), "{now:?}");
+        let beta = rig.focused(cx).unwrap();
+        let Response::Sessions { sessions } = rig.ctl.call(Request::List).unwrap() else {
+            panic!()
+        };
+        let at = sessions.iter().find(|s| s.id == beta).unwrap();
+        assert_eq!(at.cwd.as_deref(), Some(dir().join("beta").as_path()));
+
+        press(cx, "cmd-k");
+        cx.simulate_input("work");
+        press(cx, "enter");
+        assert_eq!(rig.focused(cx), Some(ids[0]));
     }
 }

@@ -270,7 +270,12 @@ impl Render for Tutti {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
             .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(TuttiEvent::Dismiss)))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(TuttiEvent::Dismiss)))
+            // 打過字就不因為點到外面而關掉。
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.text.read(cx).text().is_empty() {
+                    cx.emit(TuttiEvent::Dismiss)
+                }
+            }))
             .child(title(t, t!("tutti-title"), t!("tutti-subtitle")))
             .child(Sheet::row(
                 t,

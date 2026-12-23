@@ -8,7 +8,7 @@
 //! - `log`：不送，寫進 log（測試、量測用）。
 //! - `off`：都不送（徽章也不顯示）。
 //!
-//! 橫幅：在打包好的 Plume.app 裡用通知中心（UNUserNotificationCenter；點了回到 Plume，
+//! 橫幅：在打包好的 Plume.app 裡用通知中心（UNUserNotificationCenter；點了回到那個終端，
 //! 「系統設定 → 通知」裡是 Plume 自己的一項）。第一次啟動時問一次權限。從終端機直接跑的開發版
 //! 沒有 bundle，通知中心不能用，改用 `osascript` 的 `display notification`（記在「工序指令編寫程式」
 //! 名下，點了不會回到 Plume）。
@@ -44,6 +44,16 @@ pub fn init(mode: Mode) {
     let _ = mode;
 }
 
+/// 點了通知：要去的終端（會話 ID）。整個程序只有一個通道，第一次叫的拿走；沒有通知中心時是 None。
+pub fn clicks(mode: Mode) -> Option<async_channel::Receiver<u64>> {
+    #[cfg(target_os = "macos")]
+    if mode == Mode::Banner && center::available() {
+        return center::clicks();
+    }
+    let _ = mode;
+    None
+}
+
 /// 送出一則通知。`urgent` 的（等你）也讓 Dock 圖示跳一下。
 /// `away`：Plume 不在前景。在前景時不送（側欄與視窗底部就看得到）；log 模式照樣記下，量測用。
 pub fn post(mode: Mode, n: &Notice, away: bool) {
@@ -72,7 +82,7 @@ pub fn post(mode: Mode, n: &Notice, away: bool) {
             if n.urgent {
                 bounce();
             }
-            banner(&n.title, &n.body);
+            banner(n);
         }
     }
 }
@@ -98,9 +108,10 @@ fn bounce() {
 }
 
 #[cfg(target_os = "macos")]
-fn banner(title: &str, body: &str) {
+fn banner(n: &Notice) {
+    let (title, body) = (n.title.as_str(), n.body.as_str());
     if center::available() {
-        center::post(title, body);
+        center::post(title, body, n.session);
         return;
     }
     // 文字經 argv 傳給腳本：不必跳脫，內容也不會被當成 AppleScript 執行。
@@ -130,9 +141,9 @@ fn banner(title: &str, body: &str) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn banner(title: &str, _body: &str) {
+fn banner(n: &Notice) {
     // Windows 的 Toast 在 Windows 階段做。
-    log::info!("通知：{title}");
+    log::info!("通知：{}", n.title);
 }
 
 #[cfg(target_os = "macos")]
@@ -167,13 +178,73 @@ mod center {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use block2::RcBlock;
-    use objc2::runtime::Bool;
+    use block2::{DynBlock, RcBlock};
+    use objc2::rc::Retained;
+    use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{AnyThread, define_class, msg_send};
     use objc2_foundation::{NSBundle, NSError, NSString};
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
-        UNUserNotificationCenter,
+        UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
+
+    /// 點通知要去的終端送到這裡（系統不保證在哪個執行緒叫我們）。
+    static CLICKS: OnceLock<async_channel::Sender<u64>> = OnceLock::new();
+
+    define_class!(
+        // SAFETY: NSObject 沒有子類別的特別要求；Delegate 沒有實作 Drop。
+        #[unsafe(super(NSObject))]
+        #[name = "PlumeNotificationDelegate"]
+        struct Delegate;
+
+        unsafe impl NSObjectProtocol for Delegate {}
+
+        unsafe impl UNUserNotificationCenterDelegate for Delegate {
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn clicked(
+                &self,
+                _center: &UNUserNotificationCenter,
+                response: &UNNotificationResponse,
+                done: &DynBlock<dyn Fn()>,
+            ) {
+                let id = response.notification().request().identifier().to_string();
+                if let (Some(tx), Some(session)) = (CLICKS.get(), session_in(&id)) {
+                    let _ = tx.try_send(session);
+                }
+                done.call(());
+            }
+        }
+    );
+
+    impl Delegate {
+        fn new() -> Retained<Self> {
+            let this = Self::alloc().set_ivars(());
+            // SAFETY：NSObject 的 init。
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    pub fn clicks() -> Option<async_channel::Receiver<u64>> {
+        let (tx, rx) = async_channel::bounded(16);
+        CLICKS.set(tx).ok()?;
+        let delegate = Delegate::new();
+        UNUserNotificationCenter::currentNotificationCenter()
+            .setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        // 通知中心不持有它的 delegate：留到程序結束。
+        std::mem::forget(delegate);
+        Some(rx)
+    }
+
+    /// 通知的編號：這次執行、第幾則、哪個終端。
+    fn id_of(n: u64, session: u64) -> String {
+        format!("plume-{}-{n}-{session}", std::process::id())
+    }
+
+    /// 編號裡的終端；上一次執行送的不算（那時的會話可能已經是別的）。
+    fn session_in(id: &str) -> Option<u64> {
+        let rest = id.strip_prefix(&format!("plume-{}-", std::process::id()))?;
+        rest.split_once('-')?.1.parse().ok()
+    }
 
     pub fn available() -> bool {
         static OK: OnceLock<bool> = OnceLock::new();
@@ -202,18 +273,14 @@ mod center {
         );
     }
 
-    pub fn post(title: &str, body: &str) {
+    pub fn post(title: &str, body: &str, session: u64) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         if !body.is_empty() {
             content.setBody(&NSString::from_str(body));
         }
-        let id = format!(
-            "plume-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
+        let id = id_of(NEXT.fetch_add(1, Ordering::Relaxed), session);
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&id),
             &content,
@@ -228,5 +295,21 @@ mod center {
         });
         UNUserNotificationCenter::currentNotificationCenter()
             .addNotificationRequest_withCompletionHandler(&request, Some(&done));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// 編號來回一樣；別次執行送的不算。做一個 delegate：系統會核對方法的簽名。
+        #[test]
+        fn a_click_knows_its_terminal() {
+            assert_eq!(session_in(&id_of(3, 42)), Some(42));
+            assert_eq!(session_in("plume-0-3-42"), None);
+            assert_eq!(session_in("other"), None);
+            let d = Delegate::new();
+            let _: &ProtocolObject<dyn UNUserNotificationCenterDelegate> =
+                ProtocolObject::from_ref(&*d);
+        }
     }
 }

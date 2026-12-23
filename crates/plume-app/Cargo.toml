@@ -45,7 +45,7 @@ gpui_platform_apple.workspace = true
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSBundle", "NSError", "NSData", "NSAttributedString", "NSDictionary", "NSGeometry", "NSObject", "NSArray", "NSUserDefaults", "NSLocale"] }
 # 通知中心（打包成 .app 時；點通知回到 Plume）。
-objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger"] }
 block2 = "0.6"
 # NSWorkspace：系統的「減少動態效果」。
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace", "NSAccessibility", "NSFont", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSMenu", "NSMenuItem", "NSImage", "NSColor", "NSAttributedString", "NSButton", "NSControl", "NSView", "NSCell", "NSButtonCell"] }

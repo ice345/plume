@@ -1,9 +1,11 @@
 //! 交接（M4-03）：開單、去重、等接手者空下來再送、依接手者的狀態推進、寫回結果、存檔。
 //!
 //! - 交給開著的終端：接手的代理空閒、做完或出錯（停在輸入框）時，把全文用 bracketed paste
-//!   貼進它的輸入框，再按 Enter。它在忙（執行中、等你）或已經在接另一張交接時繼續排隊。
+//!   貼進它的輸入框，再按 Enter。它在忙（執行中、等你）、已經在接另一張交接、或你正在那裡打字時
+//!   繼續排隊，交接單上寫著在等什麼（[`Hold`]）。
 //! - 交給新代理：在交出者的工作目錄開一個終端，用檢測清單的 `start`（唯讀時加上 `readonly`）
-//!   經登入 shell 啟動它（代理結束後回到 shell），全文是第一個指示。
+//!   經登入 shell 啟動它（代理結束後回到 shell），全文是第一個指示。過了一陣子那裡還是只有 shell
+//!   （沒裝）就失敗。
 //! - 接手者的狀態（仲裁後）推進交接單：開始工作 → 進行中；完成 → 完成，它最後的回覆
 //!   （Stop hook 的 `last_assistant_message`）是結果；出錯、被中斷、結束 → 失敗。
 //!   代理上報的「空閒」不算中斷（Codex 的 SessionStart 在第一個指示之後才到）；只看得到畫面
@@ -17,11 +19,13 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use plume_agents::{AgentState, AgentStatus, Source};
-use plume_handoff::{DiffMode, Handoff, Permission, Seen, Sender, Spec, State as Step, Target};
+use plume_handoff::{
+    DiffMode, Handoff, Hold, Permission, Seen, Sender, Spec, State as Step, Target,
+};
 use plume_i18n::t;
 use plume_ipc::{Event, HandoffAction, Response, SpawnRequest};
 
-use super::{Entry, SHELLS, State, now_ms, sh_quote};
+use super::{Entry, OpenedFor, SHELLS, State, now_ms, sh_quote};
 
 /// 貼上全文到按 Enter 之間等多久（代理的輸入框要先收完貼上的內容）。
 pub(super) const SUBMIT_DELAY: Duration = Duration::from_millis(300);
@@ -420,8 +424,14 @@ impl State {
         if status.agent.is_none() {
             bail!(t!("d-receiver-no-agent", id = session));
         }
-        if matches!(status.state, AgentState::Working | AgentState::Blocked) {
-            return Ok(());
+        let wait = |hold: Hold| {
+            self.update_handoff(h.id, |x| x.wait_for(hold, now_ms()));
+            Ok(())
+        };
+        match status.state {
+            AgentState::Working => return wait(Hold::Busy),
+            AgentState::Blocked => return wait(Hold::Blocked),
+            _ => {}
         }
         // 一次只接一張：前一張還沒結束就等。
         let busy = self.handoffs.lock().unwrap().map.values().any(|o| {
@@ -430,7 +440,11 @@ impl State {
                 && matches!(o.state, Step::Sent | Step::Running)
         });
         if busy {
-            return Ok(());
+            return wait(Hold::Earlier);
+        }
+        // 你在那裡打到一半：貼上會和它黏在一起送出去。
+        if e.typing() {
+            return wait(Hold::Typing);
         }
         let text = h.prompt(self.handoff_diff(h).as_deref());
         // 先記成已送出（之後的狀態才算數），再貼上；這之間被取消就不送。
@@ -489,7 +503,7 @@ impl State {
         {
             return Ok(());
         }
-        let session = self.spawn(SpawnRequest {
+        let req = SpawnRequest {
             args: vec![
                 "-l".into(),
                 "-c".into(),
@@ -500,7 +514,14 @@ impl State {
             cols: size.map_or(100, |s| s.cols),
             rows: size.map_or(30, |s| s.rows),
             ..Default::default()
-        })?;
+        };
+        let session = self.spawn_for(
+            req,
+            Some(OpenedFor {
+                from: h.from.session,
+                run: h.run.as_ref().map(|r| r.id),
+            }),
+        )?;
         self.audit_handoff(h, session);
         self.update_handoff(h.id, |x| x.sent(session, now_ms()).is_ok());
         Ok(())
@@ -543,6 +564,38 @@ impl State {
         };
         for h in changed {
             self.announce(&h);
+        }
+    }
+
+    /// 送給新代理的交接，過了一陣子終端裡只有 shell：代理沒有啟動起來（沒裝、一開就結束了）。
+    pub(super) fn fail_unstarted(&self) {
+        let sent: Vec<(u64, u64, String)> = {
+            let now = now_ms();
+            let book = self.handoffs.lock().unwrap();
+            book.map
+                .values()
+                .filter(|h| h.state == Step::Sent)
+                .filter(|h| {
+                    h.sent_at
+                        .is_some_and(|t| now.saturating_sub(t) >= self.stall.as_millis() as u64)
+                })
+                .filter_map(|h| match &h.to {
+                    Target::New { agent } => Some((h.id, h.to_session?, agent.clone())),
+                    Target::Terminal { .. } => None,
+                })
+                .collect()
+        };
+        for (id, session, agent) in sent {
+            let Ok(e) = self.entry(session) else { continue };
+            let st = e.session.status();
+            let shell = st.pid.is_some() && st.foreground == st.pid;
+            let known = e.agent.lock().unwrap().arbiter.status().agent.is_some();
+            if shell && !known {
+                self.update_handoff(id, |h| {
+                    h.state == Step::Sent
+                        && h.fail(t!("d-agent-not-started", agent = agent), now_ms())
+                });
+            }
         }
     }
 

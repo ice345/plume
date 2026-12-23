@@ -143,6 +143,8 @@ pub(super) enum Strip {
     Config(SharedString),
     /// 焦點的終端還沒用過，有做過的事可以接著做。
     Continue,
+    /// 在跑的 plumed 是別的版本：更新之後重新啟動它才會用新的。
+    OtherVersion(SharedString),
     Quiet,
 }
 
@@ -158,6 +160,7 @@ pub(super) struct StripFacts {
     pub note: Option<(SharedString, bool)>,
     pub config: Option<SharedString>,
     pub past: bool,
+    pub other_version: Option<SharedString>,
 }
 
 pub(super) fn strip(f: StripFacts) -> Strip {
@@ -181,6 +184,8 @@ pub(super) fn strip(f: StripFacts) -> Strip {
         Strip::Config(c)
     } else if f.past {
         Strip::Continue
+    } else if let Some(v) = f.other_version {
+        Strip::OtherVersion(v)
     } else {
         Strip::Quiet
     }
@@ -201,7 +206,14 @@ impl Workbench {
             .handoffs
             .values()
             .rev()
-            .find(|h| h.to_session == Some(s) && h.state.active())
+            // 還在排隊的它還沒收到：手上做的是別的事。
+            .find(|h| {
+                h.to_session == Some(s)
+                    && matches!(
+                        h.state,
+                        plume_handoff::State::Sent | plume_handoff::State::Running
+                    )
+            })
             .map(|h| h.task.as_str());
         let folder = self.place_of(Some(s)).0;
         Name {
@@ -405,6 +417,14 @@ impl Workbench {
         groups.sort_by_key(|(k, _)| k.is_none());
         div()
             .id("side")
+            // 把資料夾拖進側欄：在新分頁打開它。
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    for dir in paths.paths().iter().filter(|p| p.is_dir()) {
+                        this.open_folder(dir.clone(), window, cx);
+                    }
+                }),
+            )
             .flex()
             .flex_col()
             .flex_none()
@@ -632,7 +652,7 @@ impl Workbench {
             let request = (a.answerable() && shown.as_ref().is_some_and(|p| p.whole))
                 .then(|| a.request.clone())
                 .flatten();
-            let busy = request.is_some() && self.answering == request;
+            let busy = request.as_ref().is_some_and(|r| self.answering.contains(r));
             let cut = shown.as_ref().is_some_and(|p| !p.whole);
             let group = SharedString::from(format!("waiting-{session}"));
             div()
@@ -1171,7 +1191,8 @@ impl Workbench {
                 crate::handoffs::render_list(
                     &list,
                     &runs,
-                    self.confirm_clean,
+                    self.confirm,
+                    &|s| self.pane_of(s, cx).map(|i| self.party_label(i, cx)),
                     t,
                     std::rc::Rc::new(move |window, cx| {
                         wb_new
@@ -1260,6 +1281,13 @@ impl Workbench {
             note: self.prompt_note.as_ref().map(|(n, _, e)| (n.clone(), *e)),
             config: self.config_note.clone(),
             past: self.past_fit(self.focused, cx).is_some(),
+            #[cfg(unix)]
+            other_version: match &self.spawner.backend {
+                super::Backend::Daemon(r) => r.other_version().map(Into::into),
+                super::Backend::Local(_) => None,
+            },
+            #[cfg(not(unix))]
+            other_version: None,
         }
     }
 
@@ -1305,9 +1333,28 @@ impl Workbench {
                     act("strip-restart", t!("strip-restart")).on_click(cx.listener(
                         move |this, _, window, cx| {
                             #[cfg(unix)]
-                            this.restart_old_daemon(pid, window, cx);
+                            this.ask_restart_daemon(pid, window, cx);
                             #[cfg(not(unix))]
                             let _ = (this, window, cx, pid);
+                        },
+                    )),
+                ),
+            ),
+            Strip::OtherVersion(v) => (
+                say(
+                    t!("status-daemon-version", version = v.to_string()).into(),
+                    false,
+                ),
+                Some(
+                    act("strip-restart", t!("strip-restart")).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            #[cfg(unix)]
+                            if let super::Backend::Daemon(r) = &this.spawner.backend {
+                                let pid = r.daemon_pid();
+                                this.ask_restart_daemon(pid, window, cx);
+                            }
+                            #[cfg(not(unix))]
+                            let _ = (this, window, cx);
                         },
                     )),
                 ),
@@ -1523,6 +1570,7 @@ mod tests {
             note: Some(("failed".into(), true)),
             config: s("typo"),
             past: true,
+            other_version: s("0.0.9"),
         };
         assert_eq!(strip(f.clone()), Strip::Lost(None));
         f.lost = false;
@@ -1541,6 +1589,9 @@ mod tests {
         assert_eq!(strip(f.clone()), Strip::Config("typo".into()));
         f.config = None;
         assert_eq!(strip(f.clone()), Strip::Continue);
+        f.past = false;
+        assert_eq!(strip(f.clone()), Strip::OtherVersion("0.0.9".into()));
+        f.other_version = None;
         f.past = false;
         assert_eq!(strip(f), Strip::Quiet);
     }

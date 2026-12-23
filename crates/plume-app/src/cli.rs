@@ -95,6 +95,7 @@ plume — 終端工作台
   plume parallel ls | show p-N [--json]       列出並行執行、看一次的比較
   plume parallel adopt p-N LANE               採用一個（1、2… 或代理名稱）：把它相對基準提交的變更套到原本的
                                               工作目錄（套不上就什麼都不改）
+  plume parallel adopt p-N --undo             把剛採用的變更拿掉，回到採用之前（worktree 還沒清掉時）
   plume parallel clean p-N [--force]          拿掉這次的 worktree 與分支（還沒採用、或有終端開在裡面時要 --force；代理還在做事時不行）
   plume broadcast [--to ID,ID] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
                                               廣播（別名 tutti）：同一句話貼給每個有代理的終端並按 Enter（或只給
@@ -160,6 +161,7 @@ plume — a terminal workbench for coding agents
   plume parallel ls | show p-N [--json]       list parallel runs, show one comparison
   plume parallel adopt p-N LANE               adopt one (1, 2… or the agent name): apply its changes against the base
                                               commit to the original working tree (nothing changes if it doesn't apply)
+  plume parallel adopt p-N --undo             take the adopted changes back out (until the worktrees are cleaned)
   plume parallel clean p-N [--force]          remove the run's worktrees and branches (--force if none was adopted or a terminal
                                               is open there; refused while an agent works there)
   plume broadcast [--to ID,ID] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
@@ -1087,6 +1089,8 @@ mod unix {
             ended: p.has("--end"),
             message: p.value("--message").map(str::to_owned),
             prompt: None,
+            origin: None,
+            waits: None,
         };
         let mut c = connect()?;
         find(&mut c, id)?;
@@ -1711,8 +1715,10 @@ mod unix {
     }
 
     fn run_act(args: &[String], adopt: bool) -> Result<i32, Failure> {
-        let p = Parsed::new(args, &[], &["--force", "--json"])?;
+        let p = Parsed::new(args, &[], &["--force", "--undo", "--json"])?;
+        let undo = adopt && p.has("--undo");
         let action = match (adopt, p.positional.as_slice()) {
+            (true, [label]) if undo => (pick_run(label)?, plume_ipc::RunAction::Undo),
             (true, [label, lane]) => (
                 pick_run(label)?,
                 plume_ipc::RunAction::Adopt { lane: lane.clone() },
@@ -1724,7 +1730,7 @@ mod unix {
                     open_terminals: p.has("--force"),
                 },
             ),
-            (true, _) => return Err(usage("plume parallel adopt p-N LANE")),
+            (true, _) => return Err(usage("plume parallel adopt p-N LANE|--undo")),
             (false, _) => return Err(usage("plume parallel clean p-N [--force]")),
         };
         let mut c = connect()?;
@@ -1737,6 +1743,8 @@ mod unix {
         };
         if p.has("--json") {
             println!("{}", json!({ "run": run }));
+        } else if undo {
+            println!("{}", t!("run-undone", run = run.label()));
         } else if adopt {
             let l = &run.lanes[run.adopted.unwrap_or(0)];
             println!(

@@ -156,6 +156,39 @@ fn spawn_spec(cmd: &Option<String>) -> Spawn {
     }
 }
 
+/// 使用者的登入 shell 開不起來時用的：系統一定有的那個，在家目錄。
+fn fallback_shell() -> Spawn {
+    #[cfg(unix)]
+    let spec = Spawn::new("/bin/sh").arg("-l");
+    #[cfg(windows)]
+    let spec = Spawn::new("cmd.exe");
+    match dirs::home_dir() {
+        Some(home) => spec.cwd(home),
+        None => spec,
+    }
+}
+
+/// 沒有終端就沒有視窗可以說話：用系統的對話框說原因，然後結束（不要一聲不響地不見）。
+fn fatal(why: &str) -> ! {
+    eprintln!("plume: {why}");
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display alert \"Plume\" message (item 1 of argv) as critical",
+            "-e",
+            "end run",
+            "--",
+            why,
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    std::process::exit(1)
+}
+
 /// 把 GPUI 的警告與錯誤印到 stderr（`PLUME_LOG=debug` 看更多）。
 struct StderrLog(log::LevelFilter);
 
@@ -200,6 +233,7 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-enter", "handoff::Send"),
     ("escape", "handoff::Dismiss"),
     ("cmd-t", "plume::NewPane"),
+    ("cmd-o", "plume::OpenProject"),
     ("cmd-d", "plume::SplitRight"),
     ("cmd-shift-d", "plume::SplitDown"),
     ("cmd-shift-enter", "plume::ToggleZoom"),
@@ -350,6 +384,7 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
         Menu::new(t!("menu-shell")).items([
             MenuItem::action(t!("cmd-new-pane"), w::NewPane),
             MenuItem::action(t!("cmd-new-tab"), w::NewTab),
+            MenuItem::action(t!("cmd-open-project"), w::OpenProject),
             MenuItem::separator(),
             MenuItem::action(t!("cmd-split-right"), w::SplitRight),
             MenuItem::action(t!("cmd-split-down"), w::SplitDown),
@@ -382,6 +417,9 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
             MenuItem::action(t!("light-night"), w::LightNight),
         ]),
         Menu::new(t!("menu-agents")).items([
+            MenuItem::action(t!("cmd-new-claude"), w::NewClaude),
+            MenuItem::action(t!("cmd-new-codex"), w::NewCodex),
+            MenuItem::separator(),
             MenuItem::action(t!("cmd-go-to-request"), w::GoToRequest),
             MenuItem::action(t!("cmd-continue-last"), w::ContinueLast),
             MenuItem::separator(),
@@ -487,7 +525,7 @@ fn main() {
         for w in &warnings {
             log::warn!("設定：{w}");
         }
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| workbench::quit(cx));
         cx.on_action(|_: &workbench::Hide, cx| cx.hide());
         cx.on_action(|_: &workbench::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &workbench::ShowAll, cx| cx.unhide_other_apps());
@@ -568,6 +606,7 @@ fn main() {
                             saved_layout = r.layout();
                         }
                     }
+                    let mut spawn_failed: Option<String> = None;
                     for i in 0..args2.panes {
                         if !panes.is_empty() && args2.cmd.is_none() && args2.panes == 1 {
                             break;
@@ -577,7 +616,20 @@ fn main() {
                         } else {
                             &args2.cmd
                         });
-                        panes.push(spawner.spawn(spec, cx).expect("spawn session"));
+                        match spawner.spawn(spec, cx) {
+                            Ok(p) => panes.push(p),
+                            Err(e) => {
+                                log::error!("無法開終端：{e:#}");
+                                spawn_failed = Some(format!("{e:#}"));
+                            }
+                        }
+                    }
+                    // 一個都開不起來（`$SHELL` 不見了、資料夾刪掉了）：換最保險的 shell 再試一次。
+                    if panes.is_empty() {
+                        match spawner.spawn(fallback_shell(), cx) {
+                            Ok(p) => panes.push(p),
+                            Err(e) => fatal(&plume_i18n::t!("err-open-terminal", e = format!("{e:#}"))),
+                        }
                     }
                     let first = panes[0].read(cx).focus_handle(cx);
                     window.focus(&first, cx);
@@ -631,6 +683,9 @@ fn main() {
                     }
                     #[cfg(unix)]
                     wb.set_daemon_status(local_reason);
+                    if let Some(e) = spawn_failed {
+                        wb.note_error(plume_i18n::t!("err-open-terminal", e = e));
+                    }
                     wb
                 })
             },

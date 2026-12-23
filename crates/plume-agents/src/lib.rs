@@ -176,6 +176,30 @@ pub struct Report {
     /// 只用來找 hook 來自哪個終端：指示會出現在那個終端的畫面上。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// 說話的是哪個子代理（hook 載荷的 `agent_id`）。主代理沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// 這則 hook 和「正在等你的請求」的關係。沒有時：狀態說什麼就是什麼，之前的請求都不等了。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
+}
+
+/// 一則 hook 和「正在等你的請求」的關係。代理可以同時做好幾件事（子代理、並行的工具呼叫），
+/// 其中一件在等你的時候，別件的 hook 不能把它蓋掉。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Waits {
+    /// 這個工具呼叫開始等你（`detail`、`ask` 說是什麼）。
+    Opens,
+    /// 這個工具呼叫做完了：它的請求（和當時一樣的 `detail`、`ask`）不再等。
+    Finishes {
+        detail: Option<String>,
+        ask: Option<Ask>,
+    },
+    /// 說話的這個代理（[`Report::origin`]）的請求都不再等：它往下走了、或停了。
+    Clears,
+    /// 和等著的請求無關。
+    Keeps,
 }
 
 /// 等你允許的東西，全文。

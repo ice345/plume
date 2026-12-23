@@ -36,6 +36,7 @@ struct Inner {
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, mpsc::SyncSender<Reply>>>,
     daemon_pid: u32,
+    daemon_version: String,
     /// 連上時 daemon 存不下來的原因（之後的變化經 `Event::Storage`）。
     storage: Option<String>,
 }
@@ -46,6 +47,7 @@ impl Remote {
     pub fn connect(socket: &Path, plumed: &Path) -> Result<(Self, async_channel::Receiver<Event>)> {
         let client = plume_ipc::ensure_daemon(socket, plumed, "gui")?;
         let pid = client.daemon_pid;
+        let version = client.daemon_version.clone();
         let storage = client.storage.clone();
         let (stream, decoder, early) = client.into_parts();
         let reader = stream.try_clone()?;
@@ -55,6 +57,7 @@ impl Remote {
             next_id: AtomicU64::new(1_000),
             pending: Mutex::new(HashMap::new()),
             daemon_pid: pid,
+            daemon_version: version,
             storage,
         });
         let (ev_tx, ev_rx) = async_channel::unbounded();
@@ -67,6 +70,12 @@ impl Remote {
 
     pub fn daemon_pid(&self) -> u32 {
         self.0.daemon_pid
+    }
+
+    /// 在跑的 plumed 是別的版本（更新 Plume 之後，舊的 plumed 還在顧著終端）：它的版本。
+    pub fn other_version(&self) -> Option<String> {
+        let v = &self.0.daemon_version;
+        (v != env!("CARGO_PKG_VERSION")).then(|| v.clone())
     }
 
     /// 連上時 daemon 存不下來的原因。

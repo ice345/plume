@@ -31,7 +31,7 @@ mod client;
 pub use client::{Client, ProtocolMismatch, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 13;
+pub const PROTOCOL: u32 = 14;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -172,6 +172,8 @@ pub struct Call {
     pub request: Request,
 }
 
+// 一則一則地送，不會存一大堆：不為了省幾百個位元組多包一層。
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
@@ -482,6 +484,12 @@ pub struct SessionInfo {
     /// 有人在裡面打過字（或一開始就指定了程式）。剛開、還沒用過的 shell 是 false。
     #[serde(default)]
     pub used: bool,
+    /// 為了交接開的：交出者的終端。放在它旁邊，不放在你正在看的分頁。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<u64>,
+    /// 並行執行的一個代理：第幾次並行執行（`p-1` 的 1）。它們有自己的分頁。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<u64>,
     /// 代理狀態（沒有代理時 state 是 unknown）。
     #[serde(default)]
     pub agent: AgentStatus,
@@ -496,6 +504,8 @@ pub struct SessionInfo {
 pub enum RunAction {
     /// 把這個 lane（`1` 或名稱）相對基準提交的變更套到原本的工作目錄。
     Adopt { lane: String },
+    /// 把採用的變更從原本的工作目錄拿掉，回到還沒採用（worktree 還沒清掉時）。
+    Undo,
     /// 拿掉 worktree 與分支。有代理還在裡面做事時一律拒絕。
     Clean {
         /// 還沒採用任何一個也清（各個 lane 的變更會不見）。

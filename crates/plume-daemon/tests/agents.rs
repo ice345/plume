@@ -427,6 +427,76 @@ fn approve_checks_the_screen_before_sending_keys() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// 兩個子代理都在等：顯示畫面上問的那一個；允許之後換下一個，別的子代理做事不會把它們蓋掉。
+#[test]
+fn requests_of_several_sub_agents_are_answered_one_by_one() {
+    let path = temp_socket();
+    let server = start(&path);
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let dialog = |cmd: &str| {
+        format!(
+            "printf '\\033[2J\\033[HBash command\\n\\n  {cmd}\\n\\n Do you want to proceed?\\n ❯ 1. Yes\\n   2. Yes, and do not ask again\\n   3. No, and tell Claude what to do differently (esc)\\n'; k=$(dd bs=1 count=1 2>/dev/null)"
+        )
+    };
+    let script = format!(
+        "stty -icanon -echo min 1; {}; {}; printf '\\033[2J\\033[Hgot it\\n'; sleep 30",
+        dialog("rm -rf build"),
+        dialog("cargo test")
+    );
+    let s = spawn(&mut c, "/bin/sh", &["-c", &script], &[]);
+    std::thread::sleep(Duration::from_millis(300));
+    let hook = |event: &str, sub: &str, cmd: &str| {
+        plume_agents::hooks::report(
+            plume_agents::hooks::Agent::Claude,
+            &serde_json::json!({
+                "hook_event_name": event, "session_id": "s", "agent_id": sub,
+                "tool_name": "Bash", "tool_input": {"command": cmd},
+            }),
+        )
+    };
+    let build = plume_agents::Ask::command("rm -rf build");
+    let test = plume_agents::Ask::command("cargo test");
+    report(
+        &mut c,
+        s,
+        Source::Hook,
+        hook("PermissionRequest", "a", "rm -rf build"),
+    )
+    .unwrap();
+    report(
+        &mut c,
+        s,
+        Source::Hook,
+        hook("PermissionRequest", "b", "cargo test"),
+    )
+    .unwrap();
+    // 第三個子代理一直在做事。
+    report(&mut c, s, Source::Hook, hook("PreToolUse", "c", "ls")).unwrap();
+    report(&mut c, s, Source::Hook, hook("PostToolUse", "c", "ls")).unwrap();
+    let first = wait_agent(&mut c, s, "the one on the screen", |st| st.ask == build);
+    let allow = |c: &mut plume_ipc::Client, request: &str| {
+        // wait_agent 把它改短了。
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.call(Request::Answer {
+            request: request.into(),
+            allow: true,
+        })
+        .unwrap()
+    };
+    let closed = Response::Answered {
+        session: s,
+        closed: true,
+    };
+    assert_eq!(allow(&mut c, first.request.as_deref().unwrap()), closed);
+    let next = wait_agent(&mut c, s, "the next one", |st| st.ask == test);
+    assert_eq!(allow(&mut c, next.request.as_deref().unwrap()), closed);
+    wait_agent(&mut c, s, "work", |st| st.state == AgentState::Working);
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// daemon 重啟後，待續的終端接回代理的會話：在代理的工作目錄用 `--resume <會話>` 重新開始。
 /// 代理正常結束後就不再接回。用的是假的 claude（只把參數與目錄寫進檔案），不會執行真的代理。
 #[test]

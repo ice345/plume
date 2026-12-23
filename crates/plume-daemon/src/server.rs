@@ -219,6 +219,8 @@ struct Agent {
     foreground: Option<u32>,
     /// 代理這一輪最後的回覆（Stop hook）：交接的結果、交出者的摘要。新的一輪開始時清掉。
     last_message: Option<String>,
+    /// 使用者打到一半的字（遮過的）。
+    draft: crate::draft::Draft,
 }
 
 /// 重新開始一個會話需要的東西。
@@ -304,6 +306,17 @@ struct Entry {
     git: Mutex<crate::gitwatch::Watch>,
     /// 有人送過輸入，或一開始就指定了程式（見 [`Launch::plain_shell`]）。
     used: AtomicBool,
+    /// 為了交接、並行執行開的（只在這一次 daemon 裡記得：之後的位置在佈局裡）。
+    opened_for: std::sync::OnceLock<OpenedFor>,
+}
+
+/// 這個終端是為了哪張交接開的。
+#[derive(Clone, Copy, Debug)]
+struct OpenedFor {
+    /// 交出者的終端。
+    from: u64,
+    /// 並行執行。
+    run: Option<u64>,
 }
 
 impl Entry {
@@ -321,7 +334,23 @@ impl Entry {
             screen_at: AtomicU64::new(0),
             git: Mutex::default(),
             used: AtomicBool::new(true),
+            opened_for: Default::default(),
         }
+    }
+
+    /// 有人在這個終端打了字（或 `plume send`）：不是沒用過的了，也記著輸入框裡有沒有打到一半的字。
+    fn typed(&self, bytes: &[u8]) {
+        self.used.store(true, Ordering::Relaxed);
+        let mut a = self.agent.lock().unwrap();
+        // 代理在等回答：按的是選項。
+        let dialog = a.arbiter.status().state == AgentState::Blocked;
+        a.draft.typed(bytes, dialog, std::time::Instant::now());
+    }
+
+    /// 現在貼上文字會和使用者打到一半的字黏在一起。
+    fn typing(&self) -> bool {
+        let a = self.agent.lock().unwrap();
+        a.draft.busy(std::time::Instant::now())
     }
 
     /// 把輸入送進終端（plumed 自己送的：交接、廣播、回答）。
@@ -392,6 +421,10 @@ impl State {
     }
 
     fn spawn(&self, req: SpawnRequest) -> Result<u64> {
+        self.spawn_for(req, None)
+    }
+
+    fn spawn_for(&self, req: SpawnRequest, opened_for: Option<OpenedFor>) -> Result<u64> {
         let id = self.next_session.fetch_add(1, Ordering::Relaxed);
         let launch = Launch {
             program: req.program.clone(),
@@ -403,7 +436,10 @@ impl State {
         let used = !launch.plain_shell();
         let size = GridSize::new(req.cols.max(2), req.rows.max(1));
         self.start(id, launch, spec, size, req.scrollback, |e| {
-            e.used.store(used, Ordering::Relaxed)
+            e.used.store(used, Ordering::Relaxed);
+            if let Some(o) = opened_for {
+                let _ = e.opened_for.set(o);
+            }
         })
     }
 
@@ -932,6 +968,10 @@ impl State {
             } else if report.state == Some(AgentState::Working) && source != Source::Screen {
                 a.last_message = None;
             }
+            // 指示送出了（不管按的是哪個鍵）、代理結束了：輸入框是空的。
+            if report.prompt.is_some() || report.ended {
+                a.draft.clear();
+            }
             let before = (a.arbiter.status().state, a.arbiter.status().reason);
             let changed = a.arbiter.apply(source, report, now_ms(), &self.request_ids);
             (changed, before, a.arbiter.status().clone())
@@ -949,6 +989,11 @@ impl State {
         }
         if changed {
             self.publish(id, &e);
+        }
+        // 不只一個請求在等：看畫面上的對話框問的是哪一個。
+        if source == Source::Hook && e.agent.lock().unwrap().arbiter.waiting() > 1 {
+            let state = self.clone();
+            tokio::task::spawn_blocking(move || state.detect(id, true));
         }
         if let Some(m) = &report.message {
             self.remember(&e, &after, m);
@@ -999,15 +1044,46 @@ impl State {
                 e.screen_seq.store(st.seq, Ordering::Relaxed);
             } else if let Some((text, seq)) = e.session.screen_text(Duration::from_millis(500)) {
                 e.screen_seq.store(seq, Ordering::Relaxed);
-                let report = self
+                let seen = self
                     .detector
-                    .detect(agent.as_deref(), process.as_deref(), &text)
+                    .detect(agent.as_deref(), process.as_deref(), &text);
+                let report = seen
+                    .as_ref()
                     .map(|d| d.report())
                     .unwrap_or_else(|| Report::state(AgentState::Unknown));
                 let _ = self.report(id, Source::Screen, &report);
+                if let Some(d) = seen.filter(|d| d.state == AgentState::Blocked) {
+                    self.show_wait(id, &e, &d);
+                }
             }
         }
         e.detecting.store(false, Ordering::Release);
+    }
+
+    /// 好幾個請求在等時，顯示畫面上問的那一個。
+    fn show_wait(&self, id: u64, e: &Entry, d: &plume_agents::screen::Detection) {
+        let changed = {
+            let mut a = e.agent.lock().unwrap();
+            if a.arbiter.waiting() == 0 {
+                return;
+            }
+            let cwd = a.arbiter.status().cwd.clone();
+            let now = now_ms();
+            a.arbiter.show_wait(
+                |reason, ask| {
+                    d.reason == Some(reason)
+                        && match ask {
+                            Some(ask) => d.asks(ask, cwd.as_deref()),
+                            None => reason != plume_agents::BlockReason::Permission,
+                        }
+                },
+                now,
+                &self.request_ids,
+            )
+        };
+        if changed {
+            self.publish(id, e);
+        }
     }
 
     /// 錄一個樣本：等畫面跟上（0.6 秒），狀態還是同一個才錄，標註就是那個狀態。
@@ -1077,9 +1153,8 @@ impl State {
             sessions
                 .iter()
                 .find_map(|(&id, e)| {
-                    let st = e.agent.lock().unwrap().arbiter.status().clone();
-                    (st.state == AgentState::Blocked && st.request.as_deref() == Some(request))
-                        .then(|| (id, e.clone(), st))
+                    let st = e.agent.lock().unwrap().arbiter.request(request)?;
+                    Some((id, e.clone(), st))
                 })
                 .ok_or_else(|| anyhow!(t!("d-no-request", request = request)))?
         };
@@ -1151,14 +1226,18 @@ impl State {
             "ask": status.ask,
             "dialog": dialog.dialog,
         }));
-        // 對話框通常在 0.1 秒內消失；等到 1.5 秒。
+        // 對話框通常在 0.1 秒內消失；等到 1.5 秒。接著跳出來的是別的請求時，這一個也算結束了。
         let deadline = std::time::Instant::now() + Duration::from_millis(1500);
         let closed = loop {
             std::thread::sleep(Duration::from_millis(100));
-            let still = look()
-                .ok()
-                .flatten()
-                .is_some_and(|d| d.state == AgentState::Blocked && d.reason == dialog.reason);
+            let still = look().ok().flatten().is_some_and(|d| {
+                d.state == AgentState::Blocked
+                    && d.reason == dialog.reason
+                    && status
+                        .ask
+                        .as_ref()
+                        .is_some_and(|a| d.asks(a, status.cwd.as_deref()))
+            });
             if !still {
                 break true;
             }
@@ -1166,9 +1245,19 @@ impl State {
                 break false;
             }
         };
-        // 不等 hook：畫面已經不是對話框了，馬上重新判斷。
-        let state = self.clone();
-        tokio::task::spawn_blocking(move || state.detect(id, true));
+        // 不等 hook：畫面已經不是這個對話框了，馬上重新判斷，換下一個在等的請求。
+        self.detect(id, true);
+        if closed {
+            let changed = e.agent.lock().unwrap().arbiter.answered(
+                request,
+                allow,
+                now_ms(),
+                &self.request_ids,
+            );
+            if changed {
+                self.publish(id, &e);
+            }
+        }
         Ok(Response::Answered {
             session: id,
             closed,
@@ -1226,6 +1315,7 @@ impl State {
             "bytes": bytes.len(),
             "text": clipped,
         }));
+        e.typed(&bytes);
         e.input(bytes);
     }
 
@@ -1373,6 +1463,7 @@ impl State {
         let changed = {
             let mut a = e.agent.lock().unwrap();
             a.foreground = None;
+            a.draft.clear();
             a.arbiter.reset()
         };
         if changed {
@@ -1428,6 +1519,7 @@ impl State {
                         && a.foreground.is_some_and(|f| f != shell)
                     {
                         a.foreground = None;
+                        a.draft.clear();
                         changed |= a.arbiter.agent_left(now, &self.request_ids);
                     }
                     changed
@@ -1463,6 +1555,8 @@ impl State {
                 let state = self.clone();
                 tokio::task::spawn_blocking(move || state.fail_stalled(stalled));
             }
+            // 交給新的代理、它卻沒有啟動起來（沒裝）。
+            self.fail_unstarted();
             // 並行執行：結束了的 lane 量它的變更。
             if self.runs.lock().unwrap().needs_measure() {
                 let state = self.clone();
@@ -1500,6 +1594,8 @@ impl State {
                     pending: st.pending,
                     foreground: st.foreground_name,
                     used: e.used.load(Ordering::Relaxed),
+                    beside: e.opened_for.get().map(|o| o.from),
+                    run: e.opened_for.get().and_then(|o| o.run),
                     agent: e.agent.lock().unwrap().arbiter.status().clone(),
                     git: e.git.lock().unwrap().summary.clone(),
                 }
@@ -1850,7 +1946,7 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                     }
                     if let Some(a) = attached.get(&session.0) {
                         if let Ok(e) = state.entry(session.0) {
-                            e.used.store(true, Ordering::Relaxed);
+                            e.typed(&bytes);
                         }
                         let _ = a.control.send(ClientMessage::Input(bytes));
                     } else {

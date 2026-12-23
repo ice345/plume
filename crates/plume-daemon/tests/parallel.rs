@@ -232,6 +232,13 @@ fn lanes_run_in_their_own_worktrees_and_one_is_adopted() {
     let Response::Handoffs { handoffs } = c.call(Request::Handoffs).unwrap() else {
         panic!()
     };
+    // 為了這次並行執行開的終端說得出是哪一次、誰交出的（視窗把它們放在自己的分頁）。
+    let Response::Sessions { sessions } = c.call(Request::List).unwrap() else {
+        panic!()
+    };
+    let lanes: Vec<_> = sessions.iter().filter(|s| s.run == Some(run.id)).collect();
+    assert_eq!(lanes.len(), 2);
+    assert!(lanes.iter().all(|s| s.beside == Some(run.from.session)));
     let session = |h: u64| {
         handoffs
             .iter()
@@ -311,6 +318,19 @@ fn lanes_run_in_their_own_worktrees_and_one_is_adopted() {
     assert!(repo.join("src/page.rs").is_file());
     let status = git(&repo, &["status", "--porcelain"]);
     assert_eq!(status, " M src/auth.rs\n?? src/page.rs\n");
+    // 復原：拿掉的剛好是套上去的；之後又改過同一行就不動，說拿不掉。
+    std::fs::write(repo.join("src/auth.rs"), "fn login() { later() }\n").unwrap();
+    let err = act(&mut c, run.id, RunAction::Undo)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("拿不掉"), "{err}");
+    assert!(repo.join("src/page.rs").is_file());
+    std::fs::write(repo.join("src/auth.rs"), "fn login() { claude() }\n").unwrap();
+    let undone = act(&mut c, run.id, RunAction::Undo).unwrap();
+    assert_eq!(undone.adopted, None);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    assert!(act(&mut c, run.id, RunAction::Undo).is_err());
+    act(&mut c, run.id, RunAction::Adopt { lane: "1".into() }).unwrap();
     let err = act(
         &mut c,
         run.id,

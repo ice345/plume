@@ -12,11 +12,15 @@
 //! 不會蓋掉新的 hook。「已完成」與「空閒」視為一致（已完成只是還沒被看過的空閒），
 //! 已完成只在被看過（[`Arbiter::seen`]）或代理開始新的一輪時改變。
 //! 一個來源說「不知道」等於沒有意見。
+//!
+//! hook 說得出是哪個工具呼叫在等你（[`Waits::Opens`]），可以同時有好幾個（子代理、並行的工具呼叫）：
+//! 每個記一筆，編號不變，直到它自己做完或它的代理往下走。狀態顯示其中一個：最新的，
+//! 或畫面上的對話框問的那一個（[`Arbiter::show_wait`]）。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
-    AgentState, AgentStatus, Ask, BlockReason, Report, Source, Step, TRAIL_LEN, TrailStep,
+    AgentState, AgentStatus, Ask, BlockReason, Report, Source, Step, TRAIL_LEN, TrailStep, Waits,
 };
 
 /// 高優先級的判定多久沒更新就算過時。
@@ -34,6 +38,22 @@ struct Slot {
     at: u64,
     /// 狀態最後一次改變。
     changed: u64,
+    /// 這是 [`Arbiter::waits`] 裡的哪一筆：（請求編號、開始等的時刻）。
+    wait: Option<(String, u64)>,
+}
+
+/// 一個在等你的工具呼叫。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Wait {
+    origin: Option<String>,
+    reason: BlockReason,
+    detail: Option<String>,
+    ask: Option<Ask>,
+    /// 請求編號。
+    id: String,
+    since: u64,
+    /// 在畫面上看到過它的對話框。
+    seen: bool,
 }
 
 impl Slot {
@@ -57,6 +77,8 @@ impl Slot {
 #[derive(Debug, Clone, Default)]
 pub struct Arbiter {
     slots: [Option<Slot>; 3],
+    /// hook 說在等你的工具呼叫，顯示的那個在最前面。
+    waits: Vec<Wait>,
     status: AgentStatus,
 }
 
@@ -129,6 +151,10 @@ impl Arbiter {
             });
         }
 
+        if source == Source::Hook && r.state.is_some() && self.track(r, now, ids) {
+            self.resolve(now, ids);
+            return self.status != before;
+        }
         let slot = &mut self.slots[source.index()];
         match r.state {
             Some(state) => {
@@ -159,16 +185,158 @@ impl Arbiter {
                             ask: r.ask.clone().filter(|_| state == AgentState::Blocked),
                             at: now,
                             changed: now,
+                            wait: None,
                         })
                     }
                 }
             }
-            // 只有資訊、沒有狀態：當作心跳。
+            // 只有資訊、沒有狀態：當作心跳。等你的不算：那可能是別的子代理說的。
             None => {
-                if let Some(s) = slot {
+                if let Some(s) = slot
+                    && s.wait.is_none()
+                {
                     s.at = now;
                 }
             }
+        }
+        self.resolve(now, ids);
+        self.status != before
+    }
+
+    /// 記下 hook 說的「誰在等、誰不等了」。還有請求在等時，hook 的判定就是它（回 true）；
+    /// 沒有時照一般的規則，狀態說什麼就是什麼。
+    fn track(&mut self, r: &Report, now: u64, ids: &AtomicU64) -> bool {
+        match &r.waits {
+            Some(Waits::Opens) => {
+                let known = self
+                    .waits
+                    .iter()
+                    .any(|w| w.origin == r.origin && w.detail == r.detail && w.ask == r.ask);
+                if !known {
+                    let id = format!("q-{}", ids.fetch_add(1, Ordering::Relaxed));
+                    // 前面那個的對話框就在畫面上：新的排在它後面，不搶。
+                    let at = usize::from(self.waits.first().is_some_and(|w| w.seen));
+                    self.waits.insert(
+                        at,
+                        Wait {
+                            origin: r.origin.clone(),
+                            reason: r.reason.unwrap_or(BlockReason::Permission),
+                            detail: r.detail.clone(),
+                            ask: r.ask.clone(),
+                            id,
+                            since: now,
+                            seen: false,
+                        },
+                    );
+                }
+            }
+            Some(Waits::Finishes { detail, ask }) => {
+                let done = |w: &Wait| w.detail == *detail && w.ask == *ask;
+                let i = self
+                    .waits
+                    .iter()
+                    .position(|w| w.origin == r.origin && done(w))
+                    .or_else(|| self.waits.iter().position(done));
+                if let Some(i) = i {
+                    self.waits.remove(i);
+                }
+            }
+            Some(Waits::Clears) => self.waits.retain(|w| w.origin != r.origin),
+            Some(Waits::Keeps) => {}
+            None => self.waits.clear(),
+        }
+        self.front_wait(now)
+    }
+
+    /// 最前面的那個請求就是 hook 的判定。沒有請求在等時回 false。
+    fn front_wait(&mut self, now: u64) -> bool {
+        let Some(w) = self.waits.first() else {
+            return false;
+        };
+        let slot = &mut self.slots[Source::Hook.index()];
+        // 已經是它了：不更新時刻，畫面在這之後看到的（你在終端裡回答了）才算數。
+        if slot
+            .as_ref()
+            .and_then(|s| s.wait.as_ref())
+            .is_none_or(|(id, _)| *id != w.id)
+        {
+            *slot = Some(Slot {
+                state: AgentState::Blocked,
+                reason: Some(w.reason),
+                detail: w.detail.clone(),
+                ask: w.ask.clone(),
+                at: now,
+                changed: now,
+                wait: Some((w.id.clone(), w.since)),
+            });
+        }
+        true
+    }
+
+    /// 有幾個請求在等。
+    pub fn waiting(&self) -> usize {
+        self.waits.len()
+    }
+
+    /// 畫面上的對話框問的是哪一個：把它換到前面。`is` 認得出它；都認不出來就不變。
+    pub fn show_wait(
+        &mut self,
+        is: impl Fn(BlockReason, Option<&Ask>) -> bool,
+        now: u64,
+        ids: &AtomicU64,
+    ) -> bool {
+        let Some(i) = self.waits.iter().position(|w| is(w.reason, w.ask.as_ref())) else {
+            return false;
+        };
+        let before = self.status.clone();
+        let mut w = self.waits.remove(i);
+        w.seen = true;
+        self.waits.insert(0, w);
+        self.front_wait(now);
+        self.resolve(now, ids);
+        self.status != before
+    }
+
+    /// 這個請求還在等的話，等它時的狀態（顯示的可能是別的請求）。
+    pub fn request(&self, id: &str) -> Option<AgentStatus> {
+        let shown = self.status.request.as_deref() == Some(id);
+        if shown && self.status.state == AgentState::Blocked {
+            return Some(self.status.clone());
+        }
+        let w = self.waits.iter().find(|w| w.id == id)?;
+        Some(AgentStatus {
+            state: AgentState::Blocked,
+            reason: Some(w.reason),
+            detail: w.detail.clone(),
+            ask: w.ask.clone(),
+            request: Some(w.id.clone()),
+            since: w.since,
+            ..self.status.clone()
+        })
+    }
+
+    /// 這個請求回答了（對話框不見了）：換下一個在等的；沒有了就是允許的那個在執行，
+    /// 或（拒絕時）看畫面怎麼說。不必等它的 hook：工具可能要跑很久。
+    pub fn answered(&mut self, request: &str, allow: bool, now: u64, ids: &AtomicU64) -> bool {
+        let Some(i) = self.waits.iter().position(|w| w.id == request) else {
+            return false;
+        };
+        let before = self.status.clone();
+        self.waits.remove(i);
+        if !self.front_wait(now) {
+            self.slots[Source::Hook.index()] = if allow {
+                Some(Slot {
+                    state: AgentState::Working,
+                    reason: None,
+                    detail: None,
+                    ask: None,
+                    at: now,
+                    changed: now,
+                    wait: None,
+                })
+            } else {
+                None
+            };
         }
         self.resolve(now, ids);
         self.status != before
@@ -220,6 +388,7 @@ impl Arbiter {
     fn forget_agent(&mut self) {
         self.slots[Source::Protocol.index()] = None;
         self.slots[Source::Hook.index()] = None;
+        self.waits.clear();
         let st = &mut self.status;
         st.agent = None;
         st.agent_session = None;
@@ -249,25 +418,37 @@ impl Arbiter {
                 keep => keep,
             };
         }
-        let (state, reason, detail, ask, source) = match pick {
+        let (state, reason, detail, ask, source, wait) = match pick {
             Some((src, s)) => (
                 s.state,
                 s.reason,
                 s.detail.clone(),
                 s.ask.clone(),
                 Some(src),
+                s.wait.clone(),
             ),
-            None => (AgentState::Unknown, None, None, None, None),
+            None => (AgentState::Unknown, None, None, None, None, None),
         };
+        // 畫面說已經不在等了：記著的請求都是舊的。
+        if source == Some(Source::Screen) && state != AgentState::Blocked {
+            self.waits.clear();
+        }
         let st = &mut self.status;
         let same_request =
             st.state == state && st.reason == reason && st.detail == detail && st.ask == ask;
-        if st.state != state || (state == AgentState::Blocked && !same_request) {
+        if let Some((_, since)) = &wait {
+            st.since = *since;
+        } else if st.state != state || (state == AgentState::Blocked && !same_request) {
             st.since = now;
         }
-        st.request = match state {
-            AgentState::Blocked if same_request && st.request.is_some() => st.request.take(),
-            AgentState::Blocked => Some(format!("q-{}", ids.fetch_add(1, Ordering::Relaxed))),
+        st.request = match (state, wait) {
+            (_, Some((id, _))) => Some(id),
+            (AgentState::Blocked, None) if same_request && st.request.is_some() => {
+                st.request.take()
+            }
+            (AgentState::Blocked, None) => {
+                Some(format!("q-{}", ids.fetch_add(1, Ordering::Relaxed)))
+            }
             _ => None,
         };
         st.state = state;
@@ -397,6 +578,138 @@ mod tests {
         assert_eq!(
             t.block(Hook, "Edit b.rs", 9_000).request.as_deref(),
             Some("q-3")
+        );
+    }
+
+    fn call(origin: Option<&str>, state: AgentState, waits: Waits, cmd: Option<&str>) -> Report {
+        Report {
+            state: Some(state),
+            origin: origin.map(str::to_owned),
+            detail: cmd.map(|c| format!("Bash · {c}")),
+            ask: cmd.and_then(Ask::command),
+            waits: Some(waits),
+            ..Report::default()
+        }
+    }
+    fn done(origin: Option<&str>, cmd: &str) -> Report {
+        Report {
+            step: Some(Step::Ok),
+            ..call(
+                origin,
+                Working,
+                Waits::Finishes {
+                    detail: Some(format!("Bash · {cmd}")),
+                    ask: Ask::command(cmd),
+                },
+                None,
+            )
+        }
+    }
+
+    #[test]
+    fn work_elsewhere_does_not_hide_a_request() {
+        let mut t = T::new();
+        let mut say = |r: &Report, at: u64| {
+            t.a.apply(Hook, r, at, &t.ids);
+            let s = t.a.status();
+            (s.state, s.request.clone().unwrap_or_default())
+        };
+        let q = |n: u32| (Blocked, format!("q-{n}"));
+        assert_eq!(
+            say(&call(Some("a"), Blocked, Waits::Opens, Some("git push")), 0),
+            q(1)
+        );
+        // 別的子代理開始、做完工具、停下來，主代理說做完了：a 還在等。
+        assert_eq!(
+            say(&call(Some("b"), Working, Waits::Keeps, None), 100),
+            q(1)
+        );
+        assert_eq!(say(&done(Some("b"), "ls"), 200), q(1));
+        assert_eq!(
+            say(&call(Some("b"), Working, Waits::Clears, None), 300),
+            q(1)
+        );
+        assert_eq!(say(&call(None, Done, Waits::Clears, None), 400), q(1));
+        // 6 秒後的通知沒說是什麼：還是同一個。
+        assert_eq!(say(&call(None, Blocked, Waits::Keeps, None), 6_000), q(1));
+        // 又一個請求；同一個再報一次不算新的。
+        assert_eq!(
+            say(&call(Some("b"), Blocked, Waits::Opens, Some("rm x")), 7_000),
+            q(2)
+        );
+        assert_eq!(
+            say(&call(Some("b"), Blocked, Waits::Opens, Some("rm x")), 7_100),
+            q(2)
+        );
+        assert_eq!(t.a.waiting(), 2);
+        // 畫面上問的是 git push：換成它，編號與開始等的時刻都是原來的。
+        let push = Ask::command("git push").unwrap();
+        assert!(t.a.show_wait(|_, a| a == Some(&push), 7_200, &t.ids));
+        assert_eq!(
+            (t.a.status().request.as_deref(), t.a.status().since),
+            (Some("q-1"), 0)
+        );
+        assert!(!t.a.show_wait(|_, _| false, 7_300, &t.ids));
+        // 它的對話框就在畫面上：再來一個也不搶，但兩個都找得到。
+        t.a.apply(
+            Hook,
+            &call(Some("c"), Blocked, Waits::Opens, Some("make")),
+            7_400,
+            &t.ids,
+        );
+        assert_eq!(t.a.status().request.as_deref(), Some("q-1"));
+        assert_eq!(t.a.request("q-3").unwrap().ask, Ask::command("make"));
+        assert!(t.a.request("q-9").is_none());
+        t.a.apply(Hook, &done(Some("c"), "make"), 7_500, &t.ids);
+        // 回答了它：換下一個。那個也做完了才是執行中。
+        assert!(t.a.answered("q-1", true, 8_000, &t.ids));
+        assert_eq!(
+            (t.a.status().request.as_deref(), t.a.status().since),
+            (Some("q-2"), 7_000)
+        );
+        t.a.apply(Hook, &done(Some("b"), "rm x"), 9_000, &t.ids);
+        assert_eq!((t.a.status().state, t.a.waiting()), (Working, 0));
+        assert!(!t.a.answered("q-2", true, 9_100, &t.ids));
+    }
+
+    #[test]
+    fn requests_end_with_the_turn_the_agent_or_on_the_screen() {
+        let ask = || call(None, Blocked, Waits::Opens, Some("git push"));
+        // 使用者送出新的指示、按了 Esc（沒有說明關係的狀態）：都不等了。
+        let mut t = T::new();
+        t.a.apply(Hook, &ask(), 0, &t.ids);
+        assert_eq!(t.say(Hook, Working, 10).state, Working);
+        assert_eq!(t.a.waiting(), 0);
+        // 代理自己往下走了。
+        t.a.apply(Hook, &ask(), 20, &t.ids);
+        t.a.apply(Hook, &call(None, Done, Waits::Clears, None), 30, &t.ids);
+        assert_eq!(t.a.status().state, Done);
+        // 在終端裡回答了：畫面看到執行中。別的 hook 說話不會讓它變回等你。
+        t.a.apply(Hook, &ask(), 40, &t.ids);
+        t.say(Screen, Working, 1_000);
+        t.a.apply(
+            Hook,
+            &call(Some("b"), Working, Waits::Keeps, None),
+            1_500,
+            &t.ids,
+        );
+        assert_eq!(t.at(2_100), Working);
+        assert_eq!(t.a.waiting(), 0);
+        t.a.apply(
+            Hook,
+            &call(Some("b"), Working, Waits::Keeps, None),
+            2_200,
+            &t.ids,
+        );
+        assert_eq!(t.a.status().source, Some(Hook));
+        // 拒絕了最後一個：看畫面怎麼說。
+        t.a.apply(Hook, &ask(), 3_000, &t.ids);
+        t.say(Screen, Idle, 3_100);
+        let id = t.a.status().request.clone().unwrap();
+        assert!(t.a.answered(&id, false, 3_200, &t.ids));
+        assert_eq!(
+            (t.a.status().state, t.a.status().source),
+            (Idle, Some(Screen))
         );
     }
 

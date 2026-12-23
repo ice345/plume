@@ -6,6 +6,7 @@
 //! 會話管理在 M2-02 搬進來。
 
 #[cfg(unix)]
+mod draft;
 mod gitwatch;
 #[cfg(target_os = "macos")]
 pub mod launchagent;

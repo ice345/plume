@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use plume_agents::AgentState;
 use plume_git::Repo;
 use plume_handoff::run::lane_names;
@@ -374,7 +374,12 @@ impl State {
         }
     }
 
-    /// 採用一個 lane、清掉 worktree（阻塞：跑 git）。
+    /// 採用時套上去的 patch 留在哪裡（socket 旁邊）。
+    fn adopted_patch(&self, run: u64) -> PathBuf {
+        plume_ipc::sibling(&self.socket, &format!("adopted-p-{run}.patch"))
+    }
+
+    /// 採用一個 lane、復原、清掉 worktree（阻塞：跑 git）。
     pub(super) fn run_act(self: &Arc<Self>, id: u64, action: RunAction) -> Result<Response> {
         let run = self
             .runs
@@ -435,9 +440,26 @@ impl State {
                         committed = if uncommitted { "no" } else { "yes" }
                     ))
                 })?;
+                // 先留著這份 patch：「復原」拿掉的就是套上去的這些，不是 worktree 之後又變了的。
+                let kept = self.adopted_patch(id);
+                std::fs::write(&kept, &patch).with_context(|| format!("{}", kept.display()))?;
                 main.apply(&patch, false)?;
                 log::info!("並行執行 {}：採用 {}", run.label(), l.name);
                 update(&|r| r.adopted = Some(i))
+            }
+            RunAction::Undo => {
+                let Some(l) = run.adopted.map(|i| &run.lanes[i]) else {
+                    bail!(t!("d-nothing-adopted", run = run.label()));
+                };
+                let kept = self.adopted_patch(id);
+                let patch =
+                    std::fs::read(&kept).map_err(|_| anyhow!(t!("d-undo-lost", lane = &l.name)))?;
+                main.unapply(&patch).map_err(|e| {
+                    anyhow!(t!("d-undo-conflict", lane = &l.name, e = e.to_string()))
+                })?;
+                let _ = std::fs::remove_file(&kept);
+                log::info!("並行執行 {}：復原採用", run.label());
+                update(&|r| r.adopted = None)
             }
             RunAction::Clean {
                 discard,
@@ -509,6 +531,7 @@ impl State {
                 if !errors.is_empty() {
                     bail!(t!("d-clean-partial", errors = errors.join("; ")));
                 }
+                let _ = std::fs::remove_file(self.adopted_patch(id));
                 log::info!("並行執行 {}：清掉 worktree", run.label());
                 update(&|r| r.cleaned = true)
             }

@@ -45,6 +45,16 @@ pub enum SheetEvent {
     Dismiss,
 }
 
+/// 權限實際上靠什麼：開新的代理時是啟動參數，開著的終端只是在交接裡寫明，Plume 改不了它的權限。
+pub fn permission_line(target: &Target, permission: Permission) -> String {
+    match (permission, target) {
+        (Permission::Write, _) => t!("perm-line-write"),
+        (_, Target::Terminal { .. }) => t!("perm-line-open"),
+        (_, Target::New { agent }) if agent == "codex" => t!("perm-line-codex"),
+        (_, Target::New { .. }) => t!("perm-line-claude"),
+    }
+}
+
 /// 並行執行能選的代理：（顯示的名字、檢測清單的名稱）。
 pub const PARALLEL_AGENTS: [(&str, &str); 2] = [("Claude Code", "claude"), ("Codex", "codex")];
 
@@ -59,6 +69,10 @@ pub struct Sheet {
     parallel: Option<Vec<bool>>,
     /// 交出者的工作目錄有沒提交的變更（並行執行的 worktree 不會包含它們）。
     pub dirty: bool,
+    /// 這台電腦上沒找到的代理（檢測清單的名稱）。還沒檢查完時是空的。
+    missing: Vec<&'static str>,
+    /// 打開時就填好的任務與驗收：和現在不一樣就是使用者打過字了。
+    prefilled: (String, String),
     task: Entity<Field>,
     accept: Entity<Field>,
     permission: Permission,
@@ -186,6 +200,8 @@ impl Sheet {
             choice,
             parallel: prefill.parallel.then(|| vec![true; PARALLEL_AGENTS.len()]),
             dirty: false,
+            missing: Vec::new(),
+            prefilled: (prefill.task, prefill.accept),
             task,
             accept,
             permission: prefill.permission,
@@ -196,6 +212,46 @@ impl Sheet {
             sending: false,
             error: None,
             _subs: subs,
+        }
+    }
+
+    /// 檢查完了哪些代理沒裝：標出來；並行執行先不選它們。
+    pub fn set_missing(&mut self, missing: Vec<&'static str>, cx: &mut Context<Self>) {
+        if let Some(picked) = &mut self.parallel {
+            for ((_, name), on) in PARALLEL_AGENTS.iter().zip(picked) {
+                *on &= !missing.contains(name);
+            }
+        }
+        self.missing = missing;
+        cx.notify();
+    }
+
+    /// 選了一個沒裝的代理：它的名稱。
+    fn picked_missing(&self) -> Option<&'static str> {
+        let picked = |name: &str| match &self.parallel {
+            Some(on) => PARALLEL_AGENTS
+                .iter()
+                .zip(on)
+                .any(|((_, n), on)| *on && *n == name),
+            None => self
+                .choices
+                .get(self.choice)
+                .is_some_and(|c| matches!(&c.target, Target::New { agent } if agent == name)),
+        };
+        self.missing.iter().copied().find(|m| picked(m))
+    }
+
+    /// 使用者打過字：點到外面不要關掉，字會不見。
+    fn edited(&self, cx: &App) -> bool {
+        self.task.read(cx).text() != self.prefilled.0
+            || self.accept.read(cx).text() != self.prefilled.1
+    }
+
+    fn label_of(&self, label: &str, agent: Option<&str>) -> SharedString {
+        if agent.is_some_and(|a| self.missing.contains(&a)) {
+            t!("agent-not-installed", agent = label).into()
+        } else {
+            label.to_owned().into()
         }
     }
 
@@ -253,6 +309,8 @@ impl Sheet {
         if let Some(spec) = self.run_spec(cx) {
             self.error = if spec.agents.is_empty() {
                 Some(t!("err-pick-agent").into())
+            } else if let Some(m) = self.picked_missing() {
+                Some(t!("err-agent-missing", agent = m).into())
             } else if spec.task.is_empty() {
                 Some(t!("err-need-task").into())
             } else {
@@ -276,6 +334,11 @@ impl Sheet {
         let spec = self.spec(cx)?;
         if spec.task.is_empty() {
             self.error = Some(t!("err-need-task").into());
+            cx.notify();
+            return None;
+        }
+        if let Some(m) = self.picked_missing() {
+            self.error = Some(t!("err-agent-missing", agent = m).into());
             cx.notify();
             return None;
         }
@@ -334,7 +397,13 @@ impl Render for Sheet {
         };
         let to = Choices::new(
             "handoff-to",
-            self.choices.iter().map(|c| c.label.clone()),
+            self.choices.iter().map(|c| {
+                let new = match &c.target {
+                    Target::New { agent } => Some(agent.as_str()),
+                    Target::Terminal { .. } => None,
+                };
+                self.label_of(&c.label, new)
+            }),
             self.choice,
         )
         .on_select(set(Rc::new(|s, i| s.choice = i)));
@@ -343,7 +412,7 @@ impl Render for Sheet {
         let lanes = self.parallel.as_ref().map(|picked| {
             Choices::new(
                 "parallel-agents",
-                PARALLEL_AGENTS.map(|(label, _)| label),
+                PARALLEL_AGENTS.map(|(label, name)| self.label_of(label, Some(name))),
                 0,
             )
             .chosen(
@@ -392,6 +461,10 @@ impl Render for Sheet {
                 Permission::Write
             }
         })));
+        let enforced = self
+            .choices
+            .get(self.choice)
+            .map(|c| permission_line(&c.target, self.permission));
         let preview = self.preview.clone().map(|text| {
             form::code_block(t, text)
                 .id("handoff-preview")
@@ -470,7 +543,11 @@ impl Render for Sheet {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(cx)))
             .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(SheetEvent::Dismiss)))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(SheetEvent::Dismiss)))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if !this.edited(cx) {
+                    cx.emit(SheetEvent::Dismiss)
+                }
+            }))
             .child(if parallel {
                 title(t, t!("title-parallel"), t!("subtitle-parallel"))
             } else {
@@ -499,7 +576,15 @@ impl Render for Sheet {
                     t!("row-include"),
                     div().flex().flex_col().child(diff).child(summary),
                 ))
-                .child(Self::row(t, t!("row-permission"), permission))
+                .child(Self::row(
+                    t,
+                    t!("row-permission"),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(permission)
+                        .children(enforced.map(|line| form::note(t, line))),
+                ))
             })
             .children(preview)
             .child(footer)
@@ -541,15 +626,22 @@ fn tone(s: State) -> Tone {
     }
 }
 
-/// 「終端 1 的 claude → 新的 codex（終端 4）· 唯讀 · 5 個檔案 · +20 −5」。
-pub fn route(h: &Handoff) -> String {
-    let from = match &h.from.agent {
+/// 還開著的終端現在叫什麼（和側欄同一個名稱）；關掉了是 None。
+pub type Who<'a> = &'a dyn Fn(u64) -> Option<String>;
+
+/// 「修登入頁 · Claude Code → 新的 codex · 唯讀 · 5 個檔案 · +20 −5」。關掉的終端只剩編號。
+pub fn route(h: &Handoff, who: Who) -> String {
+    let from = who(h.from.session).unwrap_or_else(|| match &h.from.agent {
         Some(a) => t!("route-from-agent", id = h.from.session, agent = a),
         None => t!("route-terminal", id = h.from.session),
-    };
+    });
     let to = match (&h.to, h.to_session) {
-        (Target::Terminal { session }, _) => t!("route-terminal", id = *session),
-        (Target::New { agent }, Some(s)) => t!("route-new-in", agent = agent, id = s),
+        (Target::Terminal { session }, _) => {
+            who(*session).unwrap_or_else(|| t!("route-terminal", id = *session))
+        }
+        (Target::New { agent }, Some(s)) => {
+            who(s).unwrap_or_else(|| t!("route-new-in", agent = agent, id = s))
+        }
         (Target::New { agent }, None) => t!("new-agent", agent = agent),
     };
     let mut parts = vec![format!("{from} → {to}")];
@@ -578,14 +670,26 @@ pub enum CardAction {
 pub enum RunCardAction {
     /// 前往這個 lane 的終端。
     Go(usize),
-    /// 採用這個 lane。
+    /// 採用這個 lane：先說會改哪裡，確定了才套上去。
     Adopt(usize),
+    ConfirmAdopt(usize),
+    /// 把採用的變更拿掉。
+    Undo,
+    /// 取消還沒開始的 lane。
+    Cancel(usize),
     /// 清掉 worktree 與分支（還沒採用任何一個時先問一次）。
     Clean,
     /// 確定清掉（還沒採用）。
     ConfirmClean,
-    /// 不清了。
-    KeepClean,
+    /// 不清了、先不採用。
+    Never,
+}
+
+/// 並行執行的卡片上正在問的事。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirm {
+    Clean(u64),
+    Adopt(u64, usize),
 }
 
 type OnAction = Rc<dyn Fn(u64, CardAction, &mut Window, &mut App)>;
@@ -659,9 +763,9 @@ fn record(
         .child(
             div()
                 .flex()
-                .items_baseline()
+                .items_start()
                 .gap(px(8.0))
-                .child(mono(t, label).flex_none())
+                .child(mono(t, label).flex_none().line_height(px(20.0)))
                 .children(extra.map(|e| form::note(t, e).flex_none()))
                 .child(form::note(t, route).flex_1().min_w_0()),
         )
@@ -684,7 +788,8 @@ fn quote(t: &UiTokens, text: String, ink: plume_kit::plume_theme::Rgb) -> gpui::
 fn render_run(
     r: &Run,
     handoffs: &[&Handoff],
-    confirm_clean: bool,
+    confirm: Option<Confirm>,
+    who: Who,
     t: &UiTokens,
     on_run: &OnRun,
 ) -> impl IntoElement {
@@ -698,10 +803,26 @@ fn render_run(
     };
     let (status, status_tone) = run_status(r);
     let base = &r.base[..r.base.len().min(7)];
-    let mut meta = t!("run-meta", id = r.from.session, base = base);
+    let from = who(r.from.session).unwrap_or_else(|| t!("route-terminal", id = r.from.session));
+    let mut meta = t!("run-meta", from = from, base = base);
     if let Some(b) = &r.branch {
         meta.push_str(&t!("run-branch", branch = b));
     }
+    // 問一句：說明在上，做與不做在下。
+    let ask =
+        |text: String, warn: bool, yes: Button| {
+            div()
+                .mt(px(8.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(form::note(t, text).when(warn, |d| d.text_color(color(c.state_error))))
+                .child(
+                    div().flex().gap(px(20.0)).child(yes).child(
+                        button(RunCardAction::Never, "never".into(), t!("clean-keep")).quiet(),
+                    ),
+                )
+        };
     let lanes = r.lanes.iter().enumerate().map(|(i, l)| {
         let to_session = handoffs
             .iter()
@@ -713,13 +834,25 @@ fn render_run(
             && l.state.finished()
             && l.stat.as_ref().is_none_or(|s| s.files > 0);
         let mut actions = Vec::new();
-        if can_adopt {
+        // 正在問要不要採用這個：按鈕在下面那一問裡，不要有兩個。
+        let asking = confirm == Some(Confirm::Adopt(id, i));
+        if can_adopt && !asking {
             actions.push(
                 button(RunCardAction::Adopt(i), format!("adopt-{i}"), t!("adopt"))
                     .glyph(Glyph::Check),
             );
         }
-        if to_session.is_some() && !matches!(l.state, State::Queued) {
+        if matches!(l.state, State::Queued | State::Sent) {
+            actions.push(
+                button(
+                    RunCardAction::Cancel(i),
+                    format!("cancel-{i}"),
+                    t!("cancel"),
+                )
+                .glyph(Glyph::Close),
+            );
+        }
+        if to_session.and_then(who).is_some() {
             actions.push(button(RunCardAction::Go(i), format!("go-{i}"), t!("prompt-go")).quiet());
         }
         div()
@@ -749,6 +882,27 @@ fn render_run(
                     .children(actions),
             )
             .child(form::note(t, lane_meta(l)))
+            .when(asking, |d| {
+                let text = t!(
+                    "adopt-confirm",
+                    stat = l
+                        .stat
+                        .as_ref()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| t!("lane-changes-unknown")),
+                    root = crate::workbench::tilde(&r.root)
+                );
+                d.child(ask(
+                    text,
+                    false,
+                    button(
+                        RunCardAction::ConfirmAdopt(i),
+                        format!("adopt-yes-{i}"),
+                        t!("adopt"),
+                    )
+                    .glyph(Glyph::Check),
+                ))
+            })
             .children(l.error.clone().map(|e| quote(t, e, c.state_error)))
             .children(
                 l.result
@@ -758,38 +912,27 @@ fn render_run(
     });
     let footer = if r.cleaned || !r.finished() {
         None
-    } else if confirm_clean {
-        Some(
-            div()
-                .mt(px(8.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(form::note(t, t!("clean-warning")).text_color(color(c.state_error)))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(20.0))
-                        .child(
-                            button(
-                                RunCardAction::ConfirmClean,
-                                "confirm".into(),
-                                t!("clean-confirm"),
-                            )
-                            .glyph(Glyph::Close),
-                        )
-                        .child(
-                            button(RunCardAction::KeepClean, "keep".into(), t!("clean-keep"))
-                                .quiet(),
-                        ),
-                ),
-        )
+    } else if confirm == Some(Confirm::Clean(id)) {
+        Some(ask(
+            t!("clean-warning"),
+            true,
+            button(
+                RunCardAction::ConfirmClean,
+                "confirm".into(),
+                t!("clean-confirm"),
+            )
+            .glyph(Glyph::Close),
+        ))
     } else {
         Some(
             div()
                 .mt(px(6.0))
                 .flex()
-                .child(button(RunCardAction::Clean, "clean".into(), t!("clean-worktrees")).quiet()),
+                .gap(px(20.0))
+                .child(button(RunCardAction::Clean, "clean".into(), t!("clean-worktrees")).quiet())
+                .when(r.adopted.is_some(), |d| {
+                    d.child(button(RunCardAction::Undo, "undo".into(), t!("adopt-undo")).quiet())
+                }),
         )
     };
     div()
@@ -821,7 +964,8 @@ fn render_run(
 pub fn render_list(
     all: &[&Handoff],
     runs: &[&Run],
-    confirm_clean: Option<u64>,
+    confirm: Option<Confirm>,
+    who: Who,
     t: &UiTokens,
     on_new: OnNew,
     on_action: OnAction,
@@ -847,7 +991,8 @@ pub fn render_list(
             State::Failed | State::Cancelled => actions.push(act(CardAction::Retry, t!("retry"))),
             _ => {}
         }
-        if h.to_session.is_some() && !matches!(h.state, State::Draft | State::Queued) {
+        // 關掉了的終端沒有地方可以去。
+        if h.to_session.and_then(who).is_some() && h.state != State::Draft {
             actions.push(act(CardAction::Go, t!("prompt-go")).quiet());
         }
         div()
@@ -861,8 +1006,13 @@ pub fn render_list(
                 h.label(),
                 plume_kit::status_text(t, h.state.name(), tone(h.state)),
                 (h.attempt > 1).then(|| t!("attempt", n = h.attempt)),
-                route(h),
+                route(h, who),
             ))
+            .children(
+                h.hold
+                    .filter(|_| h.state == State::Queued)
+                    .map(|hold| form::note(t, hold.text()).mt(px(6.0))),
+            )
             .children(
                 h.result
                     .clone()
@@ -905,7 +1055,7 @@ pub fn render_list(
                 .border_color(color(c.line_control))
                 .children(
                     runs.iter()
-                        .map(|r| render_run(r, all, confirm_clean == Some(r.id), t, &on_run)),
+                        .map(|r| render_run(r, all, confirm, who, t, &on_run)),
                 )
                 .children(cards)
                 .when(empty, |d| {
@@ -943,11 +1093,30 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            route(&h),
+            route(&h, &|_| None),
             "終端 1 的 claude → 新的 codex（終端 4） · 唯讀 · 2 個檔案 · +13 −3"
+        );
+        // 還開著的用畫面上的名稱，不用編號。
+        assert_eq!(
+            route(&h, &|s| (s == 1).then(|| "修登入頁 · Claude Code".into())),
+            "修登入頁 · Claude Code → 新的 codex（終端 4） · 唯讀 · 2 個檔案 · +13 −3"
         );
         assert_eq!(clip_lines("a\nb\nc", 2), "a\nb\n…");
         assert_eq!(clip_lines("a\nb", 2), "a\nb");
+    }
+
+    #[test]
+    fn read_only_says_what_holds_it() {
+        let new = |a: &str| Target::New { agent: a.into() };
+        let line = |t: &Target| permission_line(t, Permission::ReadOnly);
+        assert!(line(&new("codex")).contains("沙盒"));
+        assert!(line(&new("claude")).contains("編輯工具"));
+        // 開著的終端：Plume 管不到它的權限，不能說得像管得到。
+        assert!(line(&Target::Terminal { session: 1 }).contains("不變"));
+        assert_eq!(
+            permission_line(&new("codex"), Permission::Write),
+            permission_line(&Target::Terminal { session: 1 }, Permission::Write)
+        );
     }
 
     #[test]

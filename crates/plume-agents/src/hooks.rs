@@ -20,7 +20,7 @@
 use plume_i18n::t;
 use serde_json::Value;
 
-use crate::{AgentState, Ask, BlockReason, Progress, Report, Step};
+use crate::{AgentState, Ask, BlockReason, Progress, Report, Step, Waits};
 
 /// 支援的代理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +55,9 @@ pub fn report(agent: Agent, input: &Value) -> Report {
     let mut r = Report {
         agent: Some(agent.name().into()),
         agent_session: s(input, "session_id").map(str::to_owned),
+        origin: s(input, "agent_id")
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned),
         ..Report::default()
     };
     let event = s(input, "hook_event_name").unwrap_or_default();
@@ -83,14 +86,17 @@ pub fn report(agent: Agent, input: &Value) -> Report {
                 r.state = Some(AgentState::Blocked);
                 r.reason = Some(BlockReason::Question);
                 r.detail = Some(question(tool_input).unwrap_or_else(|| t!("reason-question")));
+                r.waits = Some(Waits::Opens);
             } else {
                 r.state = Some(AgentState::Working);
                 r.activity = Some(activity(tool, tool_input, cwd));
+                r.waits = Some(Waits::Keeps);
             }
             r.plan = plan(tool_input);
         }
         "PermissionRequest" => {
             r.state = Some(AgentState::Blocked);
+            r.waits = Some(Waits::Opens);
             // Claude Code 2.1 在 AskUserQuestion 的 PreToolUse 之後也送 PermissionRequest：
             // 那還是一個問題（選項是答案，不是允許／拒絕），不要蓋成權限請求。
             if is_question_tool(tool) {
@@ -106,49 +112,62 @@ pub fn report(agent: Agent, input: &Value) -> Report {
             r.state = Some(AgentState::Working);
             r.step = Some(Step::Ok);
             r.tests = input.get("tool_response").and_then(tests_in);
+            r.waits = Some(finishes(tool, tool_input, cwd));
         }
         "PostToolUseFailure" => {
             if input.get("is_interrupt").and_then(Value::as_bool) != Some(true) {
                 r.state = Some(AgentState::Working);
                 r.step = Some(Step::Failed);
+                r.waits = Some(finishes(tool, tool_input, cwd));
             }
         }
+        // 一批工具都做完了、又去問模型了：這個代理沒有在等的了。
         "PostToolBatch" | "PreModelRequest" | "PostModelRequest" => {
             r.state = Some(AgentState::Working);
+            r.waits = Some(Waits::Clears);
         }
         "SubagentStart" => {
             r.state = Some(AgentState::Working);
+            r.waits = Some(Waits::Keeps);
             r.activity = Some(match s(input, "agent_type") {
                 Some(t) if !t.is_empty() => t!("a-subagent-type", kind = t),
                 _ => t!("a-subagent"),
             });
         }
-        "SubagentStop" => r.state = Some(AgentState::Working),
+        "SubagentStop" => {
+            r.state = Some(AgentState::Working);
+            r.waits = Some(Waits::Clears);
+        }
         "PreCompact" => {
             r.state = Some(AgentState::Working);
+            r.waits = Some(Waits::Keeps);
             r.activity = Some(t!("a-compact"));
         }
         "Notification" => match s(input, "notification_type").unwrap_or_default() {
             "permission_prompt" => {
                 r.state = Some(AgentState::Blocked);
                 r.reason = Some(BlockReason::Permission);
+                r.waits = Some(Waits::Keeps);
             }
             "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input" => {
                 r.state = Some(AgentState::Blocked);
                 r.reason = Some(BlockReason::Question);
                 r.detail = s(input, "message").map(clip);
+                r.waits = Some(Waits::Keeps);
             }
             "idle_prompt" => r.state = Some(AgentState::Idle),
             _ => {}
         },
         "Stop" => {
             r.state = Some(AgentState::Done);
+            r.waits = Some(Waits::Clears);
             r.message = s(input, "last_assistant_message")
                 .map(clip_message)
                 .filter(|m| !m.is_empty());
         }
         "StopFailure" => {
             r.state = Some(AgentState::Errored);
+            r.waits = Some(Waits::Clears);
             r.detail = s(input, "error").map(clip);
         }
         "Interrupt" => {
@@ -162,6 +181,20 @@ pub fn report(agent: Agent, input: &Value) -> Report {
         _ => {}
     }
     r
+}
+
+/// 做完的這個工具呼叫，它的請求（有的話）長什麼樣：和 [`report`] 在請求時寫的一樣。
+fn finishes(tool: &str, input: &Value, cwd: Option<&str>) -> Waits {
+    if is_question_tool(tool) {
+        return Waits::Finishes {
+            detail: Some(question(input).unwrap_or_else(|| t!("reason-question"))),
+            ask: None,
+        };
+    }
+    Waits::Finishes {
+        detail: Some(request(tool, input, cwd)),
+        ask: ask(tool, input),
+    }
 }
 
 /// 指示的頭三行與尾三行（非空白行，各截到 80 個字元）：夠用來在畫面上認出它。

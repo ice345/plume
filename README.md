@@ -74,7 +74,7 @@ plume approve q-3                                                               
 ```
 
 `approve` / `deny` 送按鍵之前，plumed 先確認畫面上真的是那個代理的權限對話框，不是就不送；每一筆寫進 socket 旁的 `audit.log`。
-GUI 在有代理等你時，側欄最上面是「等你」（誰、等了多久、請求的全文，可以直接允許或拒絕）；⌘↵ 把焦點移到最早的請求，不代為回答。
+GUI 在有代理等你時，側欄最上面是「等你」（誰、等了多久、請求的全文，可以直接允許或拒絕）；⌘↵ 把焦點移到等最久的請求（再按一次是下一個），不代為回答。
 Plume 不在前景時：等你立即通知（Dock 圖示跳一下），完成、出錯、代理在工作中結束（崩潰、被中斷）2.4 秒內合併成一則；Dock 徽章是等你的終端數。
 
 變更（M4）：plumed 追蹤每個終端所在的 git 工作目錄，輸出停下來或代理做完一步時重算相對 HEAD 的變更（含未追蹤的檔案）。
@@ -104,6 +104,7 @@ plume handoff retry h-2                                          # 失敗或取�
 ```sh
 plume divisi $id 加上分頁 API --agents claude,codex --wait   # 等全部做完，印出比較：狀態、測試、變更、用時
 plume parallel adopt p-1 codex                               # 把 codex 的變更套到原本的工作目錄（套不上就不改）
+plume parallel adopt p-1 --undo                              # 把採用的變更拿掉（清掉 worktree 之前）
 plume parallel clean p-1                                     # 拿掉 worktree 與分支
 ```
 

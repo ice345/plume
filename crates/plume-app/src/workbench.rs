@@ -67,6 +67,9 @@ actions!(
         OpenPalette,
         GoToRequest,
         ContinueLast,
+        OpenProject,
+        NewClaude,
+        NewCodex,
         OpenHandoff,
         ReviewHandoff,
         StartParallel,
@@ -148,6 +151,9 @@ fn hint(cx: &App, action: &str) -> Option<String> {
         .map(|k| pretty_keys(k))
 }
 
+/// 命令面板裡「前往某個終端」的名稱：後面是會話 ID。
+const GO_TO: &str = "terminal-session:";
+
 /// 命令面板裡的命令。
 fn commands(cx: &App) -> Vec<Command> {
     let c = |action: &'static str, group: &str, title: &str, words: &'static str| {
@@ -188,6 +194,24 @@ fn commands(cx: &App) -> Vec<Command> {
             "group-terminal",
             "cmd-new-tab",
             "new tab 新分頁 分頁",
+        ),
+        c(
+            "plume::OpenProject",
+            "group-terminal",
+            "cmd-open-project",
+            "open project folder directory workspace 打開 專案 資料夾",
+        ),
+        c(
+            "plume::NewClaude",
+            "group-agent",
+            "cmd-new-claude",
+            "new start agent claude code 新的 開始 代理",
+        ),
+        c(
+            "plume::NewCodex",
+            "group-agent",
+            "cmd-new-codex",
+            "new start agent codex 新的 開始 代理",
         ),
         c(
             "plume::NextTab",
@@ -590,7 +614,10 @@ pub struct Workbench {
     /// 並行執行（plumed 送來的；依 ID）。
     runs: std::collections::BTreeMap<u64, plume_handoff::Run>,
     /// 等使用者確認清掉的並行執行（還沒採用任何一個）。
-    confirm_clean: Option<u64>,
+    confirm: Option<crate::handoffs::Confirm>,
+    /// 每次並行執行開了哪些終端（它們放在同一個分頁）。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    lanes: HashMap<u64, Vec<u64>>,
     /// `PLUME_SHOW=changes|handoffs|sheet|review|preview|parallel|tutti|settings|settings-分類|welcome|welcome-agents`：
     /// 打開時切到「交接」分頁、打開交接單、打開審閱的交接單並預覽全文、打開並行執行、打開廣播、
     /// 打開設定、打開引導、打開引導並按「並排打開」（截圖與端到端測試用，不必送按鍵）。
@@ -629,7 +656,7 @@ pub struct Workbench {
     #[cfg_attr(not(unix), allow(dead_code))]
     show_diff: Option<String>,
     /// 正在回答的請求，與回答的結果（出錯時；幾秒後消失）。
-    answering: Option<String>,
+    answering: std::collections::HashSet<String>,
     /// 底部那條的一句話：內容、什麼時候、是不是錯誤（8 秒後消失；錯誤先說）。
     prompt_note: Option<(SharedString, Instant, bool)>,
     /// 通知：策略與送到哪裡。
@@ -705,7 +732,8 @@ impl Workbench {
             onboarding: None,
             handoffs: Default::default(),
             runs: Default::default(),
-            confirm_clean: None,
+            confirm: None,
+            lanes: HashMap::new(),
             show: std::env::var("PLUME_SHOW").ok(),
             config: plume_config::Config::default(),
             config_stamp: None,
@@ -723,7 +751,7 @@ impl Workbench {
             git_info: HashMap::new(),
             changes: Default::default(),
             show_diff: std::env::var("PLUME_SHOW_DIFF").ok(),
-            answering: None,
+            answering: Default::default(),
             prompt_note: None,
             #[cfg(unix)]
             notices: plume_agents::notify::Policy::default(),
@@ -1096,7 +1124,11 @@ impl Workbench {
                 self.tidy_tabs(cx);
                 self.focus_pane(self.panes.len() - 1, window, cx);
             }
-            Err(e) => log::error!("無法開新終端：{e:#}"),
+            Err(e) => {
+                log::error!("無法開新終端：{e:#}");
+                self.note_error(t!("err-open-terminal", e = format!("{e:#}")));
+                cx.notify();
+            }
         }
     }
 
@@ -1206,6 +1238,66 @@ impl Workbench {
         .detach();
     }
 
+    /// 每個終端裡還在跑的東西（代理、程式）。
+    fn running(&self, cx: &App) -> Vec<Running> {
+        self.panes
+            .iter()
+            .filter_map(|p| {
+                let v = p.read(cx);
+                let s = v.session_id().0;
+                if v.pending || v.exit_code.is_some() {
+                    return None;
+                }
+                running_in(self.agents.get(&s), self.procs.get(&s))
+            })
+            .collect()
+    }
+
+    /// ⌘Q。終端跑在 plumed 裡，結束 Plume 之後代理還在做事，但有人等你時沒有東西會通知你：先說，
+    /// 收起來就還會通知。跑在 Plume 裡時相反，會一起結束。沒有這些事就直接結束。
+    pub fn quit_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let running = self.running(cx);
+        let local = matches!(self.spawner.backend, Backend::Local(_));
+        let busy = running
+            .iter()
+            .filter(|r| local || matches!(r, Running::AgentBusy(_)))
+            .count();
+        if busy == 0 || self.bench.is_some() {
+            cx.quit();
+            return;
+        }
+        let (title, detail, buttons) = if local {
+            (
+                t!("quit-local", n = busy),
+                t!("quit-local-detail"),
+                vec![
+                    gpui::PromptButton::ok(t!("quit-now")),
+                    gpui::PromptButton::cancel(t!("cancel")),
+                ],
+            )
+        } else {
+            (
+                t!("quit-agents", n = busy),
+                t!("quit-agents-detail"),
+                vec![
+                    gpui::PromptButton::ok(t!("quit-now")),
+                    gpui::PromptButton::new(t!("quit-put-away")),
+                    gpui::PromptButton::cancel(t!("cancel")),
+                ],
+            )
+        };
+        let answer = window.prompt(gpui::PromptLevel::Info, &title, Some(&detail), &buttons, cx);
+        cx.spawn(async move |_, cx| {
+            let answer = answer.await;
+            cx.update(|cx| match answer {
+                Ok(0) => cx.quit(),
+                Ok(1) if !local => put_away(cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
     /// 關掉這個終端（結束裡面的程式）。
     fn close_session(&mut self, session: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.pane_of(session, cx) {
@@ -1274,6 +1366,10 @@ impl Workbench {
         window.on_window_should_close(cx, |_, cx| {
             put_away(cx);
             false
+        });
+        cx.set_global(MainWindow {
+            window: window.window_handle(),
+            workbench: cx.entity().downgrade(),
         });
         cx.on_focus_lost(window, |wb, window, cx| {
             if !wb.overlay_open()
@@ -1752,6 +1848,42 @@ impl Workbench {
         }
     }
 
+    /// 重新啟動 plumed 會停下裡面在跑的程式：先說有幾個。
+    #[cfg(unix)]
+    pub(super) fn ask_restart_daemon(
+        &mut self,
+        pid: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let detail = match &self.spawner.backend {
+            // 協議不合、連不上的舊版：不知道裡面有什麼。
+            Backend::Local(_) => t!("restart-ask-unknown"),
+            Backend::Daemon(_) => match self.running(cx).len() {
+                0 => t!("restart-ask-none"),
+                n => t!("restart-ask-running", n = n),
+            },
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &t!("restart-ask"),
+            Some(&detail),
+            &[
+                gpui::PromptButton::ok(t!("strip-restart")),
+                gpui::PromptButton::cancel(t!("cancel")),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                    wb.restart_old_daemon(pid, window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     /// 結束更新前的舊版 plumed（它會存好終端、放開 socket），再連上新版：終端從資料庫接回，
     /// 之前在跑的程式是「待續」。現在在 Plume 裡跑的終端會被換掉。
     #[cfg(unix)]
@@ -1994,38 +2126,31 @@ impl Workbench {
                     }
                     continue;
                 }
-                // 別處（`plume spawn`、代理）開的會話：加一個面板，不搶焦點。
+                // 別處（`plume spawn`、代理、交接）開的會話：加一個面板，不搶焦點。
                 if let plume_ipc::Event::SessionAdded { session } = ev {
-                    let alive = this.update(cx, |wb: &mut Workbench, cx| {
-                        if wb
-                            .panes
-                            .iter()
-                            .any(|p| p.read(cx).session_id().0 == session)
-                        {
-                            return;
-                        }
+                    let asked = this.update(cx, |wb: &mut Workbench, cx| {
                         let Backend::Daemon(r) = &wb.spawner.backend else {
-                            return;
+                            return None;
                         };
-                        let info = r
-                            .list()
-                            .ok()
-                            .and_then(|l| l.into_iter().find(|s| s.id == session));
-                        let Some(info) = info else { return };
-                        match wb.spawner.reattach(&info, cx) {
-                            Ok(pane) => {
-                                Self::subscribe(&pane, cx);
-                                wb.panes.push(pane);
-                                let focused = wb.focused;
-                                for (j, p) in wb.panes.iter().enumerate() {
-                                    p.update(cx, |v, _| v.set_active(j == focused));
-                                }
-                                cx.notify();
-                            }
-                            Err(e) => log::error!("無法接上會話 {session}：{e:#}"),
+                        if wb.pane_of(session, cx).is_some() {
+                            return None;
                         }
+                        let r = r.clone();
+                        Some(cx.background_spawn(async move { r.list() }))
                     });
-                    if alive.is_err() {
+                    let info = match asked {
+                        Ok(Some(task)) => task
+                            .await
+                            .ok()
+                            .and_then(|l| l.into_iter().find(|s| s.id == session)),
+                        Ok(None) => None,
+                        Err(_) => return,
+                    };
+                    let Some(info) = info else { continue };
+                    if this
+                        .update(cx, |wb: &mut Workbench, cx| wb.add_session(&info, cx))
+                        .is_err()
+                    {
                         return;
                     }
                     continue;
@@ -2077,6 +2202,39 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// 別處開的會話：接上，放進它該在的分頁，不搶焦點。
+    #[cfg(unix)]
+    fn add_session(&mut self, info: &plume_ipc::SessionInfo, cx: &mut Context<Self>) {
+        // 等清單的時候可能已經有了（這個視窗自己開的）。
+        if self.pane_of(info.id, cx).is_some() {
+            return;
+        }
+        match self.spawner.reattach(info, cx) {
+            Ok(pane) => {
+                Self::subscribe(&pane, cx);
+                self.panes.push(pane);
+                let focused = self.focused;
+                for (j, p) in self.panes.iter().enumerate() {
+                    p.update(cx, |v, _| v.set_active(j == focused));
+                }
+                if let Some(run) = info.run {
+                    self.lanes.entry(run).or_default().push(info.id);
+                }
+                let run = info.run.map(|r| {
+                    (
+                        t!("tab-run", run = plume_handoff::run::run_label(r)),
+                        self.lanes[&r].clone(),
+                    )
+                });
+                place(&mut self.tabs, info.id, info.beside, run);
+                // 視窗收起來時不重畫：分頁現在就對齊，下一個開在它旁邊的才找得到它。
+                self.tidy_tabs(cx);
+                cx.notify();
+            }
+            Err(e) => log::error!("無法接上會話 {}：{e:#}", info.id),
+        }
     }
 
     /// 重新連上 plumed（沒在跑就啟動它：會話從資料庫回來，之前在跑的是「待續」）。
@@ -2185,9 +2343,7 @@ impl Workbench {
         self.git_stats.clear();
         self.handoffs.clear();
         self.runs.clear();
-        self.confirm_clean = None;
-        self.sheet = None;
-        self.tutti = None;
+        self.confirm = None;
         self.daemon_lost = false;
         self.reconnecting = false;
         self.daemon_error = None;
@@ -2196,7 +2352,10 @@ impl Workbench {
         self.note(t!("reconnected", n = n, pid = r.daemon_pid()));
         log::info!("重新連上 plumed（pid {}），接回 {n} 個終端", r.daemon_pid());
         self.watch_daemon(events, window, cx);
-        self.focus_pane(self.focused, window, cx);
+        // 正在寫的交接單、廣播留著：焦點也還給它。
+        if !self.overlay_open() {
+            self.focus_pane(self.focused, window, cx);
+        }
         cx.notify();
     }
 
@@ -2210,7 +2369,25 @@ impl Workbench {
 
     /// 選單列的羽毛：照設定放上或拿掉（量測時不放）。
     pub fn watch_menubar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.window_handle = Some(window.window_handle());
+        let handle = window.window_handle();
+        self.window_handle = Some(handle);
+        // 點了通知：和點選單列的那一項一樣，回到那個終端。
+        #[cfg(unix)]
+        if let Some(rx) = crate::notify::clicks(self.notify_mode) {
+            cx.spawn(async move |this, cx| {
+                while let Ok(s) = rx.recv().await {
+                    let alive = cx.update_window(handle, |_, window, cx| {
+                        this.update(cx, |wb, cx| {
+                            wb.on_menubar_pick(crate::menubar::Pick::Session(s), window, cx)
+                        })
+                    });
+                    if !matches!(alive, Ok(Ok(()))) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let on = self.config.ui.menu_bar;
         self.set_menubar(on, cx);
     }
@@ -2244,7 +2421,7 @@ impl Workbench {
         }
     }
 
-    /// 選單列上點了一項：Plume 拿到前面，回到那個終端。
+    /// 選單列上點了一項、或點了通知：Plume 拿到前面，回到那個終端。
     fn on_menubar_pick(
         &mut self,
         pick: crate::menubar::Pick,
@@ -2453,7 +2630,24 @@ impl Workbench {
         if self.overlay_open() {
             return;
         }
-        let commands = commands(cx);
+        let mut commands = commands(cx);
+        // 也找得到終端：打它的名稱或資料夾就過去。
+        if self.panes.len() > 1 {
+            commands.extend(
+                (0..self.panes.len())
+                    .filter(|i| *i != self.focused)
+                    .map(|i| {
+                        let s = self.panes[i].read(cx).session_id().0;
+                        let place = self.place_of(Some(s)).0;
+                        Command::new(
+                            format!("{GO_TO}{s}"),
+                            t!("group-go-to"),
+                            self.pane_label_from(i, self.focused_session(cx), cx),
+                        )
+                        .keywords(format!("go to switch 前往 切換 {place}"))
+                    }),
+            );
+        }
         let palette = cx.new(|cx| Palette::new(commands, window, cx));
         let sub = cx.subscribe_in(
             &palette,
@@ -2479,6 +2673,14 @@ impl Workbench {
     /// 關掉面板，把動作送到焦點面板（終端的動作在那裡處理，其他的往上傳到 Workbench）。
     fn run_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
+        if let Some(i) = name
+            .strip_prefix(GO_TO)
+            .and_then(|s| s.parse().ok())
+            .and_then(|s| self.pane_of(s, cx))
+        {
+            self.focus_pane(i, window, cx);
+            return;
+        }
         match cx.build_action(name, None) {
             Ok(action) => {
                 // 延後到這次更新結束：動作可能冒泡回 Workbench 自己，同步送會重入。
@@ -2533,20 +2735,24 @@ impl Workbench {
 
     // ---------- 等你的請求 ----------
 
-    /// 最早的等你請求：(面板, 會話, 狀態)。
-    fn oldest_request(&self, cx: &App) -> Option<(usize, u64, &AgentStatus)> {
-        self.panes
+    /// ⌘↵ 要去的請求：等最久的那個；已經在一個請求上時是下一個（先不回答它，繞一圈回來）。
+    fn next_request(&self, cx: &App) -> Option<usize> {
+        let mut list: Vec<(u64, usize)> = self
+            .panes
             .iter()
             .enumerate()
             .filter_map(|(i, p)| {
-                let s = p.read(cx).session_id().0;
-                let a = self.agents.get(&s)?;
-                (a.state == AgentState::Blocked).then_some((i, s, a))
+                let a = self.agents.get(&p.read(cx).session_id().0)?;
+                (a.state == AgentState::Blocked).then_some((a.since, i))
             })
-            .min_by_key(|(_, _, a)| a.since)
+            .collect();
+        list.sort();
+        let here = list.iter().position(|(_, i)| *i == self.focused);
+        let next = here.map_or(0, |n| (n + 1) % list.len());
+        list.get(next).map(|(_, i)| *i)
     }
 
-    /// ⌘↵：把焦點移到最早的請求，不代為回答。在交接單、廣播裡是「送出」（按鈕上寫著 ⌘↵）：
+    /// ⌘↵：把焦點移到等你的請求，不代為回答；再按一次去下一個。在交接單、廣播裡是「送出」（按鈕上寫著 ⌘↵）：
     /// 焦點在輸入框時 GPUI 先找到的是這個沒有範圍的鍵位，不是交接單的。
     fn go_to_request(&mut self, _: &GoToRequest, window: &mut Window, cx: &mut Context<Self>) {
         if self.sheet.is_some() || self.tutti.is_some() {
@@ -2556,7 +2762,7 @@ impl Workbench {
         if self.overlay_open() {
             return;
         }
-        if let Some((i, _, _)) = self.oldest_request(cx) {
+        if let Some(i) = self.next_request(cx) {
             self.focus_pane(i, window, cx);
         } else if self.past_fit(self.focused, cx).is_some() {
             // 沒有人在等，眼前是還沒用過的終端：接著做最近的一段（畫面底部就是這麼寫的）。
@@ -2585,11 +2791,13 @@ impl Workbench {
         if self.onboarding_open() {
             return;
         }
+        if matches!(self.spawner.backend, Backend::Local(_)) {
+            self.needs_daemon(cx);
+            return;
+        }
         self.tutti = None;
         self.palette = None;
-        if !matches!(self.spawner.backend, Backend::Local(_))
-            && let Some(from) = self.focused_session(cx)
-        {
+        if let Some(from) = self.focused_session(cx) {
             let agent_of = |s: u64| self.agents.get(&s).and_then(|a| a.agent.clone());
             let from_agent = agent_of(from);
             let mut from_label = self.pane_label(self.focused, cx);
@@ -2604,7 +2812,7 @@ impl Workbench {
                 }
                 if agent_of(s).is_some() {
                     choices.push(Choice {
-                        label: self.pane_label(i, cx).into(),
+                        label: self.pane_label_from(i, Some(from), cx).into(),
                         target: Target::Terminal { session: s },
                     });
                 }
@@ -2648,15 +2856,133 @@ impl Workbench {
                 },
             );
             window.focus(&sheet.focus_handle(cx), cx);
+            // 哪些代理沒裝：問登入 shell 要一點時間，先打開，查到了再標。
+            #[cfg(unix)]
+            {
+                let sheet = sheet.clone();
+                self.with_setup(window, cx, move |_, setup, _, cx| {
+                    let missing = setup
+                        .agents
+                        .iter()
+                        .filter(|a| a.exe.is_none())
+                        .map(|a| a.command)
+                        .collect();
+                    sheet.update(cx, |s, cx| s.set_missing(missing, cx));
+                });
+            }
             self.sheet = Some((sheet, sub));
             cx.notify();
         }
     }
 
+    /// 沒有 plumed 時不能做的事：說一聲，不要按了沒反應。
+    fn needs_daemon(&mut self, cx: &mut Context<Self>) {
+        self.note_error(t!("err-needs-daemon"));
+        cx.notify();
+    }
+
+    /// 檢查裝了哪些代理（在背景跑登入 shell），好了再做 `then`。
+    #[cfg(unix)]
+    fn with_setup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, crate::setup::Setup, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        // 測試不跑使用者的登入 shell。
+        if cfg!(test) {
+            return;
+        }
+        let Some((plume, home, shell)) = crate::setup_ui::context() else {
+            return;
+        };
+        let task = cx.background_spawn(async move { crate::setup::check(&plume, &home, &shell) });
+        cx.spawn_in(window, async move |this, cx| {
+            let setup = task.await;
+            let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                then(wb, setup, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    // ---------- 專案與新的代理 ----------
+
+    /// ⌘O：選一個資料夾，在新分頁打開。
+    fn open_project(&mut self, _: &OpenProject, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t!("open-project-button").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                    wb.open_folder(dir, window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 在新分頁打開一個資料夾；眼前是還沒用過的終端時直接換掉它。
+    pub(super) fn open_folder(
+        &mut self,
+        dir: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = self
+            .unused(self.focused, cx)
+            .then(|| self.focused_session(cx))
+            .flatten();
+        let before = self.panes.len();
+        self.tabs.push(Tab::default());
+        self.tab = self.tabs.len() - 1;
+        self.open_pane(Some(dir), window, cx);
+        if self.panes.len() > before
+            && let Some(old) = old
+        {
+            self.close_session(old, window, cx);
+        }
+    }
+
+    /// 在焦點終端的工作區開始一個新的代理：眼前是還沒用過的終端就用它，不然開一個。
+    #[cfg(unix)]
+    fn new_agent(&mut self, command: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_setup(window, cx, move |wb, setup, window, cx| {
+            let Some(agent) = setup.agents.iter().find(|a| a.command == command) else {
+                return;
+            };
+            if agent.exe.is_none() {
+                wb.note_error(t!("err-agent-missing", agent = agent.label));
+                cx.notify();
+                return;
+            }
+            let before = wb.panes.len();
+            if !wb.unused(wb.focused, cx) {
+                wb.new_pane(&NewPane, window, cx);
+                if wb.panes.len() == before {
+                    return;
+                }
+            }
+            let line = format!("{}\r", agent.launch());
+            wb.panes[wb.focused].update(cx, |v, _| v.inject_input(line.as_bytes()));
+            cx.notify();
+        });
+    }
+
     /// 打開廣播：從焦點的終端發（不送給它自己），先列出收件者。
     fn open_tutti(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::tutti::{Tutti, TuttiEvent};
-        if matches!(self.spawner.backend, Backend::Local(_)) || self.onboarding_open() {
+        if self.onboarding_open() {
+            return;
+        }
+        if matches!(self.spawner.backend, Backend::Local(_)) {
+            self.needs_daemon(cx);
             return;
         }
         self.sheet = None;
@@ -2753,11 +3079,54 @@ impl Workbench {
             }
             s
         };
+        self.numbered(i, name)
+    }
+
+    /// 好幾個終端的名稱一樣時加上第幾個。
+    fn numbered(&self, i: usize, name: impl Fn(usize) -> String) -> String {
         let mine = name(i);
         let same: Vec<usize> = (0..self.panes.len()).filter(|&j| name(j) == mine).collect();
         match same.iter().position(|&j| j == i) {
             Some(n) if same.len() > 1 => format!("{mine} ({})", n + 1),
             _ => mine,
+        }
+    }
+
+    /// 交接單、並行執行的卡片上「從誰到誰」：代理的名字，不是任務（卡片的第一行就是任務）。
+    /// 開著不只一個工作區時加上在哪裡。
+    fn party_label(&self, i: usize, cx: &App) -> String {
+        let session = |i: usize| self.panes[i].read(cx).session_id().0;
+        let here = self.workspace_of(session(i));
+        let several = (0..self.panes.len()).any(|j| self.workspace_of(session(j)) != here);
+        self.numbered(i, |i| {
+            let n = self.name_of(i, cx);
+            let who = match n.agent.as_deref() {
+                Some(a) => frame::agent_name(a).to_owned(),
+                None => n.title.to_string(),
+            };
+            if several {
+                let place = self.place_of(Some(session(i))).0;
+                t!("party-at", who = &who, place = place.as_ref())
+            } else {
+                who
+            }
+        })
+    }
+
+    /// 同上，和 `from` 不在同一個工作區時加上它在哪裡：「修登入頁 · Codex · website」。
+    fn pane_label_from(&self, i: usize, from: Option<u64>, cx: &App) -> String {
+        let label = self.pane_label(i, cx);
+        let there = self.panes.get(i).map(|p| p.read(cx).session_id().0);
+        let at = |s: Option<u64>| s.and_then(|s| self.workspace_of(s));
+        if from.is_none() || at(there) == at(from) {
+            return label;
+        }
+        let place = self.place_of(there).0;
+        // 沒有別的名稱時，名稱就是資料夾：不說兩次。
+        if label.contains(place.as_ref()) {
+            label
+        } else {
+            format!("{label} · {place}")
         }
     }
 
@@ -2767,7 +3136,7 @@ impl Workbench {
         list.iter()
             .map(|d| {
                 let label = match self.pane_of(d.session, cx) {
-                    Some(i) => self.pane_label(i, cx),
+                    Some(i) => self.pane_label_from(i, self.focused_session(cx), cx),
                     None => {
                         let agent = d.agent.clone().unwrap_or_else(|| t!("terminal"));
                         t!("recipient-session", id = d.session, agent = &agent)
@@ -2885,7 +3254,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::handoffs::RunCardAction;
+        use crate::handoffs::{Confirm, RunCardAction};
         let Some(run) = self.runs.get(&id) else {
             return;
         };
@@ -2902,14 +3271,25 @@ impl Workbench {
                 }
                 return;
             }
-            RunCardAction::KeepClean => {
-                self.confirm_clean = None;
+            RunCardAction::Never => {
+                self.confirm = None;
                 cx.notify();
                 return;
             }
             RunCardAction::Clean if run.adopted.is_none() => {
-                self.confirm_clean = Some(id);
+                self.confirm = Some(Confirm::Clean(id));
                 cx.notify();
+                return;
+            }
+            RunCardAction::Adopt(i) => {
+                self.confirm = Some(Confirm::Adopt(id, i));
+                cx.notify();
+                return;
+            }
+            RunCardAction::Cancel(i) => {
+                if let Some(h) = run.lanes.get(i).map(|l| l.handoff) {
+                    self.act_on_handoff(h, crate::handoffs::CardAction::Cancel, cx);
+                }
                 return;
             }
             RunCardAction::Clean => plume_ipc::RunAction::Clean {
@@ -2921,26 +3301,31 @@ impl Workbench {
                 discard: true,
                 open_terminals: false,
             },
-            RunCardAction::Adopt(i) => plume_ipc::RunAction::Adopt {
+            RunCardAction::Undo => plume_ipc::RunAction::Undo,
+            RunCardAction::ConfirmAdopt(i) => plume_ipc::RunAction::Adopt {
                 lane: (i + 1).to_string(),
             },
         };
-        self.confirm_clean = None;
+        self.confirm = None;
         #[cfg(not(unix))]
         let _ = act;
         #[cfg(unix)]
         if let Backend::Daemon(r) = &self.spawner.backend {
             let r = r.clone();
+            let undo = act == plume_ipc::RunAction::Undo;
             let task = cx.background_spawn(async move { r.run_act(id, act) });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 let _ = this.update(cx, |wb: &mut Workbench, cx| {
                     match result {
                         Ok(run) => {
-                            if let Some(l) = run.adopted.and_then(|i| run.lanes.get(i))
-                                && wb.runs.get(&id).is_some_and(|r| r.adopted.is_none())
-                            {
-                                wb.note(t!("run-adopted", run = run.label(), lane = &l.name));
+                            // plumed 的事件可能先到了：看做的是什麼，不看之前的狀態。
+                            match (undo, run.adopted.and_then(|i| run.lanes.get(i))) {
+                                (true, _) => wb.note(t!("run-undone", run = run.label())),
+                                (false, Some(l)) if !run.cleaned => {
+                                    wb.note(t!("run-adopted", run = run.label(), lane = &l.name))
+                                }
+                                _ => {}
                             }
                             wb.runs.insert(run.id, run);
                         }
@@ -3022,14 +3407,15 @@ impl Workbench {
         #[cfg(unix)]
         if let Backend::Daemon(r) = &self.spawner.backend {
             let r = r.clone();
-            self.answering = Some(request.clone());
+            self.answering.insert(request.clone());
             self.prompt_note = None;
             cx.notify();
-            let task = cx.background_spawn(async move { r.answer(&request, allow) });
+            let asked = request.clone();
+            let task = cx.background_spawn(async move { r.answer(&asked, allow) });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 let _ = this.update(cx, |wb: &mut Workbench, cx| {
-                    wb.answering = None;
+                    wb.answering.remove(&request);
                     wb.prompt_note = match result {
                         Ok(true) => None,
                         Ok(false) => Some(t!("prompt-still-there").into()),
@@ -3052,7 +3438,7 @@ impl Workbench {
     }
 
     /// 底部那條說一句錯誤。
-    fn note_error(&mut self, text: impl Into<SharedString>) {
+    pub(crate) fn note_error(&mut self, text: impl Into<SharedString>) {
         self.prompt_note = Some((text.into(), Instant::now(), true));
     }
 
@@ -3569,6 +3955,19 @@ impl Render for Workbench {
                     this.continue_past(0, w, cx)
                 })),
             )
+            .on_action(cx.listener(Self::uncovered(Self::open_project)))
+            .on_action(cx.listener(Self::uncovered(|this, _: &NewClaude, w, cx| {
+                #[cfg(unix)]
+                this.new_agent("claude", w, cx);
+                #[cfg(not(unix))]
+                let _ = (this, w, cx);
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &NewCodex, w, cx| {
+                #[cfg(unix)]
+                this.new_agent("codex", w, cx);
+                #[cfg(not(unix))]
+                let _ = (this, w, cx);
+            })))
             .on_action(cx.listener(Self::cycle_light))
             .on_action(cx.listener(|this, _: &LightDay, _, cx| this.choose_light(Light::Day, cx)))
             .on_action(cx.listener(Self::uncovered(|this, _: &ShowChanges, _, cx| {
@@ -3644,6 +4043,34 @@ impl Render for Workbench {
     }
 }
 
+/// 主視窗與它的 Workbench：⌘Q 可能是在設定視窗裡按的。
+struct MainWindow {
+    window: gpui::AnyWindowHandle,
+    workbench: gpui::WeakEntity<Workbench>,
+}
+
+impl gpui::Global for MainWindow {}
+
+/// 結束 Plume；還有代理在做事時主視窗先問。
+pub fn quit(cx: &mut App) {
+    let main = cx
+        .try_global::<MainWindow>()
+        .map(|m| (m.window, m.workbench.clone()));
+    // 動作還在送的時候那個視窗借出去了：等這一輪結束。
+    cx.defer(move |cx| {
+        let asked = main.is_some_and(|(window, wb)| {
+            window
+                .update(cx, |_, window, cx| {
+                    wb.update(cx, |wb, cx| wb.quit_or_ask(window, cx)).is_ok()
+                })
+                .unwrap_or(false)
+        });
+        if !asked {
+            cx.quit();
+        }
+    });
+}
+
 /// 收起 Plume（不結束）：Dock、選單列的羽毛、⌘Tab 都叫得回來。
 fn put_away(cx: &mut App) {
     #[cfg(not(test))]
@@ -3703,6 +4130,30 @@ fn now_ms() -> u64 {
 
 /// 活動軌跡畫最近多久。
 const TRAIL_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+/// 別處開的會話放哪裡：並行執行的在自己的分頁（一起做的放在一起），接手的在交出者的分頁裡、它旁邊；
+/// 其他的不管，由 [`tidy_tabs`] 放進目前的分頁。
+#[cfg_attr(not(unix), allow(dead_code))]
+fn place(tabs: &mut Vec<Tab>, s: u64, beside: Option<u64>, run: Option<(String, Vec<u64>)>) {
+    if tabs.iter().any(|t| t.contains(s)) {
+        return;
+    }
+    if let Some((name, lanes)) = run {
+        match tabs.iter_mut().find(|t| {
+            t.name.as_deref() == Some(name.as_str()) && lanes.iter().any(|l| t.contains(*l))
+        }) {
+            Some(t) => split::auto_insert(&mut t.root, s, None),
+            None => tabs.push(Tab {
+                name: Some(name),
+                root: Some(split::Node::Leaf(s)),
+            }),
+        }
+    } else if let Some(from) = beside
+        && let Some(t) = tabs.iter_mut().find(|t| t.contains(from))
+    {
+        split::auto_insert(&mut t.root, s, Some(from));
+    }
+}
 
 /// 代理的工具呼叫 → 側欄軌跡上的刻度（最近 10 分鐘；最新且 15 秒內的是藍色）。
 /// 分頁與面板對齊：拿掉已經不在（或重複）的會話、沒有分頁的會話自動放進目前的分頁、
@@ -3977,9 +4428,10 @@ fn pane_status(
         _ => {}
     }
     let Some(a) = agent else {
-        // 沒有代理：前景有程式在跑是執行中，回到提示字元是空閒。
+        // 沒有代理：前景有程式在跑是執行中，回到提示字元是空閒。轉動的弧只給代理：
+        // 編輯器、REPL、伺服器開著就一直「在跑」，看不出是在做事還是在等你打字。
         return match proc.and_then(Proc::busy) {
-            Some(_) => plain(t!("state-running"), Tone::Quiet, Mark::Working),
+            Some(_) => plain(t!("state-running"), Tone::Quiet, Mark::Idle),
             None => plain(t!("state-idle"), Tone::Quiet, Mark::Idle),
         };
     };
@@ -4115,6 +4567,35 @@ mod tests {
         let (mut tabs, mut at) = (vec![tab(&[7, 8]), tab(&[9])], 0);
         tidy_tabs(&mut tabs, &mut at, &[8, 9, 10], Some(8));
         assert_eq!(tabs, vec![tab(&[8, 10]), tab(&[9])]);
+    }
+
+    /// 別處開的終端：並行執行的在自己的分頁、接手的在交出者旁邊，都不動目前的分頁。
+    #[test]
+    fn sessions_from_elsewhere_open_where_they_belong() {
+        let run = |lanes: &[u64]| Some(("並行 p-1".to_owned(), lanes.to_vec()));
+        let mut tabs = vec![tab(&[1]), tab(&[2])];
+        place(&mut tabs, 5, None, run(&[5]));
+        place(&mut tabs, 6, None, run(&[5, 6]));
+        assert_eq!(tabs[..2], [tab(&[1]), tab(&[2])]);
+        assert_eq!(tabs[2].name.as_deref(), Some("並行 p-1"));
+        assert_eq!(tabs[2].sessions(), [5, 6]);
+        // 同名的分頁裡沒有這次的 lane（使用者自己取的名字）：不擠進去。
+        let mut other = vec![Tab {
+            name: Some("並行 p-1".into()),
+            ..tab(&[1])
+        }];
+        place(&mut other, 5, None, run(&[5]));
+        assert_eq!(other.len(), 2);
+        // 接手的：交出者的分頁。
+        place(&mut tabs, 7, Some(1), None);
+        assert_eq!(tabs[0].sessions(), [1, 7]);
+        assert_eq!(tabs[1], tab(&[2]));
+        // 已經有位置的、不知道從哪來的：不動（後者由 tidy_tabs 放進目前的分頁）。
+        let before = tabs.clone();
+        place(&mut tabs, 7, Some(2), None);
+        place(&mut tabs, 8, Some(99), None);
+        place(&mut tabs, 9, None, None);
+        assert_eq!(tabs, before);
     }
 
     #[test]

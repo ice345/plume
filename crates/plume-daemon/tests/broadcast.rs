@@ -181,6 +181,25 @@ fn a_broadcast_reaches_agents_that_can_take_it() {
     assert_eq!(entry["sent"], serde_json::json!([working, idle]));
     assert_eq!(entry["skipped"][0]["session"], asking);
 
+    // 你正在那裡打字：不送，不然會和打到一半的字黏在一起。
+    let input = |c: &mut plume_ipc::Client, bytes: &[u8]| {
+        c.send(&plume_ipc::Envelope::Input {
+            session: plume_proto::SessionId(idle),
+            bytes: bytes.to_vec(),
+        })
+        .unwrap();
+    };
+    input(&mut c, b"\x1b[200~half\x1b[201~");
+    let held = send(&mut c, spec(vec![idle], None, true)).unwrap();
+    assert_eq!(
+        plan(&held),
+        [(
+            idle,
+            false,
+            Some("你正在那裡打字（貼上會和打到一半的字黏在一起）")
+        )]
+    );
+
     c.call(Request::Shutdown).unwrap();
     server.join().unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&dir);

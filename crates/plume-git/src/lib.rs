@@ -405,12 +405,18 @@ impl Repo {
     /// 把 patch 套到這個工作目錄（只改檔案，不動 index）。`check`：只看套不套得上，不改。
     /// 套不上時整個不套（git apply 是全有或全無）。
     pub fn apply(&self, patch: &[u8], check: bool) -> Result<()> {
+        self.run_apply(patch, if check { &["--check"] } else { &[] })
+    }
+
+    /// 把套上去的 patch 拿掉。之後又改過同一處、拿不掉時什麼都不改。
+    pub fn unapply(&self, patch: &[u8]) -> Result<()> {
+        self.run_apply(patch, &["--reverse"])
+    }
+
+    fn run_apply(&self, patch: &[u8], flags: &[&str]) -> Result<()> {
         use std::io::Write as _;
         let mut c = git(&self.root);
-        c.args(["apply", "--whitespace=nowarn"]);
-        if check {
-            c.arg("--check");
-        }
+        c.args(["apply", "--whitespace=nowarn"]).args(flags);
         c.arg("-")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

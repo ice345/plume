@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use plume_agents::{AgentState, Report, Source};
 use plume_daemon::Daemon;
-use plume_handoff::{DiffMode, Handoff, Permission, Spec, State, Target};
+use plume_handoff::{DiffMode, Handoff, Hold, Permission, Spec, State, Target};
 use plume_ipc::{Envelope, Event, HandoffAction, Request, Response, ServerMessage, SpawnRequest};
 
 fn temp_dir() -> PathBuf {
@@ -404,6 +404,69 @@ fn busy_agents_queue_new_agents_start_and_handoffs_can_be_cancelled_and_retried(
         act(&mut c, draft.id, HandoffAction::Cancel).is_err(),
         "已經結束"
     );
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 你在接手的終端打到一半：先不送，說在等什麼；清掉之後才送。換一件事、換一個接手者不算重複。
+/// 新的代理沒裝：說它沒有啟動，不會一直停在「已送出」。
+#[test]
+fn half_typed_text_holds_a_handoff_and_a_missing_agent_fails_it() {
+    let dir = temp_dir();
+    let sock = dir.join("s.sock");
+    let server = start(
+        Daemon::bind(&sock)
+            .unwrap()
+            .store(None)
+            .handoff_stall(Duration::from_secs(1))
+            .agent_command("codex", dir.join("not-here").to_str().unwrap()),
+    );
+    let mut c = plume_ipc::connect(&sock, "test").unwrap();
+    let from = spawn(&mut c, "sleep 60", &dir);
+    let got = dir.join("got.txt");
+    let to = spawn(&mut c, &format!("cat > '{}'", got.display()), &dir);
+    hook(&mut c, to, "claude", AgentState::Idle, None);
+    let typed = |c: &mut plume_ipc::Client, bytes: &[u8]| {
+        c.send(&Envelope::Input {
+            session: plume_proto::SessionId(to),
+            bytes: bytes.to_vec(),
+        })
+        .unwrap();
+    };
+    typed(&mut c, b"please delete the old");
+    let (h, _) = create(&mut c, spec(from, Target::Terminal { session: to }));
+    let held = wait_handoff(&mut c, h.id, "held", |h| h.hold.is_some());
+    assert_eq!((held.state, held.hold), (State::Queued, Some(Hold::Typing)));
+
+    // 同一個交出者，另一件事、另一個接手者：各自一張。一模一樣的才是重複。
+    let mut other = spec(from, Target::Terminal { session: to });
+    other.task = "寫變更記錄".into();
+    let (second, dup) = create(&mut c, other.clone());
+    assert!(!dup && second.id != h.id);
+    assert!(create(&mut c, other).1);
+    let new = Target::New {
+        agent: "codex".into(),
+    };
+    let (third, dup) = create(&mut c, spec(from, new));
+    assert!(!dup);
+    let failed = wait_handoff(&mut c, third.id, "failed", |h| h.state == State::Failed);
+    assert!(
+        failed.error.as_deref().unwrap().contains("codex 沒有啟動"),
+        "{failed:?}"
+    );
+
+    // 清掉草稿：排在前面的那張先送，另一張等它做完。
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(std::fs::read_to_string(&got).unwrap_or_default().is_empty());
+    typed(&mut c, b"\x15");
+    let sent = wait_handoff(&mut c, h.id, "sent", |h| h.state == State::Sent);
+    assert_eq!(sent.hold, None);
+    wait_file(&got, "\x1b[201~\n");
+    wait_handoff(&mut c, second.id, "waiting for the first", |h| {
+        h.hold == Some(Hold::Earlier)
+    });
 
     c.call(Request::Shutdown).unwrap();
     server.join().unwrap().unwrap();
