@@ -24,6 +24,7 @@ cmd-handoff = Hand Off…
 cmd-review = Ask Another Agent to Review
 cmd-parallel = Run in Parallel…
 cmd-broadcast = Broadcast…
+cmd-continue-last = Continue the last conversation
 cmd-go-to-request = Go to the Terminal That Needs You
 layout-solo = Solo
 cmd-copy = Copy
@@ -100,6 +101,15 @@ tab-start = Start
 status-daemon-unreachable = Can't reach plumed ({ $e })
 status-daemon-reconnecting = Lost the connection to plumed. Reconnecting…
 status-daemon-old = plumed is an older version. Restarting it pauses the running programs
+past-title = Earlier
+past-stopped = Where it stopped
+past-continue = Continue
+past-yesterday = Yesterday { $time }
+past-line-today = Carry on
+past-line-yesterday = Carry on from yesterday
+past-line-earlier = Carry on from last time
+past-forget = Stop listing this
+past-none = No conversation to continue yet
 strip-retry = Try again
 strip-restart = Restart it
 status-local-only = Terminals run inside Plume and end when it closes · not connected to plumed ({ $why })
@@ -455,6 +465,7 @@ d-no-keys =
         [yes] allow
        *[no] deny
     }. Answer it in the terminal
+d-past-gone = That conversation can no longer be continued: its record or its folder is gone
 d-protocol = Protocol mismatch: plumed is { $daemon }, the client is { $client }
 d-hello-first = The first call must be hello
 d-bad-call = Couldn't parse the call: { $e }

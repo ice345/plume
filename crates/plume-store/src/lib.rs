@@ -12,7 +12,10 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// 目前的資料表版本（`PRAGMA user_version`）。
-const SCHEMA: i64 = 4;
+const SCHEMA: i64 = 5;
+
+/// 做過的對話最多留幾筆（最近的）。
+const MAX_PAST: i64 = 100;
 
 /// 解壓縮的上限：壞掉的資料不能讓 daemon 配置任意大的記憶體。
 const MAX_SNAPSHOT: usize = 256 * 1024 * 1024;
@@ -100,6 +103,21 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX runs_workspace ON runs(workspace, id);
     ",
+    // 5：和代理做過的對話（終端關了也留著，之後用代理自己的會話 ID 接回去）。
+    "
+    CREATE TABLE past_agents (
+        id         INTEGER PRIMARY KEY,
+        agent      TEXT NOT NULL,
+        session    TEXT NOT NULL,
+        cwd        TEXT,
+        branch     TEXT,
+        title      TEXT NOT NULL DEFAULT '',
+        message    TEXT,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (agent, session)
+    );
+    CREATE INDEX past_agents_updated ON past_agents(updated_at);
+    ",
 ];
 
 fn now() -> i64 {
@@ -164,6 +182,19 @@ pub struct AgentRecord {
     pub name: String,
     pub session: String,
     pub cwd: Option<PathBuf>,
+}
+
+/// 和代理做過的一段對話：每做完一輪更新一次。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastAgent {
+    pub agent: AgentRecord,
+    pub branch: Option<String>,
+    /// 終端當時的標題（代理自己寫的摘要；可能是空的）。
+    pub title: String,
+    /// 代理最後說的話。
+    pub message: Option<String>,
+    /// 最後一輪做完的時刻（Unix 秒）。
+    pub updated_at: i64,
 }
 
 /// 還原用的回滾快照（`VtEngine::snapshot` 的位元組）。
@@ -652,6 +683,68 @@ impl Store {
             .query_row("SELECT COALESCE(MAX(id), 0) FROM runs", [], |r| r.get(0))?)
     }
 
+    // ── 做過的對話 ────────────────────────────────────────
+
+    /// 記下一段對話做完了一輪（同一段只留一筆）；時間由呼叫者給。
+    pub fn remember_past(&self, p: &PastAgent) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO past_agents (agent, session, cwd, branch, title, message, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(agent, session) DO UPDATE SET
+                 cwd = COALESCE(?3, cwd), branch = COALESCE(?4, branch),
+                 title = CASE WHEN ?5 = '' THEN title ELSE ?5 END,
+                 message = COALESCE(?6, message), updated_at = ?7",
+            params![
+                p.agent.name,
+                p.agent.session,
+                p.agent
+                    .cwd
+                    .as_ref()
+                    .map(|c| c.to_string_lossy().into_owned()),
+                p.branch,
+                p.title,
+                p.message,
+                p.updated_at,
+            ],
+        )?;
+        self.conn.execute(
+            "DELETE FROM past_agents WHERE id NOT IN
+                 (SELECT id FROM past_agents ORDER BY updated_at DESC, id DESC LIMIT ?1)",
+            params![MAX_PAST],
+        )?;
+        Ok(())
+    }
+
+    /// 忘掉一段對話（代理自己的紀錄不動）。
+    pub fn forget_past(&self, agent: &str, session: &str) -> Result<()> {
+        self.touch(
+            "DELETE FROM past_agents WHERE agent = ?1 AND session = ?2",
+            params![agent, session],
+        )
+    }
+
+    /// 做過的對話，最近的在前。
+    pub fn past(&self) -> Result<Vec<PastAgent>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT agent, session, cwd, branch, title, message, updated_at
+             FROM past_agents ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PastAgent {
+                agent: AgentRecord {
+                    name: r.get(0)?,
+                    session: r.get(1)?,
+                    cwd: r.get::<_, Option<String>>(2)?.map(PathBuf::from),
+                },
+                branch: r.get(3)?,
+                title: r.get(4)?,
+                message: r.get(5)?,
+                updated_at: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// 執行一個 UPDATE；目標不存在不算錯（例如終端剛被刪掉）。
     fn touch(&self, sql: &str, p: impl rusqlite::Params) -> Result<()> {
         self.conn.execute(sql, p)?;
@@ -1049,5 +1142,41 @@ mod tests {
         assert_eq!(s.last_run_id().unwrap(), 3);
         s.remove_workspace(w).unwrap();
         assert!(s.runs(w).unwrap().is_empty());
+    }
+    #[test]
+    fn past_conversations_keep_one_row_each_newest_first() {
+        let s = Store::open_in_memory().unwrap();
+        let p = |session: &str, title: &str, message: Option<&str>, at: i64| PastAgent {
+            agent: AgentRecord {
+                name: "claude".into(),
+                session: session.into(),
+                cwd: Some("/w".into()),
+            },
+            branch: Some("main".into()),
+            title: title.into(),
+            message: message.map(String::from),
+            updated_at: at,
+        };
+        s.remember_past(&p("a", "修登入", Some("第一輪"), 10))
+            .unwrap();
+        s.remember_past(&p("b", "查快取", None, 20)).unwrap();
+        // 再做一輪：同一筆，標題空的不蓋掉原來的。
+        s.remember_past(&p("a", "", Some("第二輪"), 30)).unwrap();
+        assert_eq!(
+            s.past().unwrap(),
+            [
+                p("a", "修登入", Some("第二輪"), 30),
+                p("b", "查快取", None, 20)
+            ]
+        );
+        s.forget_past("claude", "b").unwrap();
+        assert_eq!(s.past().unwrap().len(), 1);
+        for i in 0..MAX_PAST + 5 {
+            s.remember_past(&p(&format!("n{i}"), "", None, 100 + i))
+                .unwrap();
+        }
+        let all = s.past().unwrap();
+        assert_eq!(all.len() as i64, MAX_PAST);
+        assert!(all.iter().all(|x| x.updated_at > 100));
     }
 }

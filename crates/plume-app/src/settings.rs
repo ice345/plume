@@ -950,6 +950,7 @@ fn action_label(action: &str) -> String {
         "plume::OpenPalette" => "keys-palette",
         "plume::OpenSettings" => "cmd-settings",
         "plume::GoToRequest" => "cmd-go-to-request",
+        "plume::ContinueLast" => "cmd-continue-last",
         "plume::OpenHandoff" => "cmd-handoff",
         "plume::ReviewHandoff" => "cmd-review",
         "plume::StartParallel" => "cmd-parallel",

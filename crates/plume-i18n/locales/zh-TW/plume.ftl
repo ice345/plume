@@ -24,6 +24,7 @@ cmd-handoff = 交接…
 cmd-review = 交給另一個代理審閱
 cmd-parallel = 並行執行…
 cmd-broadcast = 廣播…
+cmd-continue-last = 接著做最近的對話
 cmd-go-to-request = 前往等你的終端
 layout-solo = 單欄
 cmd-copy = 複製
@@ -96,6 +97,15 @@ tab-start = 開始
 status-daemon-unreachable = 連不上 plumed（{ $e }）
 status-daemon-reconnecting = plumed 連線中斷，重新連線中…
 status-daemon-old = plumed 是更新前的舊版。重新啟動後，在跑的程式會變成待續
+past-title = 之前做的
+past-stopped = 停在這裡
+past-continue = 接著做
+past-yesterday = 昨天 { $time }
+past-line-today = 接著做下去
+past-line-yesterday = 接著昨天做下去
+past-line-earlier = 接著上次做下去
+past-forget = 不再列出來
+past-none = 還沒有可以接著做的對話
 strip-retry = 再試一次
 strip-restart = 重新啟動
 status-local-only = 終端跑在 Plume 裡，關掉就結束 · 沒有連上 plumed（{ $why }）
@@ -427,6 +437,7 @@ d-no-keys =
         [yes] 允許
        *[no] 拒絕
     }：到終端裡回答
+d-past-gone = 這段對話接不回去了：紀錄或原來的資料夾已經不在
 d-protocol = 協議版本不符：plumed 是 { $daemon }，客戶端是 { $client }
 d-hello-first = 第一個呼叫必須是 hello
 d-bad-call = 無法解析的呼叫：{ $e }

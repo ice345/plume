@@ -31,7 +31,7 @@ mod client;
 pub use client::{Client, ProtocolMismatch, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 12;
+pub const PROTOCOL: u32 = 13;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -189,6 +189,22 @@ pub enum Request {
     List,
     /// 開一個新會話。
     Spawn(SpawnRequest),
+    /// 做過的對話（終端已經關了、還接得回去的），最近的在前。
+    Past {
+        limit: usize,
+    },
+    /// 忘掉一段做過的對話：不再列出來（代理自己的紀錄不動）。
+    ForgetPast {
+        agent: String,
+        agent_session: String,
+    },
+    /// 開一個新終端，接回一段做過的對話（在它原來的資料夾）。
+    Continue {
+        agent: String,
+        agent_session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scrollback: Option<usize>,
+    },
     /// 開始接收某個會話的幀：daemon 先送快照，之後接著送增量。
     Attach {
         session: u64,
@@ -350,6 +366,9 @@ pub enum Response {
     Spawned {
         session: u64,
     },
+    Past {
+        past: Vec<PastAgent>,
+    },
     Layout {
         layout: Option<String>,
     },
@@ -420,6 +439,26 @@ pub struct Delivery {
     pub reason: Option<String>,
 }
 
+/// 和代理做過的一段對話。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastAgent {
+    pub agent: String,
+    /// 代理自己的會話 ID。
+    pub agent_session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// 終端當時的標題（代理自己寫的摘要；可能是空的）。
+    #[serde(default)]
+    pub title: String,
+    /// 代理最後說的話。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// 最後一輪做完的時刻（Unix 秒）。
+    pub at: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub id: u64,
@@ -440,6 +479,9 @@ pub struct SessionInfo {
     /// 終端前景的程序名（回到提示字元時是 shell 自己）。
     #[serde(default)]
     pub foreground: Option<String>,
+    /// 有人在裡面打過字（或一開始就指定了程式）。剛開、還沒用過的 shell 是 false。
+    #[serde(default)]
+    pub used: bool,
     /// 代理狀態（沒有代理時 state 是 unknown）。
     #[serde(default)]
     pub agent: AgentStatus,

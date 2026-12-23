@@ -443,9 +443,9 @@ impl State {
             return Ok(());
         }
         self.audit_handoff(h, session);
-        e.session.input(paste_bytes(&text));
+        e.input(paste_bytes(&text));
         std::thread::sleep(SUBMIT_DELAY);
-        e.session.input(b"\r".to_vec());
+        e.input(b"\r".to_vec());
         Ok(())
     }
 

@@ -42,7 +42,7 @@ pub(super) fn agent_name(agent: &str) -> &str {
 
 /// 標題：交接給它的任務 > 代理自己設的標題（一句摘要）> 代理的名字；沒有代理時是前景的程式、shell。
 /// shell 自己設的標題多半是路徑，回到提示字元時不用。
-fn title_of(
+pub(super) fn title_of(
     task: Option<&str>,
     agent: Option<&str>,
     osc: &str,
@@ -127,7 +127,7 @@ fn waited(since: u64, now: u64) -> String {
 
 // ---------- 底部一條 ----------
 
-/// 底部那條說什麼：一次一件，最要緊的先（連線壞了 > 舊的 plumed > 存不下來 > 有人在等 > 一句話 > 設定寫錯）。
+/// 底部那條說什麼：一次一件，最要緊的先（順序見 [`strip`]）。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Strip {
     /// 和 plumed 斷線；`Some` 是試了幾次都連不上的原因（可以再試）。
@@ -141,6 +141,8 @@ pub(super) enum Strip {
     Waiting(u64),
     Note(SharedString, bool),
     Config(SharedString),
+    /// 焦點的終端還沒用過，有做過的事可以接著做。
+    Continue,
     Quiet,
 }
 
@@ -155,6 +157,7 @@ pub(super) struct StripFacts {
     pub waiting: Option<u64>,
     pub note: Option<(SharedString, bool)>,
     pub config: Option<SharedString>,
+    pub past: bool,
 }
 
 pub(super) fn strip(f: StripFacts) -> Strip {
@@ -176,6 +179,8 @@ pub(super) fn strip(f: StripFacts) -> Strip {
         Strip::LocalOnly(why)
     } else if let Some(c) = f.config {
         Strip::Config(c)
+    } else if f.past {
+        Strip::Continue
     } else {
         Strip::Quiet
     }
@@ -812,6 +817,9 @@ impl Workbench {
                         .text_color(color(c.ink_muted)),
                 )
         });
+        // 剛開、還沒用過：下面放做過的事。
+        let past = self.past_fit(i, cx).map(|fit| self.render_past(fit, cx));
+        let t = plume_kit::tokens(cx);
         let group = SharedString::from(format!("pane-{session}"));
         let state = div()
             .ml_auto()
@@ -875,8 +883,10 @@ impl Workbench {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     .bg(term_ground)
-                    .child(pane.cached(StyleRefinement::default().size_full())),
+                    .child(pane.cached(StyleRefinement::default().size_full()))
+                    .children(past),
             )
             .children(footer)
     }
@@ -1249,6 +1259,7 @@ impl Workbench {
                 .find(|s| Some(*s) != here),
             note: self.prompt_note.as_ref().map(|(n, _, e)| (n.clone(), *e)),
             config: self.config_note.clone(),
+            past: self.past_fit(self.focused, cx).is_some(),
         }
     }
 
@@ -1350,6 +1361,14 @@ impl Workbench {
                     go = go.keys(k);
                 }
                 (message, Some(go))
+            }
+            Strip::Continue => {
+                let mut go = act("past-continue", t!("past-continue"))
+                    .on_click(cx.listener(|this, _, window, cx| this.continue_past(0, window, cx)));
+                if let Some(k) = hint(cx, "plume::GoToRequest") {
+                    go = go.keys(k);
+                }
+                (self.past_message(cx), Some(go))
             }
             Strip::Quiet => {
                 let running = (0..self.panes.len())
@@ -1503,6 +1522,7 @@ mod tests {
             waiting: Some(3),
             note: Some(("failed".into(), true)),
             config: s("typo"),
+            past: true,
         };
         assert_eq!(strip(f.clone()), Strip::Lost(None));
         f.lost = false;
@@ -1520,6 +1540,8 @@ mod tests {
         f.local = None;
         assert_eq!(strip(f.clone()), Strip::Config("typo".into()));
         f.config = None;
+        assert_eq!(strip(f.clone()), Strip::Continue);
+        f.past = false;
         assert_eq!(strip(f), Strip::Quiet);
     }
 }

@@ -198,6 +198,10 @@ const AGENT_TICK: Duration = Duration::from_secs(1);
 /// 只看得到畫面（沒有 hook）的接手者，畫面空閒多久還沒回報結果，交接就算失敗。
 const STALL: Duration = Duration::from_secs(20);
 
+/// 做過的對話：代理最後說的話留多長（字元）、幾天以內的才列出來。
+const PAST_MESSAGE: usize = 1200;
+const PAST_DAYS: i64 = 30;
+
 /// 找 hook 來自哪個終端時，畫面多久以內動過才算（見 [`State::reporter_by_screen`]）。
 const REPORTER_RECENT_MS: u64 = 10_000;
 
@@ -245,6 +249,17 @@ fn session_path() -> Option<&'static std::ffi::OsString> {
 }
 
 impl Launch {
+    /// 只是一個登入 shell（沒有指定要跑什麼）：還沒打字以前是空的。
+    fn plain_shell(&self) -> bool {
+        let shell = |p: &str| {
+            std::env::var("SHELL").is_ok_and(|s| s == p)
+                || Path::new(p)
+                    .file_name()
+                    .is_some_and(|n| SHELLS.iter().any(|s| *s == n))
+        };
+        self.program.as_deref().is_none_or(shell) && self.args.iter().all(|a| a == "-l")
+    }
+
     fn spawn(&self, session: u64, socket: &Path) -> Spawn {
         let mut spec = match &self.program {
             Some(p) => self.args.iter().fold(Spawn::new(p), |s, a| s.arg(a)),
@@ -287,6 +302,8 @@ struct Entry {
     screen_at: AtomicU64,
     /// 終端所在的 git 工作目錄與變更摘要。
     git: Mutex<crate::gitwatch::Watch>,
+    /// 有人送過輸入，或一開始就指定了程式（見 [`Launch::plain_shell`]）。
+    used: AtomicBool,
 }
 
 impl Entry {
@@ -303,7 +320,14 @@ impl Entry {
             detecting: AtomicBool::new(false),
             screen_at: AtomicU64::new(0),
             git: Mutex::default(),
+            used: AtomicBool::new(true),
         }
+    }
+
+    /// 把輸入送進終端（plumed 自己送的：交接、廣播、回答）。
+    fn input(&self, bytes: Vec<u8>) {
+        self.used.store(true, Ordering::Relaxed);
+        self.session.input(bytes);
     }
 }
 
@@ -376,10 +400,26 @@ impl State {
             env: req.env.clone(),
         };
         let spec = launch.spawn(id, &self.socket);
-        let program = spec.program.to_string_lossy().into_owned();
+        let used = !launch.plain_shell();
         let size = GridSize::new(req.cols.max(2), req.rows.max(1));
+        self.start(id, launch, spec, size, req.scrollback, |e| {
+            e.used.store(used, Ordering::Relaxed)
+        })
+    }
+
+    /// 開一個終端：`spec` 是這次要跑的，`launch` 是之後「重新開始」用的。`prepare` 在別人看得到它之前跑。
+    fn start(
+        &self,
+        id: u64,
+        launch: Launch,
+        spec: Spawn,
+        size: GridSize,
+        scrollback: Option<usize>,
+        prepare: impl FnOnce(&Entry),
+    ) -> Result<u64> {
+        let program = spec.program.to_string_lossy().into_owned();
         let mut opts = self.opts.clone();
-        if let Some(lines) = req.scrollback {
+        if let Some(lines) = scrollback {
             opts.scrollback_lines = lines.clamp(100, 1_000_000);
         }
         let session = Session::start(
@@ -402,11 +442,96 @@ impl State {
                 },
             )
         });
-        self.sessions
-            .lock()
-            .unwrap()
-            .insert(id, Arc::new(Entry::new(session, program, launch, terminal)));
+        let entry = Entry::new(session, program, launch, terminal);
+        prepare(&entry);
+        self.sessions.lock().unwrap().insert(id, Arc::new(entry));
         let _ = self.events.send(Event::SessionAdded { session: id });
+        Ok(id)
+    }
+
+    /// 做完一輪：記下這段對話，終端關了之後還找得到它（見 [`State::past`]）。
+    fn remember(&self, e: &Entry, status: &AgentStatus, message: &str) {
+        let (Some(name), Some(session)) = (&status.agent, &status.agent_session) else {
+            return;
+        };
+        let past = plume_store::PastAgent {
+            agent: AgentRecord {
+                name: name.clone(),
+                session: session.clone(),
+                cwd: status.cwd.as_ref().map(PathBuf::from),
+            },
+            branch: status.branch.clone(),
+            title: e.session.status().title,
+            message: Some(message.chars().take(PAST_MESSAGE).collect()),
+            updated_at: (now_ms() / 1000) as i64,
+        };
+        self.with_store("記下對話", |s| s.remember_past(&past));
+    }
+
+    /// 做過、現在沒有開著、還接得回去的對話，最近的在前。資料夾不見了的（清掉的 worktree）、
+    /// 太久以前的（代理自己也會刪掉舊的紀錄）不算。
+    fn past(&self, limit: usize) -> Vec<plume_ipc::PastAgent> {
+        let open: Vec<(String, String)> = self
+            .entries()
+            .iter()
+            .filter_map(|(_, e)| {
+                let r = e.agent_record.lock().unwrap();
+                r.as_ref().map(|r| (r.name.clone(), r.session.clone()))
+            })
+            .collect();
+        let oldest = (now_ms() / 1000) as i64 - PAST_DAYS * 24 * 3600;
+        self.read_store("讀做過的對話", |s| s.past())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.updated_at >= oldest)
+            .filter(|p| !open.contains(&(p.agent.name.clone(), p.agent.session.clone())))
+            .filter(|p| p.agent.cwd.as_ref().is_none_or(|d| d.is_dir()))
+            .filter(|p| {
+                self.detector
+                    .manifest(&p.agent.name)
+                    .is_some_and(|m| m.resume(&p.agent.session).is_some())
+            })
+            .take(limit)
+            .map(|p| plume_ipc::PastAgent {
+                agent: p.agent.name,
+                agent_session: p.agent.session,
+                cwd: p.agent.cwd,
+                branch: p.branch,
+                title: p.title,
+                message: p.message,
+                at: p.updated_at.max(0) as u64,
+            })
+            .collect()
+    }
+
+    /// 開一個新終端，接回一段做過的對話；代理結束後回到 shell。
+    fn continue_past(&self, agent: &str, session: &str, scrollback: Option<usize>) -> Result<u64> {
+        let rec = self
+            .past(usize::MAX)
+            .into_iter()
+            .find(|p| p.agent == agent && p.agent_session == session)
+            .map(|p| AgentRecord {
+                name: p.agent,
+                session: p.agent_session,
+                cwd: p.cwd,
+            })
+            .ok_or_else(|| anyhow!(t!("d-past-gone")))?;
+        let launch = Launch {
+            cwd: rec.cwd.clone(),
+            ..Launch::default()
+        };
+        let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        let spec = self
+            .agent_spawn(id, &launch, &rec)
+            .ok_or_else(|| anyhow!(t!("d-past-gone")))?;
+        let size = GridSize::new(80, 24);
+        self.start(id, launch, spec, size, scrollback, |e| {
+            self.seed_agent(e, &rec)
+        })?;
+        // 馬上讓清單與側欄知道是誰，也記進資料庫：plumed 這時重啟也接得回來。
+        if let Ok(e) = self.entry(id) {
+            self.publish(id, &e);
+        }
         Ok(id)
     }
 
@@ -441,13 +566,18 @@ impl State {
     /// 認不得（沒有記錄、清單沒寫、會話 ID 不對、程式既不是 shell 也不是代理）就是 None：照原樣重新開始。
     fn agent_resume(&self, id: u64, e: &Entry) -> Option<Spawn> {
         let rec = e.agent_record.lock().unwrap().clone()?;
+        self.agent_spawn(id, &e.launch, &rec)
+    }
+
+    /// 在 `launch` 的位置接回 `rec` 這段對話。
+    fn agent_spawn(&self, id: u64, launch: &Launch, rec: &AgentRecord) -> Option<Spawn> {
         let m = self.detector.manifest(&rec.name)?;
         let mut argv = m.resume(&rec.session)?;
         if let Some(bin) = self.agent_commands.get(&rec.name) {
             argv[0] = bin.clone();
         }
         let login = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let launch = resume_launch(&e.launch, &rec, &argv, |p| m.is_process(p), &login)?;
+        let launch = resume_launch(launch, rec, &argv, |p| m.is_process(p), &login)?;
         log::info!("終端 {id}：接回 {} 的會話 {}", rec.name, rec.session);
         Some(launch.spawn(id, &self.socket))
     }
@@ -820,6 +950,9 @@ impl State {
         if changed {
             self.publish(id, &e);
         }
+        if let Some(m) = &report.message {
+            self.remember(&e, &after, m);
+        }
         // 代理做完一步（可能改了檔案）或停下來了：變更該重算。
         if report.step.is_some() || (after.state, after.reason) != before {
             e.git.lock().unwrap().dirty = true;
@@ -1007,7 +1140,7 @@ impl State {
                 agent = status.agent.clone().unwrap_or_else(|| t!("agent"))
             ));
         }
-        e.session.input(keys.as_bytes().to_vec());
+        e.input(keys.as_bytes().to_vec());
         self.audit(&serde_json::json!({
             "at": now_ms(),
             "action": if allow { "approve" } else { "deny" },
@@ -1093,7 +1226,7 @@ impl State {
             "bytes": bytes.len(),
             "text": clipped,
         }));
-        e.session.input(bytes);
+        e.input(bytes);
     }
 
     /// 審計日誌：socket 旁的 `audit.log`，一行一筆 JSON（0600）。
@@ -1366,6 +1499,7 @@ impl State {
                     clients: st.clients,
                     pending: st.pending,
                     foreground: st.foreground_name,
+                    used: e.used.load(Ordering::Relaxed),
                     agent: e.agent.lock().unwrap().arbiter.status().clone(),
                     git: e.git.lock().unwrap().summary.clone(),
                 }
@@ -1715,6 +1849,9 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                         break 'read;
                     }
                     if let Some(a) = attached.get(&session.0) {
+                        if let Ok(e) = state.entry(session.0) {
+                            e.used.store(true, Ordering::Relaxed);
+                        }
                         let _ = a.control.send(ClientMessage::Input(bytes));
                     } else {
                         // 沒有接上就送：`plume send`（GUI 的輸入走接上的連線）。
@@ -1842,6 +1979,23 @@ fn handle(
         Request::Whoami => state.whoami(peer),
         Request::List => Response::Sessions {
             sessions: state.list(),
+        },
+        Request::Past { limit } => Response::Past {
+            past: state.past(limit),
+        },
+        Request::ForgetPast {
+            agent,
+            agent_session,
+        } => {
+            state.with_store("忘掉對話", |s| s.forget_past(&agent, &agent_session));
+            Response::Done
+        }
+        Request::Continue {
+            agent,
+            agent_session,
+            scrollback,
+        } => Response::Spawned {
+            session: state.continue_past(&agent, &agent_session, scrollback)?,
         },
         Request::Spawn(req) => Response::Spawned {
             session: state.spawn(req)?,

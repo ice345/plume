@@ -65,6 +65,18 @@ impl Node {
         }
     }
 
+    /// `old` 的位置換成 `new`。`old` 不在樹裡就回傳 false。
+    pub fn replace(&mut self, old: u64, new: u64) -> bool {
+        match self {
+            Node::Leaf(s) if *s == old => {
+                *s = new;
+                true
+            }
+            Node::Leaf(_) => false,
+            Node::Split { children, .. } => children.iter_mut().any(|(_, c)| c.replace(old, new)),
+        }
+    }
+
     /// 把 `target` 分成兩半，`new` 放在後面（右邊或下面）。`target` 不在樹裡就回傳 false。
     pub fn split(&mut self, target: u64, new: u64, axis: Axis) -> bool {
         match self {
@@ -416,6 +428,10 @@ mod tests {
             ]
         )));
         assert!(!t.split(9, 5, Axis::Row));
+        // 換掉一個：位置與形狀不變。
+        assert!(t.replace(4, 8));
+        assert_eq!(t.reading_order(), vec![1, 2, 3, 8]);
+        assert!(!t.replace(4, 9));
     }
 
     /// 關掉：空間給旁邊的格子；只剩一格的分割收起來；同方向的攤平。

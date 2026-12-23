@@ -38,6 +38,8 @@ use plume_term_view::{TerminalEvent, TerminalStyle, TerminalTheme, TerminalView,
 
 #[path = "frame.rs"]
 mod frame;
+#[path = "past.rs"]
+mod past;
 
 actions!(
     plume,
@@ -64,6 +66,7 @@ actions!(
         ShowHandoffs,
         OpenPalette,
         GoToRequest,
+        ContinueLast,
         OpenHandoff,
         ReviewHandoff,
         StartParallel,
@@ -233,6 +236,12 @@ fn commands(cx: &App) -> Vec<Command> {
             "group-agent",
             "cmd-go-to-request",
             "blocked waiting permission request approve agent 等你 前往",
+        ),
+        c(
+            "plume::ContinueLast",
+            "group-agent",
+            "cmd-continue-last",
+            "resume recent last session conversation 接著做 接回 最近 昨天",
         ),
         c(
             "plume::SplitRight",
@@ -435,9 +444,29 @@ impl Spawner {
             self.cwds.insert(info.id, cwd.clone());
         }
         let view = self.view(handle, info.exit_code, info.pending, cx);
-        // 之前（或別處）開的：不知道有沒有用過，當作用過。
-        view.update(cx, |v, _| v.touched = true);
+        let used = info.used;
+        view.update(cx, |v, _| v.touched = used);
         Ok(view)
+    }
+
+    /// 開一個終端接回做過的對話（plumed 裡才有）。
+    pub fn continue_past(
+        &mut self,
+        p: &plume_ipc::PastAgent,
+        cx: &mut Context<Workbench>,
+    ) -> anyhow::Result<Entity<TerminalView>> {
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.backend {
+            let handle = r.attach(r.continue_past(p, self.style.scrollback)?)?;
+            if let Some(cwd) = &p.cwd {
+                self.cwds.insert(handle.id.0, cwd.clone());
+            }
+            let view = self.view(handle, None, false, cx);
+            view.update(cx, |v, _| v.touched = true);
+            return Ok(view);
+        }
+        let _ = (p, cx);
+        anyhow::bail!(t!("err-no-daemon"))
     }
 
     fn view(
@@ -520,6 +549,9 @@ fn drag_split(weights: &mut [f32], index: usize, origin: f32, extent: f32, pos: 
 
 pub struct Workbench {
     pub panes: Vec<Entity<TerminalView>>,
+    /// 做過的對話（最近幾段），與玻璃上看的是哪一段。
+    past: Vec<plume_ipc::PastAgent>,
+    past_at: usize,
     pub focused: usize,
     /// 分頁（B6）：每個終端在剛好一個分頁裡；畫面只畫目前分頁的終端。
     tabs: Vec<Tab>,
@@ -653,6 +685,8 @@ impl Workbench {
         Self {
             partner: if panes.len() > 1 { 1 } else { 0 },
             panes,
+            past: Vec::new(),
+            past_at: 0,
             focused: 0,
             tabs: vec![Tab::default()],
             tab: 0,
@@ -1764,6 +1798,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.refresh_past(cx);
         if let Backend::Daemon(r) = &self.spawner.backend
             && let Ok(list) = r.list()
         {
@@ -1942,6 +1977,7 @@ impl Workbench {
                         }
                         if status.is_unknown() {
                             wb.agents.remove(&session);
+                            wb.refresh_past(cx);
                         } else {
                             wb.agents.insert(session, *status);
                         }
@@ -2019,6 +2055,7 @@ impl Workbench {
                             .iter()
                             .position(|p| p.read(cx).session_id().0 == session);
                         wb.agents.remove(&session);
+                        wb.refresh_past(cx);
                         wb.plan_from.remove(&session);
                         wb.notices.forget(session);
                         crate::notify::badge(wb.notify_mode, wb.notices.waiting());
@@ -2521,6 +2558,9 @@ impl Workbench {
         }
         if let Some((i, _, _)) = self.oldest_request(cx) {
             self.focus_pane(i, window, cx);
+        } else if self.past_fit(self.focused, cx).is_some() {
+            // 沒有人在等，眼前是還沒用過的終端：接著做最近的一段（畫面底部就是這麼寫的）。
+            self.continue_past(0, window, cx);
         }
     }
 
@@ -3524,6 +3564,11 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::uncovered(Self::split_right)))
             .on_action(cx.listener(Self::uncovered(Self::split_down)))
             .on_action(cx.listener(Self::uncovered(Self::toggle_zoom)))
+            .on_action(
+                cx.listener(Self::uncovered(|this, _: &ContinueLast, w, cx| {
+                    this.continue_past(0, w, cx)
+                })),
+            )
             .on_action(cx.listener(Self::cycle_light))
             .on_action(cx.listener(|this, _: &LightDay, _, cx| this.choose_light(Light::Day, cx)))
             .on_action(cx.listener(Self::uncovered(|this, _: &ShowChanges, _, cx| {

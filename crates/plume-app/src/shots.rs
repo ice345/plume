@@ -22,6 +22,10 @@ const SCENES: &[&str] = &[
     "night",
     "one",
     "empty",
+    "past",
+    "past-night",
+    "past-en",
+    "past-small",
     "tabs",
     "changes",
     "diff",
@@ -104,7 +108,10 @@ fn child(scene: &str, out: &Path) -> (PathBuf, std::process::Child) {
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("TMPDIR", &dir)
         .env("SHELL", "/bin/sh")
-        .env("PLUME_LANG", if scene == "en" { "en" } else { "zh-TW" })
+        .env(
+            "PLUME_LANG",
+            if scene.ends_with("en") { "en" } else { "zh-TW" },
+        )
         .env("PLUME_SOCKET", dir.join("s.sock"))
         .env("PLUME_NOTIFY", "off")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -143,7 +150,7 @@ fn one_scene() {
     let out = PathBuf::from(std::env::var_os("PLUME_SHOTS").unwrap()).join(format!("{scene}.png"));
     let night = matches!(
         scene.as_str(),
-        "night" | "settings-night" | "onboarding-night"
+        "night" | "settings-night" | "onboarding-night" | "past-night"
     );
     crate::lang::prefer_glyphs(crate::lang::apply(None));
     let mut config = plume_config::Config::default();
@@ -155,7 +162,8 @@ fn one_scene() {
     }
     crate::setup::set_onboarded();
     crate::setup::set_welcomed();
-    let fresh = scene == "empty";
+    let past = scene.starts_with("past");
+    let fresh = scene == "empty" || past;
     let mut s = stage(&scene, config, out, fresh);
     if !fresh {
         agents(&mut s, &scene);
@@ -165,6 +173,12 @@ fn one_scene() {
             wb.zoomed = true;
             cx.notify();
         }),
+        _ if past => {
+            s.act(|wb, _, cx| {
+                wb.past = conversations();
+                cx.notify();
+            });
+        }
         "tabs" => s.act(|wb, window, cx| {
             wb.move_to_new_tab(&MoveToNewTab, window, cx);
             wb.focus_pane(1, window, cx);
@@ -272,6 +286,49 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// 做過的對話：昨天晚上、昨天下午、更早。
+fn conversations() -> Vec<plume_ipc::PastAgent> {
+    let now = now_ms() / 1000;
+    let talk =
+        |agent: &str, title: &str, branch: &str, hours: u64, message: &str| plume_ipc::PastAgent {
+            agent: agent.into(),
+            agent_session: title.into(),
+            cwd: Some(home().join(if branch == "main" {
+                "Code/aurora"
+            } else {
+                "Code/hanamori"
+            })),
+            branch: Some(branch.into()),
+            title: title.into(),
+            message: Some(message.into()),
+            at: now - hours * 3600,
+        };
+    vec![
+        talk(
+            "claude",
+            "✳ 登入失敗時說出原因",
+            "main",
+            24,
+            "錯誤分成三種了：**密碼不對**、**帳號停用**、**連線逾時**，登入頁各有一句說明。\n\n測試 24 個裡過了 23 個。`auth::timeout` 還沒過：等的時間寫死在測試裡，要改成可以設定的。\n\n接下來要做的：\n- 把逾時的秒數移到設定檔\n- 補上英文的說明",
+        ),
+        talk(
+            "codex",
+            "",
+            "feature/image-cache",
+            27,
+            "圖片快取改成照最近用過的順序清，上限 200 MB。",
+        ),
+        talk(
+            "claude",
+            "查測試為什麼變慢",
+            "main",
+            60,
+            "慢在每個測試都重開資料庫。",
+        ),
+        talk("claude", "整理 README 的安裝步驟", "main", 90, "好了。"),
+    ]
+}
+
 /// 兩個小倉庫，第一個有沒提交的變更。
 fn repos() -> (PathBuf, PathBuf) {
     let (a, b) = (home().join("Code/aurora"), home().join("Code/hanamori"));
@@ -314,7 +371,7 @@ fn stage(scene: &str, config: plume_config::Config, out: PathBuf, fresh: bool) -
         plume_kit::init(cx, config.ui.light);
     });
     let (w, h) = match scene {
-        "narrow" => (960.0, 640.0),
+        "narrow" | "past-small" => (960.0, 640.0),
         _ => (1360.0, 860.0),
     };
     let win = cx

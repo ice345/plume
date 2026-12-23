@@ -383,6 +383,7 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
         ]),
         Menu::new(t!("menu-agents")).items([
             MenuItem::action(t!("cmd-go-to-request"), w::GoToRequest),
+            MenuItem::action(t!("cmd-continue-last"), w::ContinueLast),
             MenuItem::separator(),
             MenuItem::action(t!("cmd-handoff"), w::OpenHandoff),
             MenuItem::action(t!("cmd-review"), w::ReviewHandoff),

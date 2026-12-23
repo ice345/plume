@@ -112,7 +112,6 @@ pub(super) fn serve(
 ) {
     let daemon = plume_daemon::Daemon::bind(sock)
         .unwrap()
-        .store(None)
         .agent_command("codex", "/bin/cat")
         .agent_command("claude", "/bin/cat");
     std::thread::spawn(move || {
@@ -479,5 +478,77 @@ window_test! {
         assert_eq!(rig.focused(cx), Some(id));
         cx.dispatch_action(ShowHandoffs);
         assert_eq!(side(cx), None);
+    }
+}
+
+window_test! {
+    /// 做過的對話列在還沒用過的終端下面：⌘↵ 接最近的一段，換掉那個終端；打過字就不出現。
+    fn an_unused_terminal_offers_to_continue_past_work(cx) {
+        let (mut rig, cx) = open(cx, &[Some("cat > a"), None]);
+        let ids = rig.ids();
+        let work = dir().join("work");
+        rig.report(cx, ids[0], Report {
+            agent: Some("claude".into()),
+            agent_session: Some("sess-9".into()),
+            cwd: Some(work.to_string_lossy().into_owned()),
+            message: Some("改好了，測試都過。".into()),
+            ..Report::state(AgentState::Done)
+        });
+        cx.update(|w, cx| rig.wb.update(cx, |b, cx| {
+            let i = b.pane_of(ids[1], cx).unwrap();
+            b.focus_pane(i, w, cx);
+        }));
+        settle(cx);
+        // 開著的時候不算做過的。
+        assert!(cx.debug_bounds("past-0").is_none());
+        rig.ctl.call(Request::Kill { session: ids[0] }).unwrap();
+        for _ in 0..50 {
+            settle(cx);
+            if cx.debug_bounds("past-0").is_some() {
+                break;
+            }
+        }
+        assert!(cx.debug_bounds("past-0").is_some());
+        press(cx, "cmd-enter");
+        settle(cx);
+        let now = rig.ids();
+        assert!(now.len() == 1 && !ids.contains(&now[0]), "{now:?}");
+        assert_eq!(rig.focused(cx), Some(now[0]));
+        assert_eq!(rig.wb.read_with(cx, |b, _| b.panes.len()), 1);
+        let Response::Sessions { sessions } = rig.ctl.call(Request::List).unwrap() else {
+            panic!()
+        };
+        assert_eq!(sessions[0].cwd.as_deref(), Some(work.as_path()));
+        assert!(cx.debug_bounds("past-0").is_none());
+
+        // 新開的 shell：這段開著，沒有別的可以接；關掉它就又有了，打一個字就讓開。
+        press(cx, "cmd-t");
+        rig.ctl.call(Request::Kill { session: now[0] }).unwrap();
+        for _ in 0..50 {
+            settle(cx);
+            if cx.debug_bounds("past-0").is_some() {
+                break;
+            }
+        }
+        assert!(cx.debug_bounds("past-0").is_some());
+        press(cx, "l");
+        assert!(cx.debug_bounds("past-0").is_none());
+
+        // 再開一個：忘掉那一段，就不再列。
+        press(cx, "cmd-t");
+        for _ in 0..50 {
+            settle(cx);
+            if cx.debug_bounds("past-forget-0").is_some() {
+                break;
+            }
+        }
+        let row = cx.debug_bounds("past-0").unwrap();
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        let x = cx.debug_bounds("past-forget-0").unwrap();
+        cx.simulate_click(x.center(), Modifiers::default());
+        settle(cx);
+        settle(cx);
+        assert!(cx.debug_bounds("past-0").is_none());
+        assert_eq!(rig.wb.read_with(cx, |b, _| b.past.len()), 0);
     }
 }

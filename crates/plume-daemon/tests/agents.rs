@@ -563,3 +563,138 @@ fn pending_terminals_resume_their_agent_session() {
     server.join().unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 剛開的 shell 沒用過，打了字就用過了。做完一輪的對話，終端關掉之後還找得到，
+/// 接回去時在原來的資料夾；開著的時候、資料夾不見了的時候不列出來。
+#[test]
+fn past_conversations_can_be_continued_in_a_new_terminal() {
+    let path = temp_socket();
+    let dir = path.parent().unwrap().to_path_buf();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let out = dir.join("out");
+    let claude = dir.join("claude");
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > '{0}.new'\nmv '{0}.new' '{0}'\nsleep 600\n",
+            out.display()
+        ),
+    )
+    .unwrap();
+    let mut perm = std::fs::metadata(&claude).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    std::fs::set_permissions(&claude, perm).unwrap();
+    let daemon = Daemon::bind(&path)
+        .unwrap()
+        .agent_command("claude", claude.to_str().unwrap());
+    let server = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(daemon.serve(std::future::pending()))
+    });
+    let mut c = plume_ipc::connect(&path, "test").unwrap();
+    let info = |c: &mut plume_ipc::Client, id: u64| {
+        let Response::Sessions { sessions } = c.call(Request::List).unwrap() else {
+            panic!("expected sessions")
+        };
+        sessions.into_iter().find(|s| s.id == id)
+    };
+    let past = |c: &mut plume_ipc::Client| {
+        let Response::Past { past } = c.call(Request::Past { limit: 5 }).unwrap() else {
+            panic!("expected past")
+        };
+        past
+    };
+    let close = |c: &mut plume_ipc::Client, id: u64| {
+        c.call(Request::Kill { session: id }).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while info(c, id).is_some() {
+            assert!(Instant::now() < deadline, "session {id} never closed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let s = spawn(&mut c, "/bin/sh", &["-l"], &[]);
+    assert!(!info(&mut c, s).unwrap().used);
+    c.send(&Envelope::Input {
+        session: SessionId(s),
+        bytes: b"true\r".to_vec(),
+    })
+    .unwrap();
+    assert!(info(&mut c, s).unwrap().used);
+    let direct = spawn(&mut c, "/bin/sh", &["-c", "sleep 600"], &[]);
+    assert!(info(&mut c, direct).unwrap().used);
+
+    report(
+        &mut c,
+        s,
+        Source::Hook,
+        Report {
+            state: Some(AgentState::Done),
+            agent: Some("claude".into()),
+            agent_session: Some("sess-9".into()),
+            cwd: Some(work.to_string_lossy().into_owned()),
+            branch: Some("main".into()),
+            message: Some("改好了，測試都過。".into()),
+            ..Report::default()
+        },
+    )
+    .unwrap();
+    assert!(past(&mut c).is_empty(), "開著的不算做過的");
+    close(&mut c, s);
+    let got = past(&mut c);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].agent_session, "sess-9");
+    assert_eq!(got[0].message.as_deref(), Some("改好了，測試都過。"));
+    assert_eq!(got[0].branch.as_deref(), Some("main"));
+    assert!(got[0].at > 0);
+
+    let again = |c: &mut plume_ipc::Client, session: &str| {
+        c.call(Request::Continue {
+            agent: "claude".into(),
+            agent_session: session.into(),
+            scrollback: None,
+        })
+    };
+    assert!(again(&mut c, "sess-x").is_err());
+    let Response::Spawned { session } = again(&mut c, "sess-9").unwrap() else {
+        panic!("expected spawned")
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let ran = loop {
+        if let Ok(t) = std::fs::read_to_string(&out) {
+            break t.lines().map(str::to_owned).collect::<Vec<_>>();
+        }
+        assert!(Instant::now() < deadline, "the fake agent never ran");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(ran[1..], ["--resume".to_string(), "sess-9".to_string()]);
+    assert_eq!(
+        std::fs::canonicalize(&ran[0]).unwrap(),
+        std::fs::canonicalize(&work).unwrap()
+    );
+    let now = info(&mut c, session).unwrap();
+    assert_eq!(now.agent.agent_session.as_deref(), Some("sess-9"));
+    assert!(now.used);
+    assert!(past(&mut c).is_empty());
+
+    close(&mut c, session);
+    assert_eq!(past(&mut c).len(), 1);
+    std::fs::rename(&work, dir.join("moved")).unwrap();
+    assert!(past(&mut c).is_empty(), "資料夾不見了就接不回去");
+    std::fs::rename(dir.join("moved"), &work).unwrap();
+    assert_eq!(past(&mut c).len(), 1);
+    c.call(Request::ForgetPast {
+        agent: "claude".into(),
+        agent_session: "sess-9".into(),
+    })
+    .unwrap();
+    assert!(past(&mut c).is_empty(), "忘掉了就不再列");
+
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

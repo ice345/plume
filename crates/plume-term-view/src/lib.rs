@@ -196,6 +196,8 @@ pub struct TerminalView {
     requested: Option<GridSize>,
     marked: Option<String>,
     cursor_bounds: Option<Bounds<Pixels>>,
+    /// 上次畫在哪裡。
+    area: Option<Bounds<Pixels>>,
     pub stats: ViewStats,
     pub exit_code: Option<i32>,
     /// daemon 重啟前還在跑的終端：畫面還原了，程式還沒重新開始。
@@ -280,6 +282,7 @@ impl TerminalView {
             requested: None,
             marked: None,
             cursor_bounds: None,
+            area: None,
             stats: ViewStats::default(),
             exit_code: None,
             pending: false,
@@ -337,6 +340,12 @@ impl TerminalView {
     /// 是不是工作台的焦點面板（決定畫面更新頻率）。
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
+    }
+
+    /// 面板多大、游標底下還空著多高（還沒畫過是 None）。剛開的 shell 下面要放東西時用。
+    pub fn room(&self) -> Option<(Size<Pixels>, Pixels)> {
+        let area = self.area?;
+        Some((area.size, area.bottom() - self.cursor_bounds?.bottom()))
     }
 
     pub fn session_id(&self) -> plume_proto::SessionId {
@@ -1315,7 +1324,7 @@ impl Element for TerminalElement {
     ) -> Self::PrepaintState {
         let started = Instant::now();
         let scale = window.scale_factor();
-        self.view.update(cx, |view, _cx| {
+        self.view.update(cx, |view, vcx| {
             let ts = window.text_system();
             let font_id = ts.resolve_font(&view.font);
             // 格子對齊裝置像素：相鄰格子的底色、框線之間才不會有半透明的縫。
@@ -1551,6 +1560,12 @@ impl Element for TerminalElement {
                 let x = origin.x + cell_w * vp.x as f32;
                 let yy = origin.y + line_height * vp.y as f32;
                 let cb = Bounds::new(point(x, yy), size(cell_w, line_height));
+                // 還沒用過的 shell：工作台照 `room` 在下面放東西，位置變了要讓它重畫一次。
+                if !view.touched && (view.cursor_bounds != Some(cb) || view.area != Some(bounds)) {
+                    let this = vcx.entity();
+                    vcx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
+                }
+                view.area = Some(bounds);
                 view.cursor_bounds = Some(cb);
                 let w = if cursor_wide { cell_w * 2.0 } else { cell_w };
                 let thin = px(metrics.light.max(1.0)) * 2.0;

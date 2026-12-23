@@ -140,6 +140,40 @@ impl Remote {
         }
     }
 
+    /// 做過的對話（終端已經關了、還接得回去的），最近的在前。
+    pub fn past(&self, limit: usize) -> Result<Vec<plume_ipc::PastAgent>> {
+        match self.call(Request::Past { limit })? {
+            Response::Past { past } => Ok(past),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
+        }
+    }
+
+    /// 忘掉一段做過的對話。
+    pub fn forget_past(&self, p: &plume_ipc::PastAgent) {
+        self.send_only(Request::ForgetPast {
+            agent: p.agent.clone(),
+            agent_session: p.agent_session.clone(),
+        });
+    }
+
+    /// 開一個新終端接回一段做過的對話。
+    pub fn continue_past(&self, p: &plume_ipc::PastAgent, scrollback: usize) -> Result<u64> {
+        match self.call(Request::Continue {
+            agent: p.agent.clone(),
+            agent_session: p.agent_session.clone(),
+            scrollback: Some(scrollback),
+        })? {
+            Response::Spawned { session } => Ok(session),
+            other => bail!(plume_i18n::t!(
+                "daemon-unexpected",
+                reply = format!("{other:?}")
+            )),
+        }
+    }
+
     /// 為這個面板開一條連線、接上會話：回傳和進程內一樣的控制柄，終端視圖不必知道會話在哪裡。
     pub fn attach(&self, session: u64) -> Result<SessionHandle> {
         let mut c = plume_ipc::connect(&self.0.socket, "gui-pane")?;

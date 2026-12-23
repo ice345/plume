@@ -104,11 +104,11 @@ impl State {
         };
         let bytes = paste_bytes(&message);
         for e in &targets {
-            e.session.input(bytes.clone());
+            e.input(bytes.clone());
         }
         std::thread::sleep(SUBMIT_DELAY);
         for e in &targets {
-            e.session.input(b"\r".to_vec());
+            e.input(b"\r".to_vec());
         }
         let clipped: String = text.chars().take(2000).collect();
         self.audit(&serde_json::json!({
