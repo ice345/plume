@@ -54,6 +54,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 image = { version = "0.25", default-features = false }
 
 [target.'cfg(unix)'.dev-dependencies]
+# 視窗測試（src/window_tests.rs）：真的 Workbench、測試用的平台（不開視窗、不碰滑鼠鍵盤）。
+gpui = { workspace = true, features = ["test-support"] }
 plume-daemon.workspace = true
 tokio.workspace = true
 

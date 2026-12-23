@@ -636,6 +636,7 @@ fn main() {
                         wb.apply_layout(layout);
                     }
                     wb.watch_config(config.clone(), &warnings, cx);
+                    wb.watch_window(window, cx);
                     wb.watch_menubar(window, cx);
                     #[cfg(unix)]
                     if let Some(ev) = daemon_events {

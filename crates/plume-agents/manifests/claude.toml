@@ -36,6 +36,9 @@ all = [
 # 按 1 選「Yes」；Esc 是拒絕（Claude Code 文件：Esc 在權限對話框上即拒絕並結束這一輪）。
 approve = "1"
 deny = "\u001b"
+# 對話框從哪一行開始（取問句之前最後一個符合的）：按鍵之前拿這一段和請求的全文核對，
+# 上面的對話紀錄裡也寫著別的命令，不能算進來。
+dialog = '(?m)^(─{10,}|╭─.*|\W*(Bash command|Edit file|Create file|Write file|Overwrite file|Edit notebook))\s*$'
 
 [[rules]]
 state = "blocked"

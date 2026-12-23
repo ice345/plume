@@ -20,7 +20,7 @@
 use plume_i18n::t;
 use serde_json::Value;
 
-use crate::{AgentState, BlockReason, Progress, Report, Step};
+use crate::{AgentState, Ask, BlockReason, Progress, Report, Step};
 
 /// 支援的代理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,7 @@ pub fn report(agent: Agent, input: &Value) -> Report {
             } else {
                 r.reason = Some(BlockReason::Permission);
                 r.detail = Some(request(tool, tool_input, cwd));
+                r.ask = ask(tool, tool_input);
             }
         }
         "PostToolUse" => {
@@ -311,6 +312,18 @@ fn request(tool: &str, input: &Value, cwd: Option<&str>) -> String {
         tool
     } else {
         format!("{tool} · {what}")
+    }
+}
+
+/// 請求的全文：命令、或檔案的完整路徑。其他工具（計劃、網頁、MCP）的對話框長什麼樣說不準，
+/// 核對不了，就不給：那些只能到終端裡回答。
+fn ask(tool: &str, input: &Value) -> Option<Ask> {
+    match tool {
+        "Bash" | "shell" | "local_shell" | "exec_command" => {
+            command_of(input).as_deref().and_then(Ask::command)
+        }
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => file_of(input).and_then(Ask::file),
+        _ => None,
     }
 }
 

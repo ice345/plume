@@ -492,6 +492,13 @@ impl State {
                 return 0;
             }
         };
+        // 會話 ID 跨 daemon 重啟不變：交接單、並行執行、GUI 的分頁都記著它，重新編號會讓
+        // 「重試」「前往」跑到別的終端。新的 ID 從用過的（包括只留在交接單裡的）後面接下去。
+        let used: Vec<u64> = terminals.iter().filter_map(|t| t.session).collect();
+        let named = self.handoffs.lock().unwrap().last_session();
+        let next = used.iter().copied().max().unwrap_or(0).max(named) + 1;
+        self.next_session.fetch_max(next, Ordering::Relaxed);
+        let mut taken = std::collections::HashSet::new();
         let mut restored = 0;
         for t in terminals {
             let snap = store.load_scrollback(t.id).unwrap_or_else(|e| {
@@ -506,7 +513,10 @@ impl State {
                 TerminalState::Exited(c) => Dormant::Exited(c),
                 _ => Dormant::Pending,
             };
-            let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+            let id = t
+                .session
+                .filter(|s| *s > 0 && taken.insert(*s))
+                .unwrap_or_else(|| self.next_session.fetch_add(1, Ordering::Relaxed));
             let session = match Session::restore(
                 SessionId(id),
                 vt,
@@ -984,6 +994,19 @@ impl State {
                 allow = if allow { "yes" } else { "no" }
             ));
         };
+        // 一個終端可以同時有好幾個請求在排隊（子代理並行）：記著的是最後一個，畫面上的可能是另一個。
+        // 對話框寫的不是這個請求的全文，就不送按鍵。
+        let same = status
+            .ask
+            .as_ref()
+            .is_some_and(|a| dialog.asks(a, status.cwd.as_deref()));
+        if !same {
+            bail!(t!(
+                "d-other-dialog",
+                id = id,
+                agent = status.agent.clone().unwrap_or_else(|| t!("agent"))
+            ));
+        }
         e.session.input(keys.as_bytes().to_vec());
         self.audit(&serde_json::json!({
             "at": now_ms(),
@@ -992,6 +1015,8 @@ impl State {
             "session": id,
             "agent": status.agent,
             "detail": status.detail,
+            "ask": status.ask,
+            "dialog": dialog.dialog,
         }));
         // 對話框通常在 0.1 秒內消失；等到 1.5 秒。
         let deadline = std::time::Instant::now() + Duration::from_millis(1500);
@@ -1026,13 +1051,21 @@ impl State {
             .into_iter()
             .filter_map(|(id, e)| {
                 let st = e.session.status();
-                if st.pending || st.exit_code.is_some() {
+                if st.exit_code.is_some() {
                     return None;
                 }
-                [st.pid, st.foreground]
-                    .into_iter()
+                // 待續的（plumed 重啟過）還沒有程式：按 Enter 會回到原來的目錄，也算開在那裡。
+                let here = if st.pending {
+                    let agent = e.agent_record.lock().unwrap().clone();
+                    vec![e.launch.cwd.clone(), agent.and_then(|a| a.cwd)]
+                } else {
+                    [st.pid, st.foreground]
+                        .into_iter()
+                        .map(|p| p.and_then(plume_pty::process_cwd))
+                        .collect()
+                };
+                here.into_iter()
                     .flatten()
-                    .filter_map(plume_pty::process_cwd)
                     .filter_map(|d| canon(&d))
                     .find_map(|cwd| {
                         dirs.iter()
@@ -1567,10 +1600,10 @@ impl Daemon {
         let restored = {
             let state = state.clone();
             tokio::task::spawn_blocking(move || {
-                let n = state.restore();
+                // 交接單先讀：它們記著的會話 ID 不能再給別的終端。
                 state.load_handoffs();
                 state.load_runs();
-                n
+                state.restore()
             })
             .await?
         };

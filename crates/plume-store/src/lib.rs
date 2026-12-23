@@ -480,21 +480,14 @@ impl Store {
         Ok(())
     }
 
-    /// daemon 啟動時：上一次還在跑的終端標為「待續」，所有會話 ID 清掉（會話已經不在了）。
-    /// 回傳標為待續的數目。
+    /// daemon 啟動時：上一次還在跑的終端標為「待續」。會話 ID 留著：還原時用同一個，
+    /// 交接單、並行執行、佈局裡記的才不會指到別的終端。回傳標為待續的數目。
     pub fn mark_running_as_pending(&self) -> Result<usize> {
-        let tx = self.conn.unchecked_transaction()?;
-        let n = tx.execute(
+        Ok(self.conn.execute(
             "UPDATE terminals SET state = 'pending', exit_code = NULL, updated_at = ?1
              WHERE state = 'running'",
             params![now()],
-        )?;
-        tx.execute(
-            "UPDATE terminals SET session = NULL WHERE session IS NOT NULL",
-            [],
-        )?;
-        tx.commit()?;
-        Ok(n)
+        )?)
     }
 
     // ── 回滾 ──────────────────────────────────────────────
@@ -853,7 +846,13 @@ mod tests {
         assert_eq!((all[1].cols, all[1].rows), (100, 30));
         assert_eq!(all[2].state, TerminalState::Exited(3));
 
-        // daemon 重啟：還在跑的變成待續，會話 ID 清掉。
+        // daemon 重啟：還在跑的變成待續；會話 ID 留著，還原時用同一個。
+        let ids: Vec<_> = s
+            .terminals(None)
+            .unwrap()
+            .iter()
+            .map(|t| t.session)
+            .collect();
         assert_eq!(s.mark_running_as_pending().unwrap(), 2);
         let all = s.terminals(None).unwrap();
         assert_eq!(
@@ -864,7 +863,7 @@ mod tests {
                 TerminalState::Exited(3)
             ]
         );
-        assert!(all.iter().all(|t| t.session.is_none()));
+        assert_eq!(all.iter().map(|t| t.session).collect::<Vec<_>>(), ids);
     }
 
     #[test]

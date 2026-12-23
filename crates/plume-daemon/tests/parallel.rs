@@ -14,6 +14,15 @@ use plume_daemon::Daemon;
 use plume_handoff::{Run, RunSpec, State};
 use plume_ipc::{Envelope, Event, Request, Response, RunAction, ServerMessage, SpawnRequest};
 
+const CLEAN: RunAction = RunAction::Clean {
+    discard: false,
+    open_terminals: false,
+};
+const CLEAN_ALL: RunAction = RunAction::Clean {
+    discard: true,
+    open_terminals: true,
+};
+
 fn temp_dir() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -287,9 +296,7 @@ fn lanes_run_in_their_own_worktrees_and_one_is_adopted() {
     );
     assert!(!repo.join("src/page.rs").exists());
     // 還沒採用：不加 force 不清。
-    let err = act(&mut c, run.id, RunAction::Clean { force: false })
-        .unwrap_err()
-        .to_string();
+    let err = act(&mut c, run.id, CLEAN).unwrap_err().to_string();
     assert!(err.contains("--force"), "{err}");
 
     // 放掉自己的修改再採用：claude 的修改與新檔案套到原本的工作目錄（沒提交、沒加進 index）。
@@ -315,11 +322,20 @@ fn lanes_run_in_their_own_worktrees_and_one_is_adopted() {
     .to_string();
     assert!(err.contains("已經採用了 claude"), "{err}");
 
+    // 做完之後又叫它做別的（交接單還是「已完成」）：代理在做事，怎麼都不清。
+    let busy = session(run.lanes[0].handoff);
+    report(&mut c, busy, "claude", Report::state(AgentState::Working));
+    let err = act(&mut c, run.id, CLEAN_ALL).unwrap_err().to_string();
+    assert!(
+        err.contains(&format!("終端 {busy}（claude）")) && err.contains("還在做事"),
+        "{err}"
+    );
+    assert!(repo.join(".plume/worktrees/p-1-claude").is_dir());
+    report(&mut c, busy, "claude", Report::state(AgentState::Done));
+
     // 代理做完後終端還開著（停在 worktree 裡的 shell）：不清，說是哪幾個終端。
     let lanes = [session(run.lanes[0].handoff), session(run.lanes[1].handoff)];
-    let err = act(&mut c, run.id, RunAction::Clean { force: false })
-        .unwrap_err()
-        .to_string();
+    let err = act(&mut c, run.id, CLEAN).unwrap_err().to_string();
     assert!(
         err.contains(&format!("終端 {}（claude）", lanes[0]))
             && err.contains(&format!("終端 {}（codex）", lanes[1]))
@@ -348,11 +364,11 @@ fn lanes_run_in_their_own_worktrees_and_one_is_adopted() {
     }
 
     // 清掉：worktree、分支、空的 .plume 都不在了。
-    let cleaned = act(&mut c, run.id, RunAction::Clean { force: false }).unwrap();
+    let cleaned = act(&mut c, run.id, CLEAN).unwrap();
     assert!(cleaned.cleaned);
     assert!(!repo.join(".plume").exists());
     assert_eq!(git(&repo, &["branch", "--list", "plume/*"]).trim(), "");
-    assert!(act(&mut c, run.id, RunAction::Clean { force: true }).is_err());
+    assert!(act(&mut c, run.id, CLEAN_ALL).is_err());
 
     c.call(Request::Shutdown).unwrap();
     server.join().unwrap().unwrap();

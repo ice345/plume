@@ -95,7 +95,7 @@ plume — 終端工作台
   plume parallel ls | show p-N [--json]       列出並行執行、看一次的比較
   plume parallel adopt p-N LANE               採用一個（1、2… 或代理名稱）：把它相對基準提交的變更套到原本的
                                               工作目錄（套不上就什麼都不改）
-  plume parallel clean p-N [--force]          拿掉這次的 worktree 與分支（還沒採用任何一個時要 --force）
+  plume parallel clean p-N [--force]          拿掉這次的 worktree 與分支（還沒採用、或有終端開在裡面時要 --force；代理還在做事時不行）
   plume broadcast [--to ID,ID] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
                                               廣播（別名 tutti）：同一句話貼給每個有代理的終端並按 Enter（或只給
                                               --to 的終端）。先列出收件者與會不會送，確認後才送；不在終端機裡
@@ -160,7 +160,8 @@ plume — a terminal workbench for coding agents
   plume parallel ls | show p-N [--json]       list parallel runs, show one comparison
   plume parallel adopt p-N LANE               adopt one (1, 2… or the agent name): apply its changes against the base
                                               commit to the original working tree (nothing changes if it doesn't apply)
-  plume parallel clean p-N [--force]          remove the run's worktrees and branches (--force if none was adopted)
+  plume parallel clean p-N [--force]          remove the run's worktrees and branches (--force if none was adopted or a terminal
+                                              is open there; refused while an agent works there)
   plume broadcast [--to ID,ID] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
                                               broadcast (alias tutti): paste the same text into every terminal with an
                                               agent and press Enter (or only --to terminals). Lists the recipients first
@@ -1067,6 +1068,8 @@ mod unix {
             state: p.value("--state").and_then(AgentState::parse),
             reason: p.value("--reason").and_then(BlockReason::parse),
             detail: text("--detail"),
+            // 命令列說的是一句話，不是可以和對話框核對的全文：這種請求只能到終端裡回答。
+            ask: None,
             agent: text("--agent"),
             agent_session: text("--agent-session"),
             activity: text("--activity"),
@@ -1717,7 +1720,8 @@ mod unix {
             (false, [label]) => (
                 pick_run(label)?,
                 plume_ipc::RunAction::Clean {
-                    force: p.has("--force"),
+                    discard: p.has("--force"),
+                    open_terminals: p.has("--force"),
                 },
             ),
             (true, _) => return Err(usage("plume parallel adopt p-N LANE")),

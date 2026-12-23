@@ -15,7 +15,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{AgentState, AgentStatus, BlockReason, Report, Source, Step, TRAIL_LEN, TrailStep};
+use crate::{
+    AgentState, AgentStatus, Ask, BlockReason, Report, Source, Step, TRAIL_LEN, TrailStep,
+};
 
 /// 高優先級的判定多久沒更新就算過時。
 pub const STALE_MS: u64 = 90_000;
@@ -27,6 +29,7 @@ struct Slot {
     state: AgentState,
     reason: Option<BlockReason>,
     detail: Option<String>,
+    ask: Option<Ask>,
     /// 最後一次上報（含心跳）。
     at: u64,
     /// 狀態最後一次改變。
@@ -39,11 +42,14 @@ impl Slot {
         state: AgentState,
         reason: Option<BlockReason>,
         detail: &Option<String>,
+        ask: &Option<Ask>,
     ) -> bool {
-        // 等你的是「哪一個請求」：內容不同就是新的請求。
+        // 等你的是「哪一個請求」：內容不同就是新的請求（截短的一行一樣、全文不同也是）。
         self.state == state
             && self.reason == reason
-            && (state != AgentState::Blocked || detail.is_none() || &self.detail == detail)
+            && (state != AgentState::Blocked
+                || ((detail.is_none() || &self.detail == detail)
+                    && (ask.is_none() || &self.ask == ask)))
     }
 }
 
@@ -136,10 +142,13 @@ impl Arbiter {
                     _ => state,
                 };
                 match slot {
-                    Some(s) if s.same(state, reason, &r.detail) => {
+                    Some(s) if s.same(state, reason, &r.detail, &r.ask) => {
                         s.at = now;
                         if r.detail.is_some() {
                             s.detail = r.detail.clone();
+                        }
+                        if r.ask.is_some() {
+                            s.ask = r.ask.clone();
                         }
                     }
                     _ => {
@@ -147,6 +156,7 @@ impl Arbiter {
                             state,
                             reason,
                             detail: r.detail.clone(),
+                            ask: r.ask.clone().filter(|_| state == AgentState::Blocked),
                             at: now,
                             changed: now,
                         })
@@ -239,12 +249,19 @@ impl Arbiter {
                 keep => keep,
             };
         }
-        let (state, reason, detail, source) = match pick {
-            Some((src, s)) => (s.state, s.reason, s.detail.clone(), Some(src)),
-            None => (AgentState::Unknown, None, None, None),
+        let (state, reason, detail, ask, source) = match pick {
+            Some((src, s)) => (
+                s.state,
+                s.reason,
+                s.detail.clone(),
+                s.ask.clone(),
+                Some(src),
+            ),
+            None => (AgentState::Unknown, None, None, None, None),
         };
         let st = &mut self.status;
-        let same_request = st.state == state && st.reason == reason && st.detail == detail;
+        let same_request =
+            st.state == state && st.reason == reason && st.detail == detail && st.ask == ask;
         if st.state != state || (state == AgentState::Blocked && !same_request) {
             st.since = now;
         }
@@ -256,6 +273,7 @@ impl Arbiter {
         st.state = state;
         st.reason = reason;
         st.detail = detail;
+        st.ask = ask;
         st.source = source;
     }
 }

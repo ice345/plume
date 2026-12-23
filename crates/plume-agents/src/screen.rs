@@ -7,7 +7,7 @@
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::{AgentState, BlockReason, Report};
+use crate::{AgentState, Ask, BlockReason, Report};
 
 /// 內建的清單。
 pub const BUILTIN: &[(&str, &str)] = &[
@@ -52,6 +52,8 @@ struct RuleToml {
     none: Vec<String>,
     approve: Option<String>,
     deny: Option<String>,
+    /// 對話框開始的那一行（取選項之前最後一個符合的）。
+    dialog: Option<String>,
     /// 沒有 `detail` 擷取群組時的請求內容（畫面上的字是英文、或不好擷取時）。
     detail: Option<String>,
 }
@@ -70,6 +72,7 @@ struct Rule {
     none: Vec<Regex>,
     approve: Option<String>,
     deny: Option<String>,
+    dialog: Option<Regex>,
     detail: Option<String>,
 }
 
@@ -107,6 +110,88 @@ pub struct Detection {
     /// 批准、拒絕要送的按鍵（只有對話框規則有）。
     pub approve: Option<String>,
     pub deny: Option<String>,
+    /// 對話框的內容：從標題（或上面的線）到第一個選項之前。清單沒寫、或開頭捲出畫面時是 None。
+    pub dialog: Option<String>,
+}
+
+/// 對話框的第一個選項：內容到這裡為止。
+fn first_option(line: &str) -> bool {
+    line.trim_start_matches(|c: char| !c.is_alphanumeric())
+        .strip_prefix("1.")
+        .is_some_and(|rest| rest.trim_start().starts_with("Yes"))
+}
+
+/// 框線（╭ │ ─ ╌ …）：不是命令的一部分。命令裡的 `|` 不是框線。
+fn is_border(c: char) -> bool {
+    ('\u{2500}'..='\u{257f}').contains(&c)
+}
+
+/// 去掉框線與所有空白：折行、縮排、邊框不影響比對。
+fn squeeze(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && !is_border(*c))
+        .collect()
+}
+
+impl Detection {
+    /// 畫面上的對話框問的是不是這個請求。分不清楚時答「不是」：寧可不送按鍵，讓使用者自己到終端裡回答。
+    /// `cwd` 是代理的工作目錄（對話框寫的檔案路徑相對於它）。
+    pub fn asks(&self, ask: &Ask, cwd: Option<&str>) -> bool {
+        let Some(dialog) = &self.dialog else {
+            return false;
+        };
+        let lines: Vec<&str> = dialog
+            .lines()
+            .map(|l| l.trim_matches(|c: char| c.is_whitespace() || is_border(c)))
+            .collect();
+        match ask {
+            Ask::Command(cmd) => asks_command(dialog, &lines, &squeeze(cmd)),
+            // 只看標題下面那一行（最前面兩行）：再下去是檔案的內容，裡面可能剛好寫著別的路徑。
+            Ask::File(path) => lines
+                .iter()
+                .filter(|l| !l.is_empty())
+                .take(2)
+                .any(|l| same_file(l, path, cwd)),
+        }
+    }
+}
+
+/// 命令要一字不差（不看空白與折行）：`touch a` 不是 `touch ab`，也不是後面還接著別的命令的那個。
+fn asks_command(dialog: &str, lines: &[&str], want: &str) -> bool {
+    // Claude Code：命令在兩條虛線之間。
+    let dashed: Vec<usize> = dialog
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim().chars().count() >= 10 && l.trim().chars().all(|c| c == '╌'))
+        .map(|(i, _)| i)
+        .collect();
+    if let (Some(&a), Some(&b)) = (dashed.first(), dashed.last())
+        && a < b
+    {
+        return squeeze(&lines[a + 1..b].concat()) == want;
+    }
+    // 沒有虛線：一段（中間沒有空行）連起來剛好是它。Codex 的命令前面有「$ 」。
+    lines
+        .split(|l| l.is_empty())
+        .map(|p| squeeze(&p.concat()))
+        .any(|p| p == want || p.strip_prefix('$') == Some(want))
+}
+
+/// 對話框上的一行是不是這個檔案。寫的是相對路徑：接在代理的工作目錄後面要剛好是它；
+/// 有寫資料夾時，是它的結尾也可以（代理換過工作目錄）。
+fn same_file(line: &str, path: &str, cwd: Option<&str>) -> bool {
+    use std::path::Path;
+    if line.is_empty() || line.chars().any(is_border) {
+        return false;
+    }
+    let (shown, full) = (Path::new(line), Path::new(path));
+    if shown == full {
+        return true;
+    }
+    if shown.is_absolute() || !full.ends_with(shown) {
+        return false;
+    }
+    shown.components().count() > 1 || cwd.is_none_or(|c| Path::new(c).join(shown) == full)
 }
 
 impl Detection {
@@ -158,6 +243,12 @@ impl Manifest {
                     none: compile(&r.none, &what)?,
                     approve: r.approve.clone(),
                     deny: r.deny.clone(),
+                    dialog: match &r.dialog {
+                        Some(d) => {
+                            Some(Regex::new(d).map_err(|e| format!("{what} 的 dialog：{e}"))?)
+                        }
+                        None => None,
+                    },
                     detail: r.detail.clone(),
                 })
             })
@@ -282,6 +373,13 @@ impl Manifest {
                 detail,
                 approve: r.approve.clone(),
                 deny: r.deny.clone(),
+                dialog: r.dialog.as_ref().and_then(|d| {
+                    // 整個畫面：很長的命令，對話框的開頭會在 tail 以外。
+                    let end = lines.iter().rposition(|l| first_option(l))?;
+                    let above = lines[..end].join("\n");
+                    let start = d.find_iter(&above).last()?.start();
+                    Some(above[start..].to_owned())
+                }),
             });
         }
         None
@@ -545,6 +643,98 @@ all = ['busy']
         );
         assert!(d.pick(None, None, "$ ls").is_none());
         assert!(d.pick(Some("my-agent"), None, "claude").is_none());
+    }
+
+    fn sample(agent: &str, file: &str) -> Detection {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("manifests/samples")
+            .join(agent)
+            .join(file);
+        let text = std::fs::read_to_string(path).unwrap();
+        let screen = text.split_once('\n').unwrap().1;
+        Detector::builtin()
+            .manifest(agent)
+            .unwrap()
+            .detect(screen)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_dialog_must_ask_for_the_same_command() {
+        let cmd = |c: &str| Ask::command(c).unwrap();
+        for (agent, file, right) in [
+            ("claude", "rec-1797404676048-blocked.txt", "touch c2"),
+            ("claude", "rec-1797404371232-blocked.txt", "mkdir sub"),
+            ("codex", "rec-1797404863734-blocked.txt", "touch k2"),
+            ("codex", "rec-1797404888482-blocked.txt", "touch k5"),
+            ("codex", "permission-command.txt", "pnpm install left-pad"),
+        ] {
+            let d = sample(agent, file);
+            assert!(d.asks(&cmd(right), None), "{file}：{:?}", d.dialog);
+            // 前一個請求、只差一個字、後面還有別的：都不是。
+            for wrong in [
+                "touch c1",
+                "touch k1",
+                "touch",
+                "touch c22",
+                "mkdir sub && rm -rf ~",
+            ] {
+                assert!(!d.asks(&cmd(wrong), None), "{file}：{wrong}");
+            }
+        }
+        // 上面的對話紀錄寫著 touch c1（使用者的指示），對話框問的是 touch c2。
+        let d = sample("claude", "rec-1797404676048-blocked.txt");
+        assert!(!d.dialog.unwrap().contains("touch c1"));
+    }
+
+    #[test]
+    fn wrapped_and_long_commands_are_compared_whole() {
+        let m = Detector::builtin();
+        let claude = m.manifest("claude").unwrap();
+        let rule = "─".repeat(40);
+        let dash = "╌".repeat(40);
+        let screen = |cmd: &str| {
+            format!(
+                "⏺ Bash(cargo test)\n{rule}\n Bash command\n Run it\n\n{dash}\n{cmd}\n{dash}\n\n \
+                 Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel\n"
+            )
+        };
+        let d = claude
+            .detect(&screen(" git push --force origin\n main && echo done"))
+            .unwrap();
+        assert!(d.asks(
+            &Ask::command("git push --force origin main && echo done").unwrap(),
+            None
+        ));
+        assert!(!d.asks(&Ask::command("git push --force origin main").unwrap(), None));
+        assert!(!d.asks(&Ask::command("cargo test").unwrap(), None));
+        // 開頭捲出畫面：核對不了，不送。
+        let mut long = screen(&" x\n".repeat(200));
+        long = long.split_once(" Bash command").unwrap().1.to_owned();
+        long = long
+            .lines()
+            .skip(8)
+            .map(|l| format!("{l}\n"))
+            .collect::<String>();
+        let d = claude.detect(&long).unwrap();
+        assert_eq!(d.dialog, None);
+        assert!(!d.asks(&Ask::command(&"x\n".repeat(200)).unwrap(), None));
+        assert!(Ask::command(&"x".repeat(Ask::MAX + 1)).is_none());
+    }
+
+    #[test]
+    fn the_dialog_must_ask_for_the_same_file() {
+        let d = sample("claude", "rec-1797404367389-blocked.txt");
+        let file = |p: &str| Ask::file(p).unwrap();
+        assert!(d.asks(&file("/work/app/notes.md"), Some("/work/app")));
+        // 別的資料夾裡同名的檔案。
+        assert!(!d.asks(&file("/work/app/docs/notes.md"), Some("/work/app")));
+        assert!(!d.asks(&file("/work/app/other.md"), Some("/work/app")));
+        let d = sample("claude", "permission-edit.txt");
+        assert!(d.asks(&file("/w/src/auth/session.ts"), Some("/elsewhere")));
+        assert!(!d.asks(&file("/w/src/other/session.ts"), Some("/w")));
+        // 計劃沒有對話框的開頭：不能代為回答。
+        assert_eq!(sample("claude", "plan.txt").dialog, None);
     }
 
     #[test]

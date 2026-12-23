@@ -5,7 +5,7 @@
     python3 scripts/third_party.py --check  # 檔案和現在的相依不符就失敗（CI 用）
 
 來源：
-- Rust crate：從 `cargo metadata` 找出 plume（GUI 與 CLI）與 plumed 會連結進去的 crate
+- Rust crate：用 `cargo tree` 找出 plume（GUI 與 CLI）與 plumed 會連結進去的 crate
   （一般相依，不含 dev、build 相依），只看 macOS（arm64 與 x86_64）。授權全文取自 crate 附的
   授權檔；crate 沒附的（有些只在 Cargo.toml 寫了 license）用 SPDX 標準文字，著作權人寫 Cargo.toml
   的 authors。
@@ -102,22 +102,32 @@ def metadata():
     return json.loads(out)
 
 
+def built_crates():
+    """真的編進執行檔的 crate：(名稱, 版本)。
+
+    `cargo metadata` 會把 dev-dependencies 打開的功能（例如 gpui 的 test-support）也算進一般相依；
+    `cargo tree` 不帶 dev 時，功能照 `cargo build` 的方式算。
+    """
+    out = set()
+    for t in TARGETS:
+        cmd = ["cargo", "tree", "--locked", "-e", "normal", "--target", t]
+        cmd += ["--prefix", "none", "--no-dedupe", "-f", "{p}"]
+        for name in SHIPPED:
+            cmd += ["-p", name]
+        text = subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True, text=True).stdout
+        for line in filter(None, text.splitlines()):
+            name, version = line.split()[:2]
+            out.add((name, version.removeprefix("v")))
+    return out
+
+
 def shipped_crates(m):
     ws = set(m["workspace_members"])
-    pk = {p["id"]: p for p in m["packages"]}
-    nodes = {n["id"]: n for n in m["resolve"]["nodes"]}
-    roots = [i for i in ws if pk[i]["name"] in SHIPPED]
-    assert len(roots) == len(SHIPPED), "找不到 plume-app 或 plume-daemon"
-    seen, stack = set(), list(roots)
-    while stack:
-        i = stack.pop()
-        if i in seen:
-            continue
-        seen.add(i)
-        for d in nodes[i]["deps"]:
-            if any(k["kind"] is None for k in d["dep_kinds"]):
-                stack.append(d["pkg"])
-    return sorted((pk[i] for i in seen if i not in ws), key=lambda p: (p["name"], p["version"]))
+    built = built_crates()
+    found = [p for p in m["packages"] if (p["name"], p["version"]) in built]
+    missing = built - {(p["name"], p["version"]) for p in found}
+    assert not missing, f"cargo metadata 裡沒有 {sorted(missing)}"
+    return sorted((p for p in found if p["id"] not in ws), key=lambda p: (p["name"], p["version"]))
 
 
 def split_top(expr, op):

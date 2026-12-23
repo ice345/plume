@@ -585,8 +585,10 @@ impl RenderOnce for QuietButton {
                 color(c.ink_body),
             ),
         };
+        let name = self.id.to_string();
         let mut d = div()
             .id(self.id)
+            .debug_selector(move || name)
             .flex()
             .flex_none()
             .items_center()

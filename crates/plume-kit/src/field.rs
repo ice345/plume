@@ -497,7 +497,9 @@ impl Render for Field {
         let t = tokens(cx);
         let c = t.color;
         let focused = self.focus.is_focused(window);
+        let id = cx.entity_id().as_u64();
         div()
+            .debug_selector(|| format!("field-{id}"))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)

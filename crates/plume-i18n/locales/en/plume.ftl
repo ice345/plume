@@ -8,6 +8,13 @@ group-edit = Edit
 group-light = Light
 group-plume = Plume
 cmd-new-pane = New Terminal
+close-anyway = Close
+close-agent-busy = { $agent } is still working. Close it?
+close-agent-busy-detail = Closing the terminal stops it, and unfinished work won't continue.
+close-agent-idle = End this conversation with { $agent }?
+close-agent-idle-detail = Closing the terminal ends it.
+close-program = { $program } is still running. Close it?
+close-program-detail = Closing the terminal ends it.
 cmd-close-pane = Close Terminal
 cmd-next-pane = Next Terminal
 cmd-prev-pane = Previous Terminal
@@ -470,6 +477,7 @@ d-not-permission =
     }). Answer it in terminal { $id }
 d-terminal-silent = Terminal { $id } didn't respond
 d-no-dialog = No { $agent } permission prompt is visible in terminal { $id }, so no keys were sent. Answer it in the terminal
+d-other-dialog = The prompt in terminal { $id } is for a different request ({ $agent } may have several waiting), so no keys were sent. Check it in the terminal first
 d-no-keys =
     The { $agent } detection rules don't say how to { $allow ->
         [yes] allow
@@ -517,6 +525,13 @@ d-lane-no-changes = { $lane } has no changes
 d-clean-wait = { $lane } is still { $state }. Wait until it finishes (or cancel it) before cleaning up
 d-clean-force = Nothing adopted yet: cleaning up discards every lane's changes (add --force if you're sure)
 d-terminal-lane = terminal { $id } ({ $lane })
+d-clean-busy = The agent in { $list } is still working or waiting for you. Stop it (or close that terminal) before cleaning up
+d-adopt-conflict =
+    Couldn't apply the changes, so nothing was modified (did the original working tree change the same lines?): { $e }
+    The changes from { $lane } are still in { $path } (branch { $branch }{ $committed ->
+        [yes] { "" }
+       *[no] , not committed yet
+    }). You can merge them yourself
 d-clean-open = { $list } still open in the worktrees. Close them first (⌘W or plume kill ID), or add --force to clean up anyway (those terminals will be left in folders that no longer exist)
 d-clean-partial = Some could not be removed: { $errors }
 d-tutti-too-long = A broadcast can be at most { $n } characters

@@ -53,6 +53,8 @@ all = [
 # y 是「Yes, proceed」；Esc 是拒絕。
 approve = "y"
 deny = "\u001b"
+# 對話框從問句開始，命令在「$ 」後面（見 claude.toml 的說明）。
+dialog = '(?m)^\W*Would you like to run\b'
 
 # 狀態列：「(42s · ↑ 1.2k tokens · esc to interrupt)」。只認括號裡的，代理的回答提到這幾個字不算。
 [[rules]]

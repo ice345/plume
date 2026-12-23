@@ -31,7 +31,7 @@ mod client;
 pub use client::{Client, ProtocolMismatch, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 11;
+pub const PROTOCOL: u32 = 12;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -454,10 +454,14 @@ pub struct SessionInfo {
 pub enum RunAction {
     /// 把這個 lane（`1` 或名稱）相對基準提交的變更套到原本的工作目錄。
     Adopt { lane: String },
-    /// 拿掉 worktree 與分支。還沒採用任何一個時要 `force`（各個 lane 的變更會不見）。
+    /// 拿掉 worktree 與分支。有代理還在裡面做事時一律拒絕。
     Clean {
+        /// 還沒採用任何一個也清（各個 lane 的變更會不見）。
         #[serde(default)]
-        force: bool,
+        discard: bool,
+        /// 裡面還開著（閒著的）終端也清。
+        #[serde(default)]
+        open_terminals: bool,
     },
 }
 
@@ -677,7 +681,10 @@ mod tests {
             },
             Request::RunAct {
                 run: 2,
-                action: RunAction::Clean { force: true },
+                action: RunAction::Clean {
+                    discard: true,
+                    open_terminals: false,
+                },
             },
             Request::Broadcast(BroadcastSpec {
                 from: Some(1),

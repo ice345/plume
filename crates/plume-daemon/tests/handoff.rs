@@ -416,11 +416,14 @@ fn handoffs_survive_a_restart_as_failed_or_draft() {
     let repo = repo(&dir);
     let sock = dir.join("s.sock");
     let db = dir.join("plume.db");
-    {
+    let ids = {
         let server = start(Daemon::bind(&sock).unwrap().store(Some(db.clone())));
         let mut c = plume_ipc::connect(&sock, "test").unwrap();
+        // 先開一個再關掉：照順序重新編號的話，後面兩個都會變。
+        let gone = spawn(&mut c, "sleep 60", &dir);
         let from = spawn(&mut c, "sleep 60", &repo);
         let to = spawn(&mut c, "sleep 60", &dir);
+        c.call(Request::Kill { session: gone }).unwrap();
         hook(&mut c, to, "claude", AgentState::Working, None);
         create(&mut c, spec(from, Target::Terminal { session: to }));
         let mut s = spec(from, Target::Terminal { session: to });
@@ -428,7 +431,8 @@ fn handoffs_survive_a_restart_as_failed_or_draft() {
         create(&mut c, s);
         c.call(Request::Shutdown).unwrap();
         server.join().unwrap().unwrap();
-    }
+        (from, to)
+    };
     let server = start(Daemon::bind(&sock).unwrap().store(Some(db)));
     let mut c = plume_ipc::connect(&sock, "test").unwrap();
     let Response::Handoffs { handoffs } = c.call(Request::Handoffs).unwrap() else {
@@ -445,8 +449,17 @@ fn handoffs_survive_a_restart_as_failed_or_draft() {
             (2, State::Draft, None)
         ]
     );
+    // 交接單記著的終端還是同一個；新開的不會用到它們的 ID。
+    let Response::Sessions { sessions } = c.call(Request::List).unwrap() else {
+        panic!()
+    };
+    let now: Vec<u64> = sessions.iter().map(|s| s.id).collect();
+    assert_eq!(now, [ids.0, ids.1]);
+    assert_eq!(handoffs[1].from.session, ids.0);
+    assert_eq!(handoffs[1].to, Target::Terminal { session: ids.1 });
     // 新的交接從下一個 ID 開始。
     let from = spawn(&mut c, "sleep 60", &repo);
+    assert!(from > ids.1, "{from} {ids:?}");
     let mut s = spec(
         from,
         Target::New {

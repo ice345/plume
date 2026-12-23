@@ -200,6 +200,8 @@ pub struct TerminalView {
     pub pending: bool,
     /// 會話在 daemon 裡：待續或已結束時按 Enter 可以重新開始。
     pub resumable: bool,
+    /// 有輸入送進來過（打字、貼上、滑鼠）。剛開、還沒用過的 shell 可以直接收掉。
+    pub touched: bool,
     pub title: SharedString,
     /// 最近一次網格不一致的描述（M0 診斷）。
     pub last_divergence: Option<String>,
@@ -279,6 +281,7 @@ impl TerminalView {
             exit_code: None,
             pending: false,
             resumable: false,
+            touched: false,
             title: SharedString::default(),
             last_divergence: None,
             pending_echo: None,
@@ -641,6 +644,7 @@ impl TerminalView {
                 any_pressed,
             },
         ) {
+            self.touched = true;
             self.send(ClientMessage::Input(out));
         }
         true
@@ -819,6 +823,7 @@ impl TerminalView {
 
     /// 送出輸入並開始量測回顯延遲（量測中的上一筆若還沒回顯就放棄）。
     fn send_input(&mut self, bytes: Vec<u8>) {
+        self.touched = true;
         self.pending_echo = Some((Instant::now(), false));
         self.send(ClientMessage::Input(bytes));
     }

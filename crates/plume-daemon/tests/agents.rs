@@ -308,19 +308,28 @@ fn approve_checks_the_screen_before_sending_keys() {
     let path = temp_socket();
     let server = start(&path);
     let mut c = plume_ipc::connect(&path, "test").unwrap();
-    // 一個假的 claude：先說自己在等權限（協議），但畫面上還沒有對話框；收到 go 之後才畫出來，
+    // 一個假的 claude：說了自己在等權限（hook），但畫面上還沒有對話框；收到 go 之後才畫出來，
     // 再讀一個位元組（不等 Enter），印出收到什麼。
     let dialog = "Bash command\\n\\n  rm -rf build\\n\\n Do you want to proceed?\\n ❯ 1. Yes\\n   2. Yes, and do not ask again\\n   3. No, and tell Claude what to do differently (esc)\\n";
     let got = path.with_file_name("got");
     let script = format!(
-        "printf '\\033]7501;agent=claude;state=blocked;reason=permission;detail=rm\\007'; \
-         read -r go; printf '{dialog}'; stty -icanon -echo min 1; \
+        "read -r go; printf '{dialog}'; stty -icanon -echo min 1; \
          k=$(dd bs=1 count=1 2>/dev/null); printf %s \"$k\" > '{}'; \
          printf '\\033[2J\\033[Hgot it\\n'; sleep 30",
         got.display()
     );
     let s = spawn(&mut c, "/bin/sh", &["-c", &script], &[]);
+    let asks = |cmd: &str| Report {
+        agent: Some("claude".into()),
+        state: Some(AgentState::Blocked),
+        reason: Some(BlockReason::Permission),
+        detail: Some(format!("Bash · {cmd}")),
+        ask: plume_agents::Ask::command(cmd),
+        ..Report::default()
+    };
+    report(&mut c, s, Source::Hook, asks("rm -rf build")).unwrap();
     let st = wait_agent(&mut c, s, "blocked", |st| st.state == AgentState::Blocked);
+    assert!(st.answerable());
     let q = st.request.clone().unwrap();
     c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
@@ -341,6 +350,31 @@ fn approve_checks_the_screen_before_sending_keys() {
     })
     .unwrap();
     std::thread::sleep(Duration::from_millis(500));
+    // 另一個子代理的請求蓋過來了：記著的是 cargo test，畫面上問的還是 rm -rf build。不送。
+    report(&mut c, s, Source::Hook, asks("cargo test")).unwrap();
+    let other = wait_agent(&mut c, s, "the other request", |st| {
+        st.request.as_deref().is_some_and(|r| r != q)
+    });
+    let err = answer(&mut c, other.request.as_deref().unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("不是這個請求"), "{err}");
+    // 不知道全文的（計劃、只看得到畫面的）：也不送。
+    let mut vague = asks("rm -rf build");
+    vague.ask = None;
+    vague.detail = Some("計劃".into());
+    report(&mut c, s, Source::Hook, vague).unwrap();
+    let st = wait_agent(&mut c, s, "a request without its text", |st| {
+        st.detail.as_deref() == Some("計劃")
+    });
+    assert!(!st.answerable());
+    assert!(answer(&mut c, st.request.as_deref().unwrap()).is_err());
+    assert!(!got.exists());
+
+    report(&mut c, s, Source::Hook, asks("rm -rf build")).unwrap();
+    let st = wait_agent(&mut c, s, "the first request again", |st| st.answerable());
+    let q = st.request.clone().unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let r = answer(&mut c, &q).unwrap();
     assert_eq!(
         r,
@@ -366,6 +400,8 @@ fn approve_checks_the_screen_before_sending_keys() {
             ("approve", true),
             ("approve", true),
             ("send", false),
+            ("approve", true),
+            ("approve", true),
             ("approve", false)
         ],
         "{audit}"
@@ -376,7 +412,15 @@ fn approve_checks_the_screen_before_sending_keys() {
         (entries[2]["session"].as_u64(), entries[2]["text"].as_str()),
         (Some(s), Some("go\n"))
     );
-    assert_eq!(entries[3]["request"].as_str(), Some(q.as_str()));
+    assert_eq!(entries[5]["request"].as_str(), Some(q.as_str()));
+    // 送出的那一次連畫面上的對話框一起記著。
+    assert!(
+        entries[5]["dialog"]
+            .as_str()
+            .unwrap()
+            .contains("rm -rf build"),
+        "{audit}"
+    );
 
     c.call(Request::Shutdown).unwrap();
     server.join().unwrap().unwrap();

@@ -39,6 +39,22 @@ impl Book {
         self.next.max(1)
     }
 
+    /// 交接單裡記著的最大的會話 ID（沒有是 0）。
+    pub(super) fn last_session(&self) -> u64 {
+        self.map
+            .values()
+            .flat_map(|h| {
+                let to = match h.to {
+                    Target::Terminal { session } => Some(session),
+                    Target::New { .. } => None,
+                };
+                [Some(h.from.session), h.to_session, to]
+            })
+            .flatten()
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(super) fn has_queued(&self) -> bool {
         self.map.values().any(|h| h.state == Step::Queued)
     }

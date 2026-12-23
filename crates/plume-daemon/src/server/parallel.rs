@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Result, anyhow, bail};
+use plume_agents::AgentState;
 use plume_git::Repo;
 use plume_handoff::run::lane_names;
 use plume_handoff::{
@@ -423,33 +424,33 @@ impl State {
                     bail!(t!("d-lane-no-changes", lane = &l.name));
                 }
                 main.apply(&patch, true).map_err(|e| {
-                    anyhow!(
-                        "套不上去，什麼都沒改（原本的工作目錄改了同樣的地方？）：{e}\n\
-                         {} 的變更在分支 {}（{}），可以自己合併",
-                        l.name,
-                        l.branch,
-                        l.worktree.display()
-                    )
+                    // 代理通常沒有自己提交：變更只在資料夾裡，分支上什麼都沒有。
+                    let uncommitted = wt.changes().map_or(true, |c| !c.files.is_empty());
+                    anyhow!(t!(
+                        "d-adopt-conflict",
+                        e = e.to_string(),
+                        lane = &l.name,
+                        path = l.worktree.display().to_string(),
+                        branch = &l.branch,
+                        committed = if uncommitted { "no" } else { "yes" }
+                    ))
                 })?;
                 main.apply(&patch, false)?;
                 log::info!("並行執行 {}：採用 {}", run.label(), l.name);
                 update(&|r| r.adopted = Some(i))
             }
-            RunAction::Clean { force } => {
+            RunAction::Clean {
+                discard,
+                open_terminals,
+            } => {
                 if let Some(l) = run.lanes.iter().find(|l| l.state.active()) {
                     bail!(t!("d-clean-wait", lane = &l.name, state = l.state.name()));
                 }
-                if run.adopted.is_none() && !force {
-                    bail!(t!("d-clean-force"));
-                }
-                // 代理做完了，終端通常還開著（停在 worktree 裡的 shell）：拿掉資料夾會讓它們停在
-                // 不存在的地方，那裡的代理也會壞掉。先說，加 --force 才照清。
                 let worktrees: Vec<PathBuf> =
                     run.lanes.iter().map(|l| l.worktree.clone()).collect();
                 let open = self.terminals_in(&worktrees);
-                if !open.is_empty() && !force {
-                    let list: Vec<String> = open
-                        .iter()
+                let names = |open: &[&(u64, PathBuf)]| {
+                    open.iter()
                         .map(|(id, dir)| {
                             let lane = run.lanes.iter().find(|l| &l.worktree == dir);
                             t!(
@@ -458,8 +459,35 @@ impl State {
                                 lane = lane.map_or("?", |l| l.name.as_str())
                             )
                         })
-                        .collect();
-                    bail!(t!("d-clean-open", list = list.join(&t!("list-sep"))));
+                        .collect::<Vec<_>>()
+                        .join(&t!("list-sep"))
+                };
+                // 交接做完之後使用者可能又叫它做別的（交接單停在「已完成」）：代理還在做事、
+                // 或停下來等人，拿掉資料夾會毀掉它正在寫的東西。這個沒有例外。
+                let busy: Vec<_> = open
+                    .iter()
+                    .filter(|(id, _)| {
+                        self.entry(*id).is_ok_and(|e| {
+                            matches!(
+                                e.agent.lock().unwrap().arbiter.status().state,
+                                AgentState::Working | AgentState::Blocked
+                            )
+                        })
+                    })
+                    .collect();
+                if !busy.is_empty() {
+                    bail!(t!("d-clean-busy", list = names(&busy)));
+                }
+                if run.adopted.is_none() && !discard {
+                    bail!(t!("d-clean-force"));
+                }
+                // 代理做完了，終端通常還開著（停在 worktree 裡的 shell）：拿掉資料夾會讓它們停在
+                // 不存在的地方。先說，加 --force 才照清。
+                if !open.is_empty() && !open_terminals {
+                    bail!(t!(
+                        "d-clean-open",
+                        list = names(&open.iter().collect::<Vec<_>>())
+                    ));
                 }
                 let mut errors = Vec::new();
                 for l in &run.lanes {

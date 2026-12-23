@@ -75,6 +75,11 @@ impl Focusable for Palette {
 }
 
 impl Palette {
+    /// 搜尋框（視窗測試找它在畫面上的位置）。
+    pub fn field_id(&self) -> u64 {
+        self.field.entity_id().as_u64()
+    }
+
     pub fn new(commands: Vec<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Field::new(plume_i18n::t!("palette-hint"), cx));
         let sub = cx.subscribe_in(&field, window, Self::on_field);

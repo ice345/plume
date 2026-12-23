@@ -121,6 +121,14 @@ impl Prefill {
 }
 
 impl Sheet {
+    /// 任務與驗收兩個輸入框（視窗測試找它們在畫面上的位置）。
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn field_ids(&self) -> Vec<u64> {
+        [&self.task, &self.accept]
+            .map(|f| f.entity_id().as_u64())
+            .to_vec()
+    }
+
     pub fn new(
         from: u64,
         from_label: impl Into<SharedString>,

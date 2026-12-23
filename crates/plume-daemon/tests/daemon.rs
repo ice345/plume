@@ -648,6 +648,8 @@ fn restarts_restore_terminals_layout_and_scrollback() {
     let sessions = list(&mut c);
     assert_eq!(sessions.len(), 2, "{sessions:?}");
     let (a, b) = (&sessions[0], &sessions[1]);
+    // 會話 ID 不變：分頁、交接單記著的還是原來的終端。
+    assert_eq!((a.id, b.id), (running, finished));
     assert!(a.pending && a.exit_code.is_none(), "{a:?}");
     assert!(!b.pending && b.exit_code == Some(5), "{b:?}");
     assert_eq!((a.program.as_str(), a.cols, a.rows), ("/bin/sh", 50, 8));

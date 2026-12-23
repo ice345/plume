@@ -140,6 +140,10 @@ pub struct Report {
     /// 在等什麼（「Edit src/auth.ts」）、出了什麼錯、或空閒時的說明。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// 等你允許的是什麼，全文（整條命令、或檔案的完整路徑）。`detail` 是給人看的一行，會截短；
+    /// 回答之前拿這個和畫面上的對話框核對。說不清楚是什麼的請求（計劃、其他工具）沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
     /// 代理的名字（claude、codex，或程式自己取的）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -174,6 +178,39 @@ pub struct Report {
     pub prompt: Option<String>,
 }
 
+/// 等你允許的東西，全文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+    /// 整條命令（可能有好幾行）。
+    Command(String),
+    /// 要改、要讀的檔案：代理說的完整路徑。
+    File(String),
+}
+
+impl Ask {
+    /// 最長留這麼多字元：更長的命令畫面上也放不下，核對不了，只能前往終端。
+    pub const MAX: usize = 4000;
+
+    /// 太長或空白的不留。
+    pub fn command(text: &str) -> Option<Self> {
+        let text = text.trim();
+        (!text.is_empty() && text.chars().count() <= Self::MAX)
+            .then(|| Self::Command(text.to_owned()))
+    }
+
+    pub fn file(path: &str) -> Option<Self> {
+        let path = path.trim();
+        (!path.is_empty() && path.chars().count() <= Self::MAX).then(|| Self::File(path.to_owned()))
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Command(t) | Self::File(t) => t,
+        }
+    }
+}
+
 /// 一次工具呼叫的結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,6 +243,9 @@ pub struct AgentStatus {
     pub reason: Option<BlockReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// 等你允許的是什麼，全文（見 [`Report::ask`]）。沒有就不能代為回答，只能前往終端。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
     /// 等你時的請求編號（`plume approve <id>` 要指名它）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
@@ -239,6 +279,16 @@ pub struct AgentStatus {
     /// 最近的工具呼叫（活動軌跡：一次一個刻度，最多 [`TRAIL_LEN`] 個，舊的在前）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trail: Vec<TrailStep>,
+}
+
+impl AgentStatus {
+    /// 可以代為回答（提示列的允許、拒絕，`plume approve`）的請求：是權限請求、知道全文。
+    pub fn answerable(&self) -> bool {
+        self.state == AgentState::Blocked
+            && self.reason == Some(BlockReason::Permission)
+            && self.request.is_some()
+            && self.ask.is_some()
+    }
 }
 
 /// 活動軌跡最多記幾個刻度。

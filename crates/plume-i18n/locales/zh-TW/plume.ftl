@@ -9,6 +9,13 @@ group-light = 光線
 group-plume = Plume
 cmd-new-pane = 新增終端
 cmd-close-pane = 關閉終端
+close-anyway = 關閉
+close-agent-busy = { $agent } 還在做事，要關掉它嗎？
+close-agent-busy-detail = 關掉終端會讓它停下來，做到一半的事不會繼續。
+close-agent-idle = 要結束和 { $agent } 的這段對話嗎？
+close-agent-idle-detail = 關掉終端會結束它。
+close-program = { $program } 還在跑，要關掉它嗎？
+close-program-detail = 關掉終端會結束它。
 cmd-next-pane = 下一個終端
 cmd-prev-pane = 上一個終端
 cmd-handoff = 交接…
@@ -427,6 +434,7 @@ d-not-permission =
     }）：到終端 { $id } 裡回答
 d-terminal-silent = 終端 { $id } 沒有回應
 d-no-dialog = 終端 { $id } 的畫面上沒有看到 { $agent } 的權限對話框，沒有送出按鍵：到終端裡回答
+d-other-dialog = 終端 { $id } 的對話框問的不是這個請求（{ $agent } 可能同時有好幾個在等），沒有送出按鍵：到終端裡看清楚再回答
 d-no-keys =
     { $agent } 的檢測清單沒有寫怎麼{ $allow ->
         [yes] 允許
@@ -474,6 +482,13 @@ d-lane-no-changes = { $lane } 沒有變更
 d-clean-wait = { $lane } 還{ $state }：等它結束（或取消）再清
 d-clean-force = 還沒有採用任何一個：清掉會丟掉每個 lane 的變更（確定的話加 --force）
 d-terminal-lane = 終端 { $id }（{ $lane }）
+d-clean-busy = { $list } 裡的代理還在做事或等你回答：先讓它停下來（或關掉那個終端）再清
+d-adopt-conflict =
+    套不上去，什麼都沒改（原本的工作目錄改了同樣的地方？）：{ $e }
+    { $lane } 的變更還在 { $path }（分支 { $branch }{ $committed ->
+        [yes] { "" }
+       *[no] ，還沒提交
+    }），可以自己合併
 d-clean-open = { $list } 還開在 worktree 裡：先關掉（⌘W 或 plume kill ID），或加 --force 照清（那些終端會停在已經不存在的資料夾）
 d-clean-partial = 有些沒清掉：{ $errors }
 d-tutti-too-long = 廣播最多 { $n } 個字

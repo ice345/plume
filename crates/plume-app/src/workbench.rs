@@ -416,7 +416,10 @@ impl Spawner {
         if let Some(cwd) = &info.cwd {
             self.cwds.insert(info.id, cwd.clone());
         }
-        Ok(self.view(handle, info.exit_code, info.pending, cx))
+        let view = self.view(handle, info.exit_code, info.pending, cx);
+        // 之前（或別處）開的：不知道有沒有用過，當作用過。
+        view.update(cx, |v, _| v.touched = true);
+        Ok(view)
     }
 
     fn view(
@@ -1073,12 +1076,152 @@ impl Workbench {
         .detach();
     }
 
-    /// 關掉焦點面板（結束裡面的程式）。最後一個面板關掉就結束 Plume。
+    /// ⌘W：有浮層時關浮層；否則關掉焦點終端（裡面還有東西在跑就先問）。
+    /// 只剩一個還沒用過的 shell 時收起視窗（和紅色按鈕一樣），不結束 Plume。
     fn close_pane(&mut self, _: &ClosePane, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_overlay(window, cx) {
+            return;
+        }
         let i = self.focused;
-        let session = self.panes[i].read(cx).session_id();
-        self.spawner.close(session);
-        self.remove_pane(i, window, cx);
+        let session = self.panes[i].read(cx).session_id().0;
+        if self.panes.len() == 1 && self.unused(i, cx) {
+            put_away(cx);
+            return;
+        }
+        // 前景程式每兩秒才問一次：剛打的 `npm run dev` 可能還沒看到，關之前再問一次。
+        #[cfg(unix)]
+        if let Backend::Daemon(r) = &self.spawner.backend {
+            let r = r.clone();
+            let task = cx.background_spawn(async move { r.list() });
+            cx.spawn_in(window, async move |this, cx| {
+                let fresh = task.await;
+                let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                    if let Ok(list) = fresh {
+                        wb.procs = list.iter().map(|s| (s.id, Proc::of(s))).collect();
+                    }
+                    wb.close_or_ask(session, window, cx);
+                });
+            })
+            .detach();
+            return;
+        }
+        self.close_or_ask(session, window, cx);
+    }
+
+    /// 裡面還有代理或程式在跑：先問；閒著的 shell、待續、已結束的直接關。
+    fn close_or_ask(&mut self, session: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.pane_of(session, cx) else {
+            return;
+        };
+        let v = self.panes[i].read(cx);
+        let running = if v.pending || v.exit_code.is_some() {
+            None
+        } else {
+            running_in(self.agents.get(&session), self.procs.get(&session))
+        };
+        let Some(running) = running else {
+            self.close_session(session, window, cx);
+            return;
+        };
+        let (title, detail) = running.question();
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &title,
+            Some(&detail),
+            &[
+                gpui::PromptButton::ok(t!("close-anyway")),
+                gpui::PromptButton::cancel(t!("cancel")),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                    wb.close_session(session, window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 關掉這個終端（結束裡面的程式）。
+    fn close_session(&mut self, session: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.pane_of(session, cx) {
+            self.spawner.close(SessionId(session));
+            self.remove_pane(i, window, cx);
+        }
+    }
+
+    /// 還沒用過的 shell：Plume 自己開的、沒有輸入過、沒有代理。
+    fn unused(&self, i: usize, cx: &App) -> bool {
+        let v = self.panes[i].read(cx);
+        !v.touched
+            && !v.pending
+            && v.exit_code.is_none()
+            && !self.agents.contains_key(&v.session_id().0)
+    }
+
+    // ---------- 浮層 ----------
+
+    fn onboarding_open(&self) -> bool {
+        #[cfg(unix)]
+        return self.onboarding.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// 有浮層（歡迎設定、交接單、廣播、命令面板）蓋在終端上：鍵盤與滑鼠都是它的。
+    fn overlay_open(&self) -> bool {
+        self.onboarding_open()
+            || self.sheet.is_some()
+            || self.tutti.is_some()
+            || self.palette.is_some()
+    }
+
+    /// 終端與分頁的動作：有浮層蓋著時不理會（不然會動到後面看不到的終端）。
+    fn uncovered<A: 'static>(
+        f: fn(&mut Self, &A, &mut Window, &mut Context<Self>),
+    ) -> impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) {
+        move |this, action, window, cx| {
+            if !this.overlay_open() {
+                f(this, action, window, cx)
+            }
+        }
+    }
+
+    /// ⌘W 在浮層裡：關掉最上面那個（歡迎設定不理會：它有自己的「略過」）。沒有浮層時回 false。
+    fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.onboarding_open() {
+            return true;
+        }
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return true;
+        }
+        if self.sheet.is_some() || self.tutti.is_some() {
+            self.close_sheet(window, cx);
+            return true;
+        }
+        false
+    }
+
+    /// 視窗的兩件事：紅色按鈕收起 Plume（終端與代理本來就繼續跑，通知也要繼續來）；
+    /// 焦點落空時（拿著焦點的輸入框不見了）還給焦點終端，不然鍵盤沒有人收。
+    pub fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        window.on_window_should_close(cx, |_, cx| {
+            put_away(cx);
+            false
+        });
+        cx.on_focus_lost(window, |wb, window, cx| {
+            if !wb.overlay_open()
+                && let Some(p) = wb.panes.get(wb.focused)
+            {
+                let h = p.read(cx).focus_handle(cx);
+                window.focus(&h, cx);
+            }
+        })
+        .detach();
     }
 
     /// 使用者看到這個終端了：代理的「已完成」變成「空閒」（plumed 會廣播新的狀態）。
@@ -1093,11 +1236,32 @@ impl Workbench {
         let _ = session;
     }
 
-    /// 拿掉第 i 個面板（不碰裡面的程式）。最後一個面板拿掉就結束 Plume。
+    /// 拿掉第 i 個面板（不碰裡面的程式）。最後一個拿掉之前先開一個新的 shell 補上：
+    /// Plume 不會因為關了一個終端就整個結束。開不起來時留著原來的面板。
     fn remove_pane(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.panes.len() <= 1 {
-            cx.quit();
-            return;
+            let session = self.panes[i].read(cx).session_id().0;
+            let cwd = self
+                .workspace_of(session)
+                .map(|p| p.to_path_buf())
+                .filter(|p| p.is_dir())
+                .or_else(|| std::env::current_dir().ok());
+            let spec = match cwd {
+                Some(d) => Spawn::login_shell().cwd(d),
+                None => Spawn::login_shell(),
+            };
+            match self.spawner.spawn(spec, cx) {
+                Ok(pane) => {
+                    Self::subscribe(&pane, cx);
+                    self.panes.push(pane);
+                    self.tidy_tabs(cx);
+                }
+                Err(e) => {
+                    self.note_error(t!("err-open-terminal", e = format!("{e:#}")));
+                    cx.notify();
+                    return;
+                }
+            }
         }
         let gone = self.panes[i].read(cx).session_id().0;
         // 同一個分頁裡還有別的終端：焦點留在這個分頁。
@@ -1264,12 +1428,10 @@ impl Workbench {
         crate::notify::init(self.notify_mode);
         // 打開 Plume 時開的那個 shell（在家目錄、沒有代理）：歡迎設定蓋著它，沒有用過；
         // 選了資料夾就換成那些。
-        let starter = (self.panes.len() == 1 && !projects.is_empty())
+        // 用過的（從命令面板再打開歡迎設定）不動。
+        let starter = (self.panes.len() == 1 && !projects.is_empty() && self.unused(0, cx))
             .then(|| self.panes[0].read(cx).session_id())
-            .filter(|s| {
-                !self.agents.contains_key(&s.0)
-                    && self.workspace_of(s.0).map(|p| p.to_path_buf()) == dirs::home_dir()
-            });
+            .filter(|s| self.workspace_of(s.0).map(|p| p.to_path_buf()) == dirs::home_dir());
         let mut last = None;
         for p in &projects {
             match self.spawner.spawn(Spawn::login_shell().cwd(p.clone()), cx) {
@@ -2226,6 +2388,9 @@ impl Workbench {
             window.focus(&p.focus_handle(cx), cx);
             return;
         }
+        if self.overlay_open() {
+            return;
+        }
         let commands = commands(cx);
         let palette = cx.new(|cx| Palette::new(commands, window, cx));
         let sub = cx.subscribe_in(
@@ -2319,8 +2484,16 @@ impl Workbench {
             .min_by_key(|(_, _, a)| a.since)
     }
 
-    /// ⌘↵：把焦點移到最早的請求，不代為回答。
+    /// ⌘↵：把焦點移到最早的請求，不代為回答。在交接單、廣播裡是「送出」（按鈕上寫著 ⌘↵）：
+    /// 焦點在輸入框時 GPUI 先找到的是這個沒有範圍的鍵位，不是交接單的。
     fn go_to_request(&mut self, _: &GoToRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_some() || self.tutti.is_some() {
+            window.dispatch_action(Box::new(crate::handoffs::Send), cx);
+            return;
+        }
+        if self.overlay_open() {
+            return;
+        }
         if let Some((i, _, _)) = self.oldest_request(cx) {
             self.focus_pane(i, window, cx);
         }
@@ -2344,7 +2517,11 @@ impl Workbench {
     ) {
         use crate::handoffs::{Choice, Sheet, SheetEvent};
         use plume_handoff::Target;
+        if self.onboarding_open() {
+            return;
+        }
         self.tutti = None;
+        self.palette = None;
         if !matches!(self.spawner.backend, Backend::Local(_))
             && let Some(from) = self.focused_session(cx)
         {
@@ -2398,9 +2575,11 @@ impl Workbench {
                     SheetEvent::Preview(spec) => {
                         this.preview_handoff(sheet.clone(), spec.clone(), cx)
                     }
-                    SheetEvent::Send(spec) => this.send_handoff(sheet.clone(), spec.clone(), cx),
+                    SheetEvent::Send(spec) => {
+                        this.send_handoff(sheet.clone(), spec.clone(), window, cx)
+                    }
                     SheetEvent::Parallel(spec) => {
-                        this.start_parallel(sheet.clone(), spec.clone(), cx)
+                        this.start_parallel(sheet.clone(), spec.clone(), window, cx)
                     }
                 },
             );
@@ -2413,10 +2592,11 @@ impl Workbench {
     /// 打開廣播：從焦點的終端發（不送給它自己），先列出收件者。
     fn open_tutti(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::tutti::{Tutti, TuttiEvent};
-        if matches!(self.spawner.backend, Backend::Local(_)) {
+        if matches!(self.spawner.backend, Backend::Local(_)) || self.onboarding_open() {
             return;
         }
         self.sheet = None;
+        self.palette = None;
         let from = self.focused_session(cx);
         let mut from_label = self.pane_label(self.focused, cx);
         from_label.push_str(&t!("not-to-self"));
@@ -2426,8 +2606,10 @@ impl Workbench {
             window,
             |this, tutti, ev: &TuttiEvent, window, cx| match ev {
                 TuttiEvent::Dismiss => this.close_sheet(window, cx),
-                TuttiEvent::Recipients(spec) => this.broadcast(tutti.clone(), spec.clone(), cx),
-                TuttiEvent::Send(spec) => this.broadcast(tutti.clone(), spec.clone(), cx),
+                TuttiEvent::Recipients(spec) => {
+                    this.broadcast(tutti.clone(), spec.clone(), window, cx)
+                }
+                TuttiEvent::Send(spec) => this.broadcast(tutti.clone(), spec.clone(), window, cx),
             },
         );
         tutti.update(cx, |t, cx| t.refresh(cx));
@@ -2441,6 +2623,7 @@ impl Workbench {
         &mut self,
         tutti: Entity<crate::tutti::Tutti>,
         spec: plume_ipc::BroadcastSpec,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         #[cfg(unix)]
@@ -2448,9 +2631,9 @@ impl Workbench {
             let r = r.clone();
             let dry_run = spec.dry_run;
             let task = cx.background_spawn(async move { r.broadcast(spec) });
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 let result = task.await;
-                let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
                     let list = result.map(|d| wb.recipients(&d, cx));
                     match (dry_run, list) {
                         (true, list) => {
@@ -2478,13 +2661,7 @@ impl Workbench {
                             } else {
                                 wb.note(note);
                             }
-                            wb.tutti = None;
-                            let h = wb.panes[wb.focused].read(cx).focus_handle(cx);
-                            cx.defer(move |cx| {
-                                if let Some(w) = cx.active_window() {
-                                    let _ = w.update(cx, |_, window, cx| window.focus(&h, cx));
-                                }
-                            });
+                            wb.close_sheet(window, cx);
                         }
                         (false, Err(e)) => tutti.update(cx, |t, cx| t.failed(format!("{e:#}"), cx)),
                     }
@@ -2494,7 +2671,7 @@ impl Workbench {
             .detach();
         }
         #[cfg(not(unix))]
-        let _ = (tutti, spec, cx);
+        let _ = (tutti, spec, window, cx);
     }
 
     /// 第 i 個終端給人看：「Ⅱ codex」（有代理）或「Ⅱ zsh」。
@@ -2563,15 +2740,16 @@ impl Workbench {
         &mut self,
         sheet: Entity<crate::handoffs::Sheet>,
         spec: plume_handoff::Spec,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         #[cfg(unix)]
         if let Backend::Daemon(r) = &self.spawner.backend {
             let r = r.clone();
             let task = cx.background_spawn(async move { r.handoff(spec) });
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 let result = task.await;
-                let _ = this.update(cx, |wb: &mut Workbench, cx| match result {
+                let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| match result {
                     Ok((h, duplicate)) => {
                         if duplicate {
                             wb.note(t!(
@@ -2582,7 +2760,7 @@ impl Workbench {
                         }
                         wb.handoffs.insert(h.id, h);
                         wb.inspector_tab = 1;
-                        wb.sheet = None;
+                        wb.close_sheet(window, cx);
                         cx.notify();
                     }
                     Err(e) => sheet.update(cx, |s, cx| s.failed(format!("{e:#}"), cx)),
@@ -2591,7 +2769,7 @@ impl Workbench {
             .detach();
         }
         #[cfg(not(unix))]
-        let _ = (sheet, spec, cx);
+        let _ = (sheet, spec, window, cx);
     }
 
     /// 開始並行執行：成功就關上交接單、切到「交接」分頁；plumed 拒絕時留著它、寫出原因。
@@ -2599,19 +2777,20 @@ impl Workbench {
         &mut self,
         sheet: Entity<crate::handoffs::Sheet>,
         spec: plume_handoff::RunSpec,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         #[cfg(unix)]
         if let Backend::Daemon(r) = &self.spawner.backend {
             let r = r.clone();
             let task = cx.background_spawn(async move { r.parallel(spec) });
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 let result = task.await;
-                let _ = this.update(cx, |wb: &mut Workbench, cx| match result {
+                let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| match result {
                     Ok(run) => {
                         wb.runs.insert(run.id, run);
                         wb.inspector_tab = 1;
-                        wb.sheet = None;
+                        wb.close_sheet(window, cx);
                         cx.notify();
                     }
                     Err(e) => sheet.update(cx, |s, cx| s.failed(format!("{e:#}"), cx)),
@@ -2620,7 +2799,7 @@ impl Workbench {
             .detach();
         }
         #[cfg(not(unix))]
-        let _ = (sheet, spec, cx);
+        let _ = (sheet, spec, window, cx);
     }
 
     /// 並行執行卡片上的按鈕：前往 lane 的終端、採用、清掉（還沒採用時先問一次）。
@@ -2658,8 +2837,15 @@ impl Workbench {
                 cx.notify();
                 return;
             }
-            RunCardAction::Clean => plume_ipc::RunAction::Clean { force: false },
-            RunCardAction::ConfirmClean => plume_ipc::RunAction::Clean { force: true },
+            RunCardAction::Clean => plume_ipc::RunAction::Clean {
+                discard: false,
+                open_terminals: false,
+            },
+            // 確認的是「丟掉沒採用的變更」。裡面還開著終端時照樣先說是哪幾個。
+            RunCardAction::ConfirmClean => plume_ipc::RunAction::Clean {
+                discard: true,
+                open_terminals: false,
+            },
             RunCardAction::Adopt(i) => plume_ipc::RunAction::Adopt {
                 lane: (i + 1).to_string(),
             },
@@ -2842,7 +3028,7 @@ impl Workbench {
         .collect::<Vec<_>>()
         .join(" · ");
         let what = request_text(a);
-        let permission = a.reason == Some(BlockReason::Permission) && a.request.is_some();
+        let permission = a.answerable();
         let request = a.request.clone().unwrap_or_default();
         let busy = self.answering.as_deref() == Some(request.as_str());
         let note = self.prompt_note.as_ref().map(|(n, _, e)| (n.clone(), *e));
@@ -3210,9 +3396,7 @@ impl Workbench {
             let place = self
                 .workspace_of(session)
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-            let request = (a.reason == Some(BlockReason::Permission))
-                .then(|| a.request.clone())
-                .flatten();
+            let request = a.answerable().then(|| a.request.clone()).flatten();
             let busy = request.is_some() && self.answering == request;
             list = list.child(
                 div()
@@ -4695,24 +4879,39 @@ impl Render for Workbench {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.refocus_if_lost(window, cx)),
             )
-            .on_action(cx.listener(Self::next_pane))
-            .on_action(cx.listener(Self::next_tab))
-            .on_action(cx.listener(Self::prev_tab))
-            .on_action(cx.listener(Self::new_tab))
-            .on_action(cx.listener(Self::move_to_new_tab))
-            .on_action(cx.listener(Self::prev_pane))
-            .on_action(cx.listener(|this, _: &FocusLeft, w, cx| this.move_focus(-1, 0, w, cx)))
-            .on_action(cx.listener(|this, _: &FocusRight, w, cx| this.move_focus(1, 0, w, cx)))
-            .on_action(cx.listener(|this, _: &FocusUp, w, cx| this.move_focus(0, -1, w, cx)))
-            .on_action(cx.listener(|this, _: &FocusDown, w, cx| this.move_focus(0, 1, w, cx)))
-            .on_action(cx.listener(Self::new_pane))
+            .on_action(cx.listener(Self::uncovered(Self::next_pane)))
+            .on_action(cx.listener(Self::uncovered(Self::next_tab)))
+            .on_action(cx.listener(Self::uncovered(Self::prev_tab)))
+            .on_action(cx.listener(Self::uncovered(Self::new_tab)))
+            .on_action(cx.listener(Self::uncovered(Self::move_to_new_tab)))
+            .on_action(cx.listener(Self::uncovered(Self::prev_pane)))
+            .on_action(cx.listener(Self::uncovered(|this, _: &FocusLeft, w, cx| {
+                this.move_focus(-1, 0, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &FocusRight, w, cx| {
+                this.move_focus(1, 0, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &FocusUp, w, cx| {
+                this.move_focus(0, -1, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &FocusDown, w, cx| {
+                this.move_focus(0, 1, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(Self::new_pane)))
+            // 有浮層時關浮層（close_pane 自己判斷）。
             .on_action(cx.listener(Self::close_pane))
-            .on_action(cx.listener(|this, _: &LayoutSolo, _, cx| this.set_layout(Layout::Solo, cx)))
-            .on_action(cx.listener(|this, _: &LayoutDuet, _, cx| this.set_layout(Layout::Duet, cx)))
-            .on_action(cx.listener(|this, _: &LayoutGrid, _, cx| this.set_layout(Layout::Grid, cx)))
-            .on_action(cx.listener(Self::split_right))
-            .on_action(cx.listener(Self::split_down))
-            .on_action(cx.listener(Self::toggle_zoom))
+            .on_action(cx.listener(Self::uncovered(|this, _: &LayoutSolo, _, cx| {
+                this.set_layout(Layout::Solo, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &LayoutDuet, _, cx| {
+                this.set_layout(Layout::Duet, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &LayoutGrid, _, cx| {
+                this.set_layout(Layout::Grid, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(Self::split_right)))
+            .on_action(cx.listener(Self::uncovered(Self::split_down)))
+            .on_action(cx.listener(Self::uncovered(Self::toggle_zoom)))
             .on_action(cx.listener(Self::cycle_light))
             .on_action(
                 cx.listener(|this, _: &LightMorning, _, cx| this.choose_light(Light::Morning, cx)),
@@ -4734,7 +4933,7 @@ impl Render for Workbench {
                 this.open_sheet(crate::handoffs::Prefill::parallel(), w, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenBroadcast, w, cx| this.open_tutti(w, cx)))
-            .on_action(cx.listener(Self::show_licenses))
+            .on_action(cx.listener(Self::uncovered(Self::show_licenses)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 #[cfg(unix)]
                 this.open_settings(None, cx);
@@ -4786,9 +4985,25 @@ impl Render for Workbench {
     }
 }
 
-/// 浮在上面的面板（命令面板、交接單、廣播確認、設定）：不取代下面，從下面 4px 淡入。
+/// 收起 Plume（不結束）：Dock、選單列的羽毛、⌘Tab 都叫得回來。
+fn put_away(cx: &mut App) {
+    #[cfg(not(test))]
+    cx.hide();
+    // GPUI 測試用的平台沒有「隱藏」。
+    #[cfg(test)]
+    {
+        let _ = cx;
+        PUT_AWAY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+static PUT_AWAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 浮在上面的面板（命令面板、交接單、廣播確認）：不取代下面，從下面 4px 淡入。
+/// 整個視窗都擋住滑鼠：點在面板上不會點到後面的終端，點在外面只是關掉它。
 fn overlay(id: &'static str, child: impl IntoElement) -> impl IntoElement {
-    plume_kit::rise(
+    div().absolute().inset_0().occlude().child(plume_kit::rise(
         id,
         60.0,
         div()
@@ -4798,7 +5013,7 @@ fn overlay(id: &'static str, child: impl IntoElement) -> impl IntoElement {
             .flex()
             .justify_center()
             .child(child),
-    )
+    ))
 }
 
 /// 家目錄換成 `~`（標題列不顯示使用者名稱）。
@@ -4907,6 +5122,47 @@ fn parse_layout(v: &serde_json::Value) -> (Vec<Tab>, usize, bool) {
     }
     let tab = (v["tab"].as_u64().unwrap_or(0) as usize).min(tabs.len() - 1);
     (tabs, tab, zoomed)
+}
+
+/// 終端裡還在跑的東西（關掉之前先問）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Running {
+    /// 代理正在做事、或停下來等人。
+    AgentBusy(String),
+    /// 代理開著但閒著：關掉會結束這段對話（之後可以用它自己的 resume 接回）。
+    AgentIdle(String),
+    Program(String),
+}
+
+impl Running {
+    /// 確認視窗的標題與說明。
+    fn question(&self) -> (String, String) {
+        match self {
+            Running::AgentBusy(a) => (
+                t!("close-agent-busy", agent = a),
+                t!("close-agent-busy-detail"),
+            ),
+            Running::AgentIdle(a) => (
+                t!("close-agent-idle", agent = a),
+                t!("close-agent-idle-detail"),
+            ),
+            Running::Program(p) => (t!("close-program", program = p), t!("close-program-detail")),
+        }
+    }
+}
+
+/// 這個終端裡有什麼在跑；只有回到提示字元的 shell 時是 None。
+fn running_in(agent: Option<&AgentStatus>, proc: Option<&Proc>) -> Option<Running> {
+    if let Some(a) = agent
+        && let Some(name) = &a.agent
+    {
+        return Some(match a.state {
+            AgentState::Working | AgentState::Blocked => Running::AgentBusy(name.clone()),
+            _ => Running::AgentIdle(name.clone()),
+        });
+    }
+    proc.and_then(Proc::busy)
+        .map(|p| Running::Program(p.to_owned()))
 }
 
 /// 等你的請求要什麼：代理給的說明（命令、問題），沒有就照原因說。
@@ -5306,3 +5562,8 @@ mod tests {
         assert_eq!((tab, zoomed), (0, true));
     }
 }
+
+/// 視窗測試：真的 Workbench（見檔案開頭的說明）。
+#[cfg(all(test, target_os = "macos"))]
+#[path = "window_tests.rs"]
+mod window_tests;
