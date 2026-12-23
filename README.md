@@ -14,6 +14,7 @@
 ```bash
 scripts/bootstrap.sh      # 一次即可：下載 Zig 0.17.1，編譯官方 libghostty-vt 1.0.2 到 .tools/ghostty-vt
 cargo test --workspace    # 協議、PTY、引擎一致性、會話端到端
+scripts/check-nonunix.sh  # 在 Mac 上先看出 Windows 會編不過的 cfg（幾秒）
 cargo build --release -p plume-app -p plume-daemon   # plume 與 plumed 要放在同一個目錄
 target/release/plume --panes 4
 ```
