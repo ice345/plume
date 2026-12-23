@@ -7,6 +7,7 @@
 
 #[cfg(unix)]
 mod draft;
+#[cfg(unix)]
 mod gitwatch;
 #[cfg(target_os = "macos")]
 pub mod launchagent;
