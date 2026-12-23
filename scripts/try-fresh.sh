@@ -7,7 +7,7 @@
 # 分開的：Plume 的設定檔、資料庫、plumed（自己的 socket）、看過歡迎設定的記號。
 # 讀得到的：你平常的終端機設定（Ghostty、kitty、Alacritty、WezTerm、iTerm2），給「帶上你的終端設定」
 #   那一步示範匯入；Plume 只讀，不會改它們。
-# 和正式版一樣會動到的：第 3 步按「讓 Plume 認得它」會改 ~/.claude、~/.codex（不想改就按「稍後」）；
+# 和正式版一樣會動到的：第 3 步按「讓 Plume 認得它」會改 ~/.claude、~/.codex（不想改就直接按「下一步」）；
 #   第 5 步按「允許」會向系統要通知權限。
 set -eu
 cd "$(dirname "$0")/.."
