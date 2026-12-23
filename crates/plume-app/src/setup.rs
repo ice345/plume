@@ -258,13 +258,7 @@ pub fn welcomed() -> bool {
 }
 
 pub fn set_welcomed() {
-    let mark = welcome_mark();
-    if let Some(dir) = mark.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(&mark, "") {
-        log::warn!("無法記下看過引導（{}）：{e}", mark.display());
-    }
+    mark(&welcome_mark(), "");
 }
 
 /// 歡迎設定（B5）的記號：做完或略過了。Alpha 就在用的（看過首次啟動引導）也算做過。
@@ -277,12 +271,88 @@ pub fn onboarded() -> bool {
 }
 
 pub fn set_onboarded() {
-    let mark = onboard_mark();
-    if let Some(dir) = mark.parent() {
+    mark(&onboard_mark(), "");
+    let _ = std::fs::remove_file(step_mark());
+}
+
+/// 歡迎設定做到第幾步（中途關掉 Plume，下次從這裡接著）。
+fn step_mark() -> PathBuf {
+    plume_ipc::socket_path().with_file_name("onboarding-step")
+}
+
+pub fn onboarding_step() -> usize {
+    std::fs::read_to_string(step_mark())
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+pub fn set_onboarding_step(step: usize) {
+    mark(&step_mark(), &step.to_string());
+}
+
+/// 主視窗上次在哪裡：哪個螢幕（系統給的 UUID）、在那個螢幕上的位置與大小。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub display: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+fn frame_mark() -> PathBuf {
+    plume_ipc::socket_path().with_file_name("window")
+}
+
+impl Frame {
+    pub fn load() -> Option<Self> {
+        Self::parse(&std::fs::read_to_string(frame_mark()).ok()?)
+    }
+
+    pub fn save(&self) {
+        let Self {
+            display,
+            x,
+            y,
+            w,
+            h,
+        } = self;
+        mark(&frame_mark(), &format!("{display} {x} {y} {w} {h}\n"));
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        let mut it = s.split_whitespace();
+        let display = it.next()?.to_owned();
+        let mut n = || it.next()?.parse::<f32>().ok().filter(|v| v.is_finite());
+        Some(Self {
+            display,
+            x: n()?,
+            y: n()?,
+            w: n()?,
+            h: n()?,
+        })
+    }
+
+    /// 放進寬高是 `screen` 的螢幕：不比最小的小、不比螢幕大，整個看得見（標題列一定抓得到）。
+    pub fn fit(&self, screen: (f32, f32), min: (f32, f32)) -> (f32, f32, f32, f32) {
+        let side = |at: f32, len: f32, screen: f32, min: f32| {
+            let len = len.clamp(min.min(screen), screen);
+            (at.clamp(0.0, screen - len), len)
+        };
+        let (x, w) = side(self.x, self.w, screen.0, min.0);
+        let (y, h) = side(self.y, self.h, screen.1, min.1);
+        (x, y, w, h)
+    }
+}
+
+/// 寫一個小記號檔；寫不進去只記 log。
+fn mark(path: &Path, text: &str) {
+    if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(&mark, "") {
-        log::warn!("無法記下做過歡迎設定（{}）：{e}", mark.display());
+    if let Err(e) = std::fs::write(path, text) {
+        log::warn!("寫不進 {}：{e}", path.display());
     }
 }
 
@@ -484,5 +554,33 @@ mod tests {
             CliLink::Other(other.join("plume"))
         );
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 記得的位置放得回去：螢幕變小、拔掉另一個螢幕、檔案壞了都不會開在看不見的地方。
+    #[test]
+    fn the_window_comes_back_where_it_can_be_seen() {
+        let f = Frame::parse("37D8832A 1500 -20 1280 820\n").unwrap();
+        assert_eq!(
+            f.fit((1440.0, 900.0), (820.0, 480.0)),
+            (160.0, 0.0, 1280.0, 820.0)
+        );
+        // 比螢幕大：縮到螢幕那麼大；太小：放大到最小。
+        let big = Frame {
+            w: 3000.0,
+            ..f.clone()
+        };
+        assert_eq!(big.fit((1440.0, 900.0), (820.0, 480.0)).2, 1440.0);
+        let small = Frame {
+            w: 10.0,
+            x: 5.0,
+            ..f
+        };
+        assert_eq!(
+            small.fit((1440.0, 900.0), (820.0, 480.0)),
+            (5.0, 0.0, 820.0, 820.0)
+        );
+        for bad in ["", "x", "id 1 2 3", "id 1 2 NaN 4", "id a b c d"] {
+            assert_eq!(Frame::parse(bad), None, "{bad}");
+        }
     }
 }

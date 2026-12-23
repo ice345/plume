@@ -12,6 +12,8 @@ use plume_kit::{count, form, mono, needs_you, status_mark, status_text, wash};
 
 /// 側欄、右欄的寬度，標題列與底部一條的高度。
 const SIDE_W: f32 = 284.0;
+/// 側欄收起來時，標題列左邊留給紅綠燈的寬。
+const LIGHTS_W: f32 = 92.0;
 const PANEL_W: f32 = 380.0;
 pub const TITLE_H: f32 = 50.0;
 const STRIP_H: f32 = 54.0;
@@ -314,8 +316,11 @@ impl Workbench {
                 // 紅綠燈的位置；全螢幕時沒有紅綠燈，也留著（底下是側欄）。
                 div()
                     .flex_none()
-                    .w(px(SIDE_W))
-                    .when(window.is_fullscreen(), |d| d.pl(px(EDGE))),
+                    .w(px(match (self.side_hidden, window.is_fullscreen()) {
+                        (false, _) => SIDE_W,
+                        (true, false) => LIGHTS_W,
+                        (true, true) => EDGE,
+                    })),
             )
             .child(
                 div()
@@ -380,9 +385,15 @@ impl Workbench {
             .min_w_0()
             .items_center()
             .gap(px(18.0))
-            .child(nav.on_select(move |i, window, cx| {
-                wb.update(cx, |this, cx| this.select_tab(i, window, cx))
-                    .ok();
+            .child(nav.on_click(move |i, clicks, window, cx| {
+                wb.update(cx, |this, cx| {
+                    if clicks == 2 {
+                        this.rename_tab(i, window, cx)
+                    } else {
+                        this.select_tab(i, window, cx)
+                    }
+                })
+                .ok();
             }))
             .child(
                 div()
@@ -1125,6 +1136,7 @@ impl Workbench {
             .min_w_0()
             .min_h_0()
             .pr(px(EDGE))
+            .when(self.side_hidden, |d| d.pl(px(EDGE)))
             .pb(px(10.0))
             .child(body)
     }
@@ -1146,7 +1158,8 @@ impl Workbench {
             .then_some(self.changes.open.as_ref())
             .flatten();
         // 視窗窄的時候讓出地方：終端至少留四成。
-        let room = (window.viewport_size().width - px(SIDE_W)) * 0.6;
+        let sidebar = if self.side_hidden { 0.0 } else { SIDE_W };
+        let room = (window.viewport_size().width - px(sidebar)) * 0.6;
         let width = px(if diff.is_some() {
             crate::changes::WIDE
         } else {
@@ -1450,7 +1463,10 @@ impl Workbench {
         let rule = div()
             .flex()
             .flex_none()
-            .child(line(Some(SIDE_W), hair(t)))
+            .child(line(
+                Some(if self.side_hidden { EDGE } else { SIDE_W }),
+                hair(t),
+            ))
             .child(line(None, if waiting { color(c.voice_b) } else { hair(t) }))
             .child(line(Some(EDGE), hair(t)));
         let row = div()
@@ -1462,7 +1478,13 @@ impl Workbench {
                 div()
                     .flex()
                     .flex_none()
-                    .w(px(SIDE_W))
+                    .map(|d| {
+                        if self.side_hidden {
+                            d.pr(px(28.0))
+                        } else {
+                            d.w(px(SIDE_W))
+                        }
+                    })
                     .pl(px(EDGE))
                     .child(new),
             )

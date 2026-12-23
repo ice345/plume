@@ -1,7 +1,7 @@
 //! 首次啟動引導（M5-02）：右欄的「開始」，不擋終端。
 //!
-//! 四步，每一步看實際的狀態打勾（不是按過按鈕就算）：
-//! 1. 讓 Plume 認得代理（hook）——找到的代理都認得了；
+//! 四步，每一步看實際的狀態打勾（不是按過按鈕就算）；打了就留著，之後關掉代理也不會退回去：
+//! 1. 讓 Plume 認得代理（hook）——至少認得一個；
 //! 2. 選一個專案——是 git 倉庫（交接會帶上變更；不是也能交接）；
 //! 3. 並排打開兩個代理——有兩個終端裡偵測到代理；
 //! 4. 第一次交接——有一張交接做完了。
@@ -34,6 +34,8 @@ pub struct Guide {
     pub finished: Option<Duration>,
     pub busy: bool,
     pub note: Option<(SharedString, bool)>,
+    /// 打了勾的步驟。
+    done: [bool; 4],
 }
 
 impl Guide {
@@ -47,6 +49,7 @@ impl Guide {
             finished: None,
             busy: false,
             note: None,
+            done: [false; 4],
         }
     }
 
@@ -55,20 +58,32 @@ impl Guide {
         self.project = project;
     }
 
-    /// 四步都完成了（專案不一定要是倉庫）。
-    pub fn complete(&self, f: &Facts) -> bool {
-        self.agents_ready() && f.agents_running >= 2 && f.handoff_done
+    /// 照現在看到的打勾；有新的回 true。選專案不一定要是倉庫：往下走了就算選好了。
+    pub fn update(&mut self, f: &Facts) -> bool {
+        let running = f.agents_running >= 2;
+        let now = [
+            self.agents_ready(),
+            self.git || running || f.handoff_done,
+            running,
+            f.handoff_done,
+        ];
+        let before = self.done;
+        for (d, n) in self.done.iter_mut().zip(now) {
+            *d |= n;
+        }
+        self.done != before
     }
 
-    /// 第一步：至少找到一個代理，找到的都認得了。
+    /// 四步都打勾了。
+    pub fn complete(&self) -> bool {
+        self.done.iter().all(|d| *d)
+    }
+
+    /// 第一步：至少有一個代理裝了、Plume 也認得。
     pub fn agents_ready(&self) -> bool {
-        self.setup.as_ref().is_some_and(|s| {
-            s.agents.iter().any(|a| a.exe.is_some())
-                && s.agents
-                    .iter()
-                    .filter(|a| a.exe.is_some())
-                    .all(|a| a.ready())
-        })
+        self.setup
+            .as_ref()
+            .is_some_and(|s| s.agents.iter().any(|a| a.exe.is_some() && a.ready()))
     }
 
     /// 要並排打開的兩個代理：Claude Code 與 Codex；只裝了一個就開兩個它。
@@ -212,13 +227,8 @@ pub fn render(
     on: OnAct,
 ) -> AnyElement {
     let c = t.color;
-    let done = [
-        g.agents_ready(),
-        g.git,
-        f.agents_running >= 2,
-        f.handoff_done,
-    ];
-    // 現在要做的：第一個沒完成的（第二步不是倉庫也能往下走，所以跳過它）。
+    let done = g.done;
+    // 現在要做的：第一個沒打勾的（第二步不是倉庫也能往下走，所以跳過它）。
     let current = [0, 2, 3].into_iter().find(|&i| !done[i]);
     let mark = |i: usize| {
         if done[i] {
@@ -317,7 +327,7 @@ pub fn render(
         t,
         2,
         t!("welcome-step-project"),
-        if g.git { Mark::Done } else { Mark::Later },
+        mark(1),
         false,
         div()
             .flex()
@@ -382,7 +392,7 @@ pub fn render(
                 },
             ))
             // 打開了就不再顯示（再按一次會多開兩個）。
-            .when(f.agents_running < 2, |d| {
+            .when(!done[2], |d| {
                 d.child(button(
                     "welcome-open",
                     t!("welcome-open"),
@@ -469,7 +479,23 @@ pub fn render(
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .child(text(t, t!("welcome-subtitle")))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(16.0))
+                        .child(text(t, t!("welcome-subtitle")).flex_1().min_w_0())
+                        // 放在最上面：不想看的人不必捲到底才找得到。
+                        .when(g.finished.is_none(), |d| {
+                            let on = on.clone();
+                            d.child(
+                                Button::new("welcome-skip", t!("welcome-skip"))
+                                    .small()
+                                    .quiet()
+                                    .on_click(move |_, w, cx| on(Act::Close, w, cx)),
+                            )
+                        }),
+                )
                 .child(
                     div()
                         .flex()
@@ -505,15 +531,6 @@ pub fn render(
         .children(g.note.clone().map(|(n, err)| {
             text(t, tilde_in(&n)).text_color(color(if err { c.state_error } else { c.voice_a }))
         }))
-        .when(g.finished.is_none(), |d| {
-            d.child(div().flex().child({
-                let on = on.clone();
-                Button::new("welcome-skip", t!("welcome-skip"))
-                    .small()
-                    .quiet()
-                    .on_click(move |_, w, cx| on(Act::Close, w, cx))
-            }))
-        })
         .into_any_element()
 }
 
@@ -575,10 +592,10 @@ mod tests {
             g.pair().iter().map(|a| a.command).collect::<Vec<_>>(),
             ["codex", "codex"]
         );
-        // 兩個都裝了，Claude 還沒認得：第一步沒完成；打開 Claude 與 Codex。
+        // 兩個都裝了，都還沒認得：第一步沒完成；打開 Claude 與 Codex。
         let g = guide(vec![
             agent(Agent::Claude, true, false),
-            agent(Agent::Codex, true, true),
+            agent(Agent::Codex, true, false),
         ]);
         assert!(!g.agents_ready());
         assert_eq!(
@@ -586,17 +603,29 @@ mod tests {
             ["claude", "codex"]
         );
         assert_eq!(minutes(Duration::from_secs(192)), "3 分 12 秒");
-        // 完成：認得、兩個代理在跑、交接做完。
+        // 兩個都裝了、只認得一個：可以往下走。
+        assert!(
+            guide(vec![
+                agent(Agent::Claude, true, false),
+                agent(Agent::Codex, true, true),
+            ])
+            .agents_ready()
+        );
+        // 完成：認得、兩個代理在跑、交接做完。打過的勾留著：做完交接時代理可能已經關了。
         let facts = |agents_running, handoff_done| Facts {
             agents_running,
             handoff_done,
         };
-        let g = guide(vec![
+        let mut g = guide(vec![
             agent(Agent::Claude, true, true),
             agent(Agent::Codex, true, true),
         ]);
-        assert!(!g.complete(&facts(1, true)));
-        assert!(!g.complete(&facts(2, false)));
-        assert!(g.complete(&facts(2, true)));
+        g.git = false;
+        assert!(g.update(&facts(1, false)));
+        assert_eq!(g.done, [true, false, false, false]);
+        assert!(g.update(&facts(2, false)));
+        assert_eq!(g.done, [true, true, true, false]);
+        assert!(!g.update(&facts(0, false)) && !g.complete());
+        assert!(g.update(&facts(1, true)) && g.complete());
     }
 }

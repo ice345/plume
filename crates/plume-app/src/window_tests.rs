@@ -747,3 +747,108 @@ window_test! {
         assert_eq!(rig.focused(cx), Some(ids[0]));
     }
 }
+
+window_test! {
+    /// 分頁：⌘ 數字切過去；取名、清空就回到自動的名稱；名稱與側欄收起來都記在佈局裡；
+    /// ⌘⇧W 關整個分頁，裡面有東西在跑就先問一次。
+    fn tabs_can_be_named_picked_and_closed(cx) {
+        let (mut rig, cx) = open(
+            cx,
+            &[Some("cat > a"), Some("exec sleep 600"), Some("exec sleep 601"), None],
+        );
+        let ids = rig.ids();
+        rig.wait_for_program("sleep");
+        rig.wb.update_in(cx, |b, w, cx| {
+            // 第一個分頁：1、2；第二個：3、4。
+            b.tabs = [&ids[..2], &ids[2..]]
+                .map(|s| Tab::with(split::row(s)))
+                .to_vec();
+            b.select_tab(0, w, cx);
+        });
+        settle(cx);
+        let tab = |rig: &Rig, cx: &mut VisualTestContext| {
+            rig.wb.read_with(cx, |b, cx| (b.tab, b.tab_name(b.tab, cx)))
+        };
+        assert_eq!(tab(&rig, cx).0, 0);
+        press(cx, "cmd-2");
+        assert_eq!(tab(&rig, cx).0, 1);
+        // 沒有第三個：不動。
+        press(cx, "cmd-3");
+        assert_eq!(tab(&rig, cx).0, 1);
+        let automatic = tab(&rig, cx).1;
+
+        cx.dispatch_action(RenameTab);
+        settle(cx);
+        assert_eq!(rig.focused(cx), None);
+        cx.simulate_input("servers");
+        press(cx, "enter");
+        assert_eq!(tab(&rig, cx), (1, "servers".into()));
+        assert!(rig.focused(cx).is_some(), "the keyboard did not come back");
+        press(cx, "cmd-\\");
+        rig.wb.read_with(cx, |b, _| {
+            let v: serde_json::Value = serde_json::from_str(&b.layout_json()).unwrap();
+            assert_eq!(v["tabs"][1]["name"], "servers");
+            assert_eq!(v["side"], false);
+        });
+        cx.dispatch_action(RenameTab);
+        settle(cx);
+        press(cx, "cmd-a");
+        press(cx, "backspace");
+        press(cx, "enter");
+        assert_eq!(tab(&rig, cx), (1, automatic));
+
+        press(cx, "cmd-shift-w");
+        let (title, _) = cx.pending_prompt().expect("no question");
+        assert!(title.contains("1 個終端"), "{title}");
+        cx.simulate_prompt_answer("取消");
+        settle(cx);
+        assert_eq!(rig.ids(), ids);
+        press(cx, "cmd-shift-w");
+        cx.simulate_prompt_answer("關閉");
+        settle(cx);
+        assert_eq!(rig.ids(), ids[..2]);
+        assert_eq!(tab(&rig, cx).0, 0);
+    }
+}
+
+window_test! {
+    /// 歡迎設定：Enter 往下走；匯入那一步勾著的真的會套用（原來按「下一步」什麼都沒做）；
+    /// 做了的才打勾，走過去的不打；中途關掉，下次從那一步接著，做完就不再問。
+    fn the_welcome_setup_applies_what_is_ticked(cx) {
+        let ghostty = dir().join("config/ghostty");
+        std::fs::create_dir_all(&ghostty).unwrap();
+        std::fs::write(ghostty.join("config"), "font-size = 17\n").unwrap();
+        let (rig, cx) = launch(cx, &[None]);
+        let onb = |rig: &Rig, cx: &mut VisualTestContext| {
+            rig.wb.read_with(cx, |b, _| b.onboarding.as_ref().map(|(o, _)| o.clone()))
+        };
+        let o = onb(&rig, cx).expect("no welcome setup");
+        let state = |cx: &mut VisualTestContext| {
+            o.read_with(cx, |o, _| (o.step(), [1, 3, 4].map(|i| o.step_done(i))))
+        };
+        assert_eq!(state(cx), (0, [false; 3]));
+        press(cx, "enter");
+        assert_eq!(state(cx).0, 1);
+        for _ in 0..50 {
+            if o.read_with(cx, |o, _| o.import_pending()) {
+                break;
+            }
+            settle(cx);
+        }
+        press(cx, "enter");
+        assert_eq!(state(cx), (2, [true, false, false]));
+        let written = std::fs::read_to_string(dir().join("config/plume/config.toml")).unwrap();
+        assert!(written.contains("size = 17"), "{written}");
+        press(cx, "enter");
+        press(cx, "enter");
+        // 命令列那一步只是走過去：不打勾。
+        assert_eq!(state(cx), (4, [true, false, false]));
+        assert_eq!(crate::setup::onboarding_step(), 4);
+        press(cx, "enter");
+        press(cx, "enter");
+        assert!(onb(&rig, cx).is_none());
+        assert!(crate::setup::onboarded());
+        assert_eq!(crate::setup::onboarding_step(), 0);
+        assert!(rig.focused(cx).is_some());
+    }
+}

@@ -8,7 +8,8 @@
 //! 5. 通知：按了才問系統權限，並送一則測試通知；
 //! 6. 第一個工作區：選資料夾（可多選），最近動過的 git 倉庫列在上面；每個資料夾開一個終端。
 //!
-//! 每一步都能「稍後」，右上角一直有「略過」。做完或略過記下來（`setup::set_onboarded`），不再出現；
+//! 每一步只有一個主要的按鈕；做了的那一步才打勾，只是走過去的不打。右上角一直有「略過」；
+//! 中途關掉 Plume，下次從那一步接著。做完或略過記下來（`setup::set_onboarded`），不再出現；
 //! 右欄的「開始」再帶你完成第一次交接。
 
 use std::path::PathBuf;
@@ -48,8 +49,10 @@ pub struct Onboarding {
     source: usize,
     /// 打了勾的項目。
     picks: Vec<Item>,
-    /// 已經套用了哪一個的設定。
-    applied: Option<Source>,
+    /// 已經套用了哪一個終端的哪些項目。
+    applied: Option<(Source, Vec<Item>)>,
+    /// 走到過第幾步。
+    seen: usize,
     /// 裝了的字體家族（檢查匯入的字體在不在）。
     fonts: Vec<String>,
     setup: SetupState,
@@ -93,6 +96,7 @@ impl Onboarding {
             source: 0,
             picks: Vec::new(),
             applied: None,
+            seen: step.min(STEPS - 1),
             fonts,
             setup: SetupState::default(),
             notified: false,
@@ -174,6 +178,11 @@ impl Onboarding {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn step(&self) -> usize {
+        self.step
+    }
+
     pub fn notified(&mut self, cx: &mut Context<Self>) {
         self.notified = true;
         cx.notify();
@@ -206,7 +215,46 @@ impl Onboarding {
         }
         self.write(changes, cx);
         if self.error.is_none() {
-            self.applied = Some(source);
+            self.applied = Some((source, self.picks.clone()));
+        }
+    }
+
+    /// 匯入那一步：有打了勾、還沒套用的。
+    pub fn import_pending(&self) -> bool {
+        self.current().is_some_and(|f| {
+            !f.changes(&self.picks).is_empty()
+                && self.applied != Some((f.source, self.picks.clone()))
+        })
+    }
+
+    /// 主要的按鈕（也是 Enter）：有勾了還沒套用的先套用；套不上就留在這一步。
+    fn primary(&mut self, cx: &mut Context<Self>) {
+        if self.step == 1 && self.import_pending() {
+            self.apply_import(cx);
+            if self.error.is_some() {
+                return;
+            }
+        }
+        self.go(self.step + 1, cx);
+    }
+
+    /// 這一步真的做了（不是只走過去）。
+    pub fn step_done(&self, step: usize) -> bool {
+        match step {
+            0 => self.seen > 0,
+            1 => self.applied.is_some(),
+            2 => self
+                .setup
+                .setup
+                .as_ref()
+                .is_some_and(|s| s.agents.iter().any(|a| a.exe.is_some() && a.ready())),
+            3 => self
+                .setup
+                .setup
+                .as_ref()
+                .is_some_and(|s| matches!(s.cli, crate::setup::CliLink::Linked(_))),
+            4 => self.notified,
+            _ => !self.projects.is_empty(),
         }
     }
 
@@ -216,7 +264,9 @@ impl Onboarding {
             cx.emit(OnboardingEvent::Finish(projects));
         } else {
             self.step = step;
+            self.seen = self.seen.max(step);
             self.error = None;
+            crate::setup::set_onboarding_step(step);
         }
         cx.notify();
     }
@@ -570,7 +620,7 @@ impl Onboarding {
         }
         let list = form::list(t, rows);
 
-        let applied = self.applied == Some(f.source);
+        let applied = self.applied.is_some() && !self.import_pending();
         div()
             .flex()
             .gap(px(32.0))
@@ -584,24 +634,12 @@ impl Onboarding {
                     .gap(px(10.0))
                     .child(plume_kit::label(t, t!("onb-preview")))
                     .child(self.preview(t, f))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                Button::new("onb-apply", t!("onb-apply"))
-                                    .glyph(plume_kit::Glyph::Check)
-                                    .disabled(self.picks.is_empty())
-                                    .on_click(cx.listener(|s, _, _, cx| s.apply_import(cx))),
-                            )
-                            .when(applied, |d| {
-                                d.child(
-                                    soft(t, format!("✓ {}", t!("onb-applied")))
-                                        .text_color(color(c.voice_a)),
-                                )
-                            }),
-                    )
+                    .when(applied, |d| {
+                        d.child(
+                            soft(t, format!("✓ {}", t!("onb-applied")))
+                                .text_color(color(c.voice_a)),
+                        )
+                    })
                     .child(soft(t, t!("onb-read-only"))),
             )
             .into_any_element()
@@ -881,9 +919,9 @@ impl Render for Onboarding {
             _ => self.render_workspace(t, cx),
         };
 
-        // 左邊：Plume 與六步。走過的打勾，現在的環裡一個點；沒有底色，也沒有線。
+        // 左邊：Plume 與六步。做了的打勾，現在的環裡一個點；沒有底色，也沒有線。
         let steps = div().flex().flex_col().children((0..STEPS).map(|i| {
-            let (now, done) = (i == step, i < step);
+            let (now, done) = (i == step, self.step_done(i));
             div()
                 .id(SharedString::from(format!("onb-dot-{i}")))
                 .flex()
@@ -900,7 +938,7 @@ impl Render for Onboarding {
                         .justify_center()
                         .w(px(18.0))
                         .h(px(22.0))
-                        .child(if done {
+                        .child(if done && !now {
                             ring(t, true, true)
                         } else {
                             ring(t, now, false)
@@ -974,6 +1012,7 @@ impl Render for Onboarding {
             );
 
         let last = step + 1 == STEPS;
+        let applying = step == 1 && self.import_pending();
         let footer = div()
             .flex_none()
             .px(px(44.0))
@@ -997,7 +1036,8 @@ impl Render for Onboarding {
                         .on_click(cx.listener(move |s, _, _, cx| s.go(step - 1, cx))),
                 )
             })
-            .when(!last, |d| {
+            // 不套用、直接往下走。
+            .when(applying, |d| {
                 d.child(
                     Button::new("onb-later", t!("onb-later"))
                         .quiet()
@@ -1013,12 +1053,15 @@ impl Render for Onboarding {
                         } else {
                             t!("onb-finish-open", n = self.projects.len())
                         }
+                    } else if applying {
+                        t!("onb-apply-next")
                     } else {
                         t!("onb-next")
                     },
                 )
+                .keys("↵")
                 .primary()
-                .on_click(cx.listener(move |s, _, _, cx| s.go(step + 1, cx))),
+                .on_click(cx.listener(|s, _, _, cx| s.primary(cx))),
             );
 
         let main = div()
@@ -1059,6 +1102,11 @@ impl Render for Onboarding {
         div()
             .id("onboarding")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "enter" && !e.keystroke.modifiers.modified() && !e.is_held {
+                    s.primary(cx);
+                }
+            }))
             .absolute()
             .top_0()
             .left_0()

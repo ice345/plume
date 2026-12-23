@@ -27,6 +27,8 @@ const SCENES: &[&str] = &[
     "past-en",
     "past-small",
     "tabs",
+    "rename",
+    "bare",
     "changes",
     "diff",
     "handoffs",
@@ -94,6 +96,14 @@ fn child(scene: &str, out: &Path) -> (PathBuf, std::process::Child) {
         std::fs::create_dir_all(dir.join(d)).unwrap();
     }
     let dir = dir.canonicalize().unwrap();
+    if scene == "onboarding-2" {
+        std::fs::create_dir_all(dir.join("config/ghostty")).unwrap();
+        std::fs::write(
+            dir.join("config/ghostty/config"),
+            "font-family = Menlo\nfont-size = 14\nbackground = #1e1e2e\nforeground = #cdd6f4\n",
+        )
+        .unwrap();
+    }
     // 提示字元不要有主機與使用者的名稱。
     std::fs::write(dir.join("home/.profile"), "PS1='~/Code/aurora $ '\n").unwrap();
     let c = std::process::Command::new(std::env::current_exe().unwrap())
@@ -183,6 +193,11 @@ fn one_scene() {
         "tabs" => s.act(|wb, window, cx| {
             wb.move_to_new_tab(&MoveToNewTab, window, cx);
             wb.focus_pane(1, window, cx);
+        }),
+        "rename" => s.act(|wb, w, cx| wb.rename_tab(0, w, cx)),
+        "bare" => s.act(|wb, _, cx| {
+            wb.side_hidden = true;
+            cx.notify();
         }),
         "changes" => s.act(|wb, _, cx| wb.toggle_side(Side::Changes, cx)),
         "diff" => {

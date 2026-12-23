@@ -939,6 +939,9 @@ fn scope_note(scope: &str) -> Option<String> {
 
 /// 動作的名稱：命令面板裡的那個；不認得的直接顯示動作名稱。
 fn action_label(action: &str) -> String {
+    if let Some(n) = action.strip_prefix("plume::SelectTab") {
+        return t!("cmd-select-tab", n = n);
+    }
     let key = match action {
         "plume::Quit" => "cmd-quit",
         "plume::NextPane" => "cmd-next-pane",
@@ -966,6 +969,13 @@ fn action_label(action: &str) -> String {
         "plume::NextTab" => "cmd-next-tab",
         "plume::PrevTab" => "cmd-prev-tab",
         "plume::MoveToNewTab" => "cmd-move-to-new-tab",
+        "plume::RenameTab" => "cmd-rename-tab",
+        "plume::CloseTab" => "cmd-close-tab",
+        "plume::ToggleSidebar" => "cmd-sidebar",
+        "plume::ToggleFullScreen" => "cmd-full-screen",
+        "plume::ZoomWindow" => "cmd-zoom-window",
+        "plume::Minimize" => "cmd-minimize",
+        "plume::About" => "cmd-about",
         "plume::ShowOnboarding" => "cmd-onboarding",
         "plume::ClosePane" => "cmd-close-pane",
         "plume::ShowWelcome" => "cmd-welcome",
@@ -1010,6 +1020,8 @@ fn key_group(action: &str) -> (usize, usize) {
         &[
             "plume::OpenPalette",
             "plume::OpenSettings",
+            "plume::ToggleFullScreen",
+            "plume::Minimize",
             "plume::Hide",
             "plume::HideOthers",
             "plume::Quit",
@@ -1019,9 +1031,10 @@ fn key_group(action: &str) -> (usize, usize) {
             "plume::SplitRight",
             "plume::SplitDown",
             "plume::ToggleZoom",
+            "plume::OpenProject",
             "plume::ClosePane",
-            "plume::NextTab",
-            "plume::PrevTab",
+            "plume::CloseTab",
+            "plume::ToggleSidebar",
             "plume::ShowChanges",
             "plume::ShowHandoffs",
         ],
@@ -1029,6 +1042,8 @@ fn key_group(action: &str) -> (usize, usize) {
             "plume::GoToRequest",
             "plume::NextPane",
             "plume::PrevPane",
+            "plume::NextTab",
+            "plume::PrevTab",
             "plume::FocusLeft",
             "plume::FocusRight",
             "plume::FocusUp",

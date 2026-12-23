@@ -82,6 +82,22 @@ actions!(
         NextTab,
         PrevTab,
         MoveToNewTab,
+        RenameTab,
+        CloseTab,
+        ToggleSidebar,
+        Minimize,
+        ZoomWindow,
+        ToggleFullScreen,
+        About,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        SelectTab7,
+        SelectTab8,
+        SelectTab9,
         Hide,
         HideOthers,
         ShowAll
@@ -226,6 +242,18 @@ fn commands(cx: &App) -> Vec<Command> {
             "previous tab 上一個分頁",
         ),
         c(
+            "plume::RenameTab",
+            "group-terminal",
+            "cmd-rename-tab",
+            "rename name tab 分頁 名稱 改名 取名",
+        ),
+        c(
+            "plume::CloseTab",
+            "group-terminal",
+            "cmd-close-tab",
+            "close tab 關閉 分頁",
+        ),
+        c(
             "plume::MoveToNewTab",
             "group-terminal",
             "cmd-move-to-new-tab",
@@ -284,6 +312,18 @@ fn commands(cx: &App) -> Vec<Command> {
             "group-layout",
             "cmd-zoom",
             "zoom maximize solo single 放大 還原 單欄",
+        ),
+        c(
+            "plume::ToggleSidebar",
+            "group-layout",
+            "cmd-sidebar",
+            "sidebar hide show 側欄 收起 打開",
+        ),
+        c(
+            "plume::ToggleFullScreen",
+            "group-layout",
+            "cmd-full-screen",
+            "full screen 全螢幕",
         ),
         c(
             "plume::LayoutDuet",
@@ -588,6 +628,13 @@ pub struct Workbench {
     partner: usize,
     /// 單欄：只畫焦點終端（⌘⇧↵ 切換）；分割的樣子留著，還原時回來。
     zoomed: bool,
+    /// 側欄收起來了。
+    side_hidden: bool,
+    /// 主視窗現在的位置；變了就記下來，下次開在同一個地方。
+    #[cfg(unix)]
+    frame: Option<crate::setup::Frame>,
+    #[cfg(unix)]
+    frame_saved: Option<crate::setup::Frame>,
     /// 右欄：開著哪一頁。
     side: Option<Side>,
     palette: Option<(Entity<Palette>, Subscription)>,
@@ -595,6 +642,8 @@ pub struct Workbench {
     sheet: Option<(Entity<crate::handoffs::Sheet>, Subscription)>,
     /// 打開的廣播（M4-07）。
     tutti: Option<(Entity<crate::tutti::Tutti>, Subscription)>,
+    /// 為分頁取名。
+    rename: Option<(Entity<crate::rename::Rename>, Subscription)>,
     /// 打開的設定（M5-02）。
     #[cfg(unix)]
     /// 設定視窗（⌘,）：開著時再按一次只把它拿到前面。
@@ -720,10 +769,16 @@ impl Workbench {
             pane_ids: Vec::new(),
             collapsed: Default::default(),
             zoomed: false,
+            side_hidden: false,
+            #[cfg(unix)]
+            frame: None,
+            #[cfg(unix)]
+            frame_saved: None,
             side: None,
             palette: None,
             sheet: None,
             tutti: None,
+            rename: None,
             #[cfg(unix)]
             settings: None,
             #[cfg(unix)]
@@ -756,14 +811,7 @@ impl Workbench {
             #[cfg(unix)]
             notices: plume_agents::notify::Policy::default(),
             #[cfg(unix)]
-            notify_mode: {
-                let mode = crate::notify::Mode::from_env();
-                // 還沒做歡迎設定：等那一步按了「允許」才問通知權限。
-                if crate::setup::onboarded() {
-                    crate::notify::init(mode);
-                }
-                mode
-            },
+            notify_mode: crate::notify::Mode::from_env(),
             menubar: None,
             window_handle: None,
             seconds: 0,
@@ -914,27 +962,10 @@ impl Workbench {
     fn tab_name(&self, i: usize, cx: &App) -> String {
         let base = |t: &Tab| {
             let sessions = t.sessions();
-            if let ([one], None) = (sessions.as_slice(), &t.name) {
-                return self
-                    .index_of(*one)
-                    .map_or_else(|| t!("terminal"), |i| self.name_of(i, cx).title.to_string());
-            }
             if let Some(n) = &t.name {
                 return n.clone();
             }
-            let mut places: Vec<String> = Vec::new();
-            for p in sessions.iter().filter_map(|s| self.workspace_of(*s)) {
-                if let Some(n) = p.file_name().map(|n| n.to_string_lossy().into_owned())
-                    && !places.contains(&n)
-                {
-                    places.push(n);
-                }
-            }
-            if places.is_empty() {
-                t!("terminal")
-            } else {
-                places.join(" · ")
-            }
+            self.automatic_tab_name(&sessions, cx)
         };
         let Some(tab) = self.tabs.get(i) else {
             return String::new();
@@ -943,6 +974,28 @@ impl Workbench {
         match self.tabs[..i].iter().filter(|t| base(t) == name).count() {
             0 => name,
             n => format!("{name} {}", n + 1),
+        }
+    }
+
+    /// 沒取名的分頁叫什麼：裡面只有一個終端時是它的名稱；好幾個時是它們的工作區。
+    fn automatic_tab_name(&self, sessions: &[u64], cx: &App) -> String {
+        if let [one] = sessions {
+            return self
+                .index_of(*one)
+                .map_or_else(|| t!("terminal"), |i| self.name_of(i, cx).title.to_string());
+        }
+        let mut places: Vec<String> = Vec::new();
+        for p in sessions.iter().filter_map(|s| self.workspace_of(*s)) {
+            if let Some(n) = p.file_name().map(|n| n.to_string_lossy().into_owned())
+                && !places.contains(&n)
+            {
+                places.push(n);
+            }
+        }
+        if places.is_empty() {
+            t!("terminal")
+        } else {
+            places.join(" · ")
         }
     }
 
@@ -984,6 +1037,71 @@ impl Workbench {
             self.focus_pane(j, window, cx);
         }
         cx.notify();
+    }
+
+    /// 為分頁取名（連按兩下分頁、命令面板）。
+    fn rename_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(i) else {
+            return;
+        };
+        let (now, sessions) = (tab.name.clone(), tab.sessions());
+        let automatic = self.automatic_tab_name(&sessions, cx);
+        let sheet = cx.new(|cx| crate::rename::Rename::new(now, automatic, window, cx));
+        let sub = cx.subscribe_in(&sheet, window, move |this, _, ev, window, cx| {
+            if let crate::rename::RenameEvent::Set(name) = ev {
+                // 取名的時候分頁可能少了、換了位置：照裡面的終端找。
+                if let Some(t) = this
+                    .tabs
+                    .iter_mut()
+                    .find(|t| sessions.iter().any(|s| t.contains(*s)))
+                {
+                    t.name = (!name.is_empty()).then(|| name.clone());
+                }
+            }
+            this.close_sheet(window, cx);
+        });
+        window.focus(&sheet.focus_handle(cx), cx);
+        self.rename = Some((sheet, sub));
+        cx.notify();
+    }
+
+    /// 關掉整個分頁：裡面還有東西在跑時問一次。
+    fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        let sessions = self.tabs[self.tab].sessions();
+        if let [one] = sessions[..] {
+            self.with_fresh_procs(window, cx, move |wb, window, cx| {
+                wb.close_or_ask(one, window, cx)
+            });
+            return;
+        }
+        self.with_fresh_procs(window, cx, move |wb, window, cx| {
+            let n = wb.running(&sessions, cx).len();
+            let close = move |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Self>| {
+                for s in &sessions {
+                    wb.close_session(*s, window, cx);
+                }
+            };
+            if n == 0 {
+                close(wb, window, cx);
+                return;
+            }
+            let answer = window.prompt(
+                gpui::PromptLevel::Warning,
+                &t!("close-tab-ask", n = n),
+                Some(&t!("close-tab-detail")),
+                &[
+                    gpui::PromptButton::ok(t!("close-anyway")),
+                    gpui::PromptButton::cancel(t!("cancel")),
+                ],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                if answer.await == Ok(0) {
+                    let _ = this.update_in(cx, close);
+                }
+            })
+            .detach();
+        });
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1182,7 +1300,18 @@ impl Workbench {
             put_away(cx);
             return;
         }
-        // 前景程式每兩秒才問一次：剛打的 `npm run dev` 可能還沒看到，關之前再問一次。
+        self.with_fresh_procs(window, cx, move |wb, window, cx| {
+            wb.close_or_ask(session, window, cx)
+        });
+    }
+
+    /// 前景程式每兩秒才問一次：剛打的 `npm run dev` 可能還沒看到，關之前再問一次。
+    fn with_fresh_procs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         #[cfg(unix)]
         if let Backend::Daemon(r) = &self.spawner.backend {
             let r = r.clone();
@@ -1193,13 +1322,13 @@ impl Workbench {
                     if let Ok(list) = fresh {
                         wb.procs = list.iter().map(|s| (s.id, Proc::of(s))).collect();
                     }
-                    wb.close_or_ask(session, window, cx);
+                    then(wb, window, cx);
                 });
             })
             .detach();
             return;
         }
-        self.close_or_ask(session, window, cx);
+        then(self, window, cx);
     }
 
     /// 裡面還有代理或程式在跑：先問；閒著的 shell、待續、已結束的直接關。
@@ -1238,14 +1367,14 @@ impl Workbench {
         .detach();
     }
 
-    /// 每個終端裡還在跑的東西（代理、程式）。
-    fn running(&self, cx: &App) -> Vec<Running> {
+    /// 這些終端裡還在跑的東西（代理、程式）。
+    fn running(&self, sessions: &[u64], cx: &App) -> Vec<Running> {
         self.panes
             .iter()
             .filter_map(|p| {
                 let v = p.read(cx);
                 let s = v.session_id().0;
-                if v.pending || v.exit_code.is_some() {
+                if v.pending || v.exit_code.is_some() || !sessions.contains(&s) {
                     return None;
                 }
                 running_in(self.agents.get(&s), self.procs.get(&s))
@@ -1256,7 +1385,7 @@ impl Workbench {
     /// ⌘Q。終端跑在 plumed 裡，結束 Plume 之後代理還在做事，但有人等你時沒有東西會通知你：先說，
     /// 收起來就還會通知。跑在 Plume 裡時相反，會一起結束。沒有這些事就直接結束。
     pub fn quit_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let running = self.running(cx);
+        let running = self.running(&self.pane_ids, cx);
         let local = matches!(self.spawner.backend, Backend::Local(_));
         let busy = running
             .iter()
@@ -1329,6 +1458,7 @@ impl Workbench {
         self.onboarding_open()
             || self.sheet.is_some()
             || self.tutti.is_some()
+            || self.rename.is_some()
             || self.palette.is_some()
     }
 
@@ -1352,7 +1482,7 @@ impl Workbench {
             self.close_palette(window, cx);
             return true;
         }
-        if self.sheet.is_some() || self.tutti.is_some() {
+        if self.sheet.is_some() || self.tutti.is_some() || self.rename.is_some() {
             self.close_sheet(window, cx);
             return true;
         }
@@ -1367,6 +1497,9 @@ impl Workbench {
             put_away(cx);
             false
         });
+        #[cfg(unix)]
+        cx.observe_window_bounds(window, |wb, window, cx| wb.note_frame(window, cx))
+            .detach();
         cx.set_global(MainWindow {
             window: window.window_handle(),
             workbench: cx.entity().downgrade(),
@@ -1380,6 +1513,24 @@ impl Workbench {
             }
         })
         .detach();
+    }
+
+    /// 記住視窗在哪裡（全螢幕時記回來之後的大小）。拖動時每一格都會叫：每秒才寫一次檔。
+    #[cfg(unix)]
+    fn note_frame(&mut self, window: &Window, cx: &App) {
+        let (gpui::WindowBounds::Windowed(b)
+        | gpui::WindowBounds::Maximized(b)
+        | gpui::WindowBounds::Fullscreen(b)) = window.window_bounds();
+        let Some(display) = window.display(cx).and_then(|d| d.uuid().ok()) else {
+            return;
+        };
+        self.frame = Some(crate::setup::Frame {
+            display: display.to_string(),
+            x: b.origin.x.into(),
+            y: b.origin.y.into(),
+            w: b.size.width.into(),
+            h: b.size.height.into(),
+        });
     }
 
     /// 使用者看到這個終端了：代理的「已完成」變成「空閒」（plumed 會廣播新的狀態）。
@@ -1552,7 +1703,6 @@ impl Workbench {
                     this.reload_config(cx);
                 }
                 OnboardingEvent::TestNotification => {
-                    crate::notify::init(this.notify_mode);
                     let n = plume_agents::notify::Notice {
                         title: t!("onb-test-title"),
                         body: t!("onb-test-body"),
@@ -1583,7 +1733,6 @@ impl Workbench {
     ) {
         self.onboarding = None;
         crate::setup::set_onboarded();
-        crate::notify::init(self.notify_mode);
         // 打開 Plume 時開的那個 shell（在家目錄、沒有代理）：歡迎設定蓋著它，沒有用過；
         // 選了資料夾就換成那些。
         // 用過的（從命令面板再打開歡迎設定）不動。
@@ -1688,7 +1837,10 @@ impl Workbench {
         let Some(g) = &mut self.welcome else {
             return;
         };
-        if g.finished.is_none() && g.complete(&facts) {
+        if g.update(&facts) {
+            cx.notify();
+        }
+        if g.finished.is_none() && g.complete() {
             g.finished = Some(g.started.elapsed());
             log::info!("首次啟動引導完成：{:?}", g.finished);
             crate::setup::set_welcomed();
@@ -1859,7 +2011,7 @@ impl Workbench {
         let detail = match &self.spawner.backend {
             // 協議不合、連不上的舊版：不知道裡面有什麼。
             Backend::Local(_) => t!("restart-ask-unknown"),
-            Backend::Daemon(_) => match self.running(cx).len() {
+            Backend::Daemon(_) => match self.running(&self.pane_ids, cx).len() {
                 0 => t!("restart-ask-none"),
                 n => t!("restart-ask-running", n = n),
             },
@@ -2019,7 +2171,7 @@ impl Workbench {
         }
         // 第一次用 Plume：先做歡迎設定，做完再打開右欄的引導。
         if show.is_none() && self.onboarding.is_none() && !crate::setup::onboarded() {
-            self.open_onboarding(0, window, cx);
+            self.open_onboarding(crate::setup::onboarding_step(), window, cx);
         } else if show.is_none() && self.welcome.is_none() && !crate::setup::welcomed() {
             // 已經做過交接的（更新之前就在用）不必看。
             if self
@@ -3152,7 +3304,8 @@ impl Workbench {
     }
 
     fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.take().is_some() | self.tutti.take().is_some() {
+        if self.sheet.take().is_some() | self.tutti.take().is_some() | self.rename.take().is_some()
+        {
             let h = self.panes[self.focused].read(cx).focus_handle(cx);
             window.focus(&h, cx);
             cx.notify();
@@ -3523,6 +3676,7 @@ impl Workbench {
             "zoom": self.zoomed,
             "tabs": tabs,
             "tab": self.tab,
+            "side": !self.side_hidden,
         })
         .to_string()
     }
@@ -3534,6 +3688,7 @@ impl Workbench {
             return;
         };
         (self.tabs, self.tab, self.zoomed) = parse_layout(&v);
+        self.side_hidden = v["side"].as_bool() == Some(false);
         self.layout_sent = Some(json.to_string());
     }
 
@@ -3545,6 +3700,12 @@ impl Workbench {
         };
         if self.bench.is_some() {
             return;
+        }
+        if self.frame != self.frame_saved {
+            if let Some(f) = &self.frame {
+                f.save();
+            }
+            self.frame_saved = self.frame.clone();
         }
         let json = self.layout_json();
         if self.layout_sent.as_deref() != Some(json.as_str()) {
@@ -3922,6 +4083,45 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::uncovered(Self::prev_tab)))
             .on_action(cx.listener(Self::uncovered(Self::new_tab)))
             .on_action(cx.listener(Self::uncovered(Self::move_to_new_tab)))
+            .on_action(cx.listener(Self::uncovered(Self::close_tab)))
+            .on_action(cx.listener(Self::uncovered(|this, _: &RenameTab, w, cx| {
+                this.rename_tab(this.tab, w, cx)
+            })))
+            .on_action(
+                cx.listener(Self::uncovered(|this, _: &ToggleSidebar, _, cx| {
+                    this.side_hidden = !this.side_hidden;
+                    cx.notify();
+                })),
+            )
+            .on_action(cx.listener(|_, _: &ToggleFullScreen, w, _| w.toggle_fullscreen()))
+            .on_action(cx.listener(|_, _: &ZoomWindow, w, _| w.zoom_window()))
+            .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab1, w, cx| {
+                this.select_tab(0, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab2, w, cx| {
+                this.select_tab(1, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab3, w, cx| {
+                this.select_tab(2, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab4, w, cx| {
+                this.select_tab(3, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab5, w, cx| {
+                this.select_tab(4, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab6, w, cx| {
+                this.select_tab(5, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab7, w, cx| {
+                this.select_tab(6, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab8, w, cx| {
+                this.select_tab(7, w, cx)
+            })))
+            .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab9, w, cx| {
+                this.select_tab(8, w, cx)
+            })))
             .on_action(cx.listener(Self::uncovered(Self::prev_pane)))
             .on_action(cx.listener(Self::uncovered(|this, _: &FocusLeft, w, cx| {
                 this.move_focus(-1, 0, w, cx)
@@ -3999,6 +4199,12 @@ impl Render for Workbench {
                 #[cfg(not(unix))]
                 let _ = (this, cx);
             }))
+            .on_action(cx.listener(|this, _: &About, _, cx| {
+                #[cfg(unix)]
+                this.open_settings(Some(crate::settings::Category::Advanced), cx);
+                #[cfg(not(unix))]
+                let _ = (this, cx);
+            }))
             .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| {
                 #[cfg(unix)]
                 this.start_welcome(cx);
@@ -4019,7 +4225,7 @@ impl Render for Workbench {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_side(cx))
+                    .children((!self.side_hidden).then(|| self.render_side(cx)))
                     .child(self.render_stage(cx))
                     .children(self.render_panel(window, cx)),
             )
@@ -4033,6 +4239,11 @@ impl Render for Workbench {
                 self.tutti
                     .as_ref()
                     .map(|(s, _)| overlay("overlay-tutti", plume_kit::veil(t), s.clone())),
+            )
+            .children(
+                self.rename
+                    .as_ref()
+                    .map(|(s, _)| overlay("overlay-rename", plume_kit::veil(t), s.clone())),
             )
             .children(
                 self.palette

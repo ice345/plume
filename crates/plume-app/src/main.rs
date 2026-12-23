@@ -32,6 +32,7 @@ mod setup_ui;
 mod notify;
 #[cfg(unix)]
 mod remote;
+mod rename;
 mod sound;
 mod split;
 mod tutti;
@@ -156,6 +157,27 @@ fn spawn_spec(cmd: &Option<String>) -> Spawn {
     }
 }
 
+/// 主視窗最小的寬高：側欄加一個能用的終端。
+const MIN_WINDOW: (f32, f32) = (820.0, 480.0);
+
+/// 主視窗開在哪裡：上次的螢幕、上次的位置（那個螢幕不在了、或第一次打開時放在主螢幕中間）。
+fn window_place(cx: &App) -> (Option<gpui::DisplayId>, Bounds<gpui::Pixels>) {
+    #[cfg(unix)]
+    if let Some(f) = setup::Frame::load()
+        && let Some(d) = cx
+            .displays()
+            .into_iter()
+            .find(|d| d.uuid().is_ok_and(|u| u.to_string() == f.display))
+    {
+        let screen = d.bounds().size;
+        let (x, y, w, h) = f.fit((screen.width.into(), screen.height.into()), MIN_WINDOW);
+        let at = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        return (Some(d.id()), at);
+    }
+    let middle = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+    (None, middle)
+}
+
 /// 使用者的登入 shell 開不起來時用的：系統一定有的那個，在家目錄。
 fn fallback_shell() -> Spawn {
     #[cfg(unix)]
@@ -240,6 +262,19 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-shift-]", "plume::NextTab"),
     ("cmd-shift-[", "plume::PrevTab"),
     ("cmd-w", "plume::ClosePane"),
+    ("cmd-shift-w", "plume::CloseTab"),
+    ("cmd-1", "plume::SelectTab1"),
+    ("cmd-2", "plume::SelectTab2"),
+    ("cmd-3", "plume::SelectTab3"),
+    ("cmd-4", "plume::SelectTab4"),
+    ("cmd-5", "plume::SelectTab5"),
+    ("cmd-6", "plume::SelectTab6"),
+    ("cmd-7", "plume::SelectTab7"),
+    ("cmd-8", "plume::SelectTab8"),
+    ("cmd-9", "plume::SelectTab9"),
+    ("cmd-\\", "plume::ToggleSidebar"),
+    ("cmd-m", "plume::Minimize"),
+    ("cmd-ctrl-f", "plume::ToggleFullScreen"),
     ("cmd-c", "terminal::Copy"),
     ("cmd-v", "terminal::Paste"),
     ("cmd-a", "terminal::SelectAll"),
@@ -372,6 +407,8 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
     vec![
         // 第一個選單的名稱系統會換成 App 的名稱。
         Menu::new("Plume").items([
+            MenuItem::action(t!("cmd-about"), w::About),
+            MenuItem::separator(),
             MenuItem::action(t!("cmd-settings"), w::OpenSettings),
             MenuItem::action(t!("cmd-onboarding"), w::ShowOnboarding),
             MenuItem::separator(),
@@ -389,8 +426,10 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
             MenuItem::action(t!("cmd-split-right"), w::SplitRight),
             MenuItem::action(t!("cmd-split-down"), w::SplitDown),
             MenuItem::action(t!("cmd-move-to-new-tab"), w::MoveToNewTab),
+            MenuItem::action(t!("cmd-rename-tab"), w::RenameTab),
             MenuItem::separator(),
             MenuItem::action(t!("cmd-close-pane"), w::ClosePane),
+            MenuItem::action(t!("cmd-close-tab"), w::CloseTab),
         ]),
         Menu::new(t!("menu-edit")).items([
             MenuItem::os_action(t!("cmd-copy"), plume_term_view::Copy, OsAction::Copy),
@@ -410,11 +449,14 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
             MenuItem::action(t!("cmd-arrange-row"), w::LayoutDuet),
             MenuItem::action(t!("cmd-arrange-grid"), w::LayoutGrid),
             MenuItem::separator(),
+            MenuItem::action(t!("cmd-sidebar"), w::ToggleSidebar),
             MenuItem::action(t!("cmd-show-changes"), w::ShowChanges),
             MenuItem::action(t!("cmd-show-handoffs"), w::ShowHandoffs),
             MenuItem::separator(),
             MenuItem::action(t!("light-day"), w::LightDay),
             MenuItem::action(t!("light-night"), w::LightNight),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-full-screen"), w::ToggleFullScreen),
         ]),
         Menu::new(t!("menu-agents")).items([
             MenuItem::action(t!("cmd-new-claude"), w::NewClaude),
@@ -429,6 +471,9 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
             MenuItem::action(t!("cmd-broadcast"), w::OpenBroadcast),
         ]),
         Menu::new(t!("menu-window")).items([
+            MenuItem::action(t!("cmd-minimize"), w::Minimize),
+            MenuItem::action(t!("cmd-zoom-window"), w::ZoomWindow),
+            MenuItem::separator(),
             MenuItem::action(t!("cmd-next-pane"), w::NextPane),
             MenuItem::action(t!("cmd-prev-pane"), w::PrevPane),
             MenuItem::separator(),
@@ -527,6 +572,14 @@ fn main() {
         }
         cx.on_action(|_: &Quit, cx| workbench::quit(cx));
         cx.on_action(|_: &workbench::Hide, cx| cx.hide());
+        // 設定視窗也能縮小。
+        cx.on_action(|_: &workbench::Minimize, cx| {
+            if let Some(w) = cx.active_window() {
+                cx.defer(move |cx| {
+                    w.update(cx, |_, window, _| window.minimize_window()).ok();
+                });
+            }
+        });
         cx.on_action(|_: &workbench::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &workbench::ShowAll, cx| cx.unhide_other_apps());
         cx.set_menus(app_menus());
@@ -537,11 +590,12 @@ fn main() {
         plume_kit::set_system_reduce_motion(cx, system_reduce_motion());
         let follows_light = config.terminal.theme.is_none() && !args.dark;
 
-        let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+        let (display_id, bounds) = window_place(cx);
         let args2 = args.clone();
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                display_id,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Plume".into()),
                     appears_transparent: true,
@@ -549,7 +603,7 @@ fn main() {
                     traffic_light_position: Some(point(px(20.0), px(18.0))),
                 }),
                 // 側欄加一個能用的終端。
-                window_min_size: Some(size(px(820.0), px(480.0))),
+                window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
                 ..Default::default()
             },
             move |window, cx| {

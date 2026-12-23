@@ -9,7 +9,7 @@
 //! - `off`：都不送（徽章也不顯示）。
 //!
 //! 橫幅：在打包好的 Plume.app 裡用通知中心（UNUserNotificationCenter；點了回到那個終端，
-//! 「系統設定 → 通知」裡是 Plume 自己的一項）。第一次啟動時問一次權限。從終端機直接跑的開發版
+//! 「系統設定 → 通知」裡是 Plume 自己的一項）。第一次真的有事要通知時才問權限。從終端機直接跑的開發版
 //! 沒有 bundle，通知中心不能用，改用 `osascript` 的 `display notification`（記在「工序指令編寫程式」
 //! 名下，點了不會回到 Plume）。
 
@@ -32,16 +32,6 @@ impl Mode {
             _ => Self::Banner,
         }
     }
-}
-
-/// 啟動時呼叫：打包好的 App 在橫幅模式下先問通知權限（之後的通知才送得出去）。
-pub fn init(mode: Mode) {
-    #[cfg(target_os = "macos")]
-    if mode == Mode::Banner && center::available() {
-        center::authorize();
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = mode;
 }
 
 /// 點了通知：要去的終端（會話 ID）。整個程序只有一個通道，第一次叫的拿走；沒有通知中心時是 None。
@@ -254,11 +244,14 @@ mod center {
         })
     }
 
-    pub fn authorize() {
-        let center = UNUserNotificationCenter::currentNotificationCenter();
-        let done = RcBlock::new(|granted: Bool, err: *mut NSError| {
+    /// 送一則通知。每次都先問權限：第一次真的有事要說時系統才跳出來問使用者，之後直接回答。
+    pub fn post(title: &str, body: &str, session: u64) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = id_of(NEXT.fetch_add(1, Ordering::Relaxed), session);
+        let (title, body) = (title.to_owned(), body.to_owned());
+        let asked = RcBlock::new(move |granted: Bool, err: *mut NSError| {
             if granted.as_bool() {
-                log::info!("通知中心：已允許");
+                add(&id, &title, &body);
             } else if err.is_null() {
                 log::info!("通知中心：沒有允許（系統設定 → 通知 → Plume 可以打開）");
             } else {
@@ -267,22 +260,21 @@ mod center {
                 log::warn!("通知中心：問權限失敗：{}", e.localizedDescription());
             }
         });
-        center.requestAuthorizationWithOptions_completionHandler(
-            UNAuthorizationOptions::Alert,
-            &done,
-        );
+        UNUserNotificationCenter::currentNotificationCenter()
+            .requestAuthorizationWithOptions_completionHandler(
+                UNAuthorizationOptions::Alert,
+                &asked,
+            );
     }
 
-    pub fn post(title: &str, body: &str, session: u64) {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
+    fn add(id: &str, title: &str, body: &str) {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         if !body.is_empty() {
             content.setBody(&NSString::from_str(body));
         }
-        let id = id_of(NEXT.fetch_add(1, Ordering::Relaxed), session);
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-            &NSString::from_str(&id),
+            &NSString::from_str(id),
             &content,
             None,
         );

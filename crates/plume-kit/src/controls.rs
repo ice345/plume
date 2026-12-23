@@ -12,6 +12,8 @@ use crate::{Glyph, color, glyph, tokens, tracked};
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(crate) type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+/// 第幾項、連按幾下。
+type ItemHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 
 // ---------- 按鈕 ----------
 
@@ -313,7 +315,7 @@ pub struct Nav {
     items: Vec<(SharedString, Option<usize>, bool)>,
     selected: Option<usize>,
     size: f32,
-    on_select: Option<SelectHandler>,
+    on_click: Option<ItemHandler>,
 }
 
 impl Nav {
@@ -323,7 +325,7 @@ impl Nav {
             items: Vec::new(),
             selected,
             size: 14.0,
-            on_select: None,
+            on_click: None,
         }
     }
 
@@ -340,8 +342,13 @@ impl Nav {
         self
     }
 
-    pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
-        self.on_select = Some(Rc::new(f));
+    pub fn on_select(self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click(move |i, _, w, cx| f(i, w, cx))
+    }
+
+    /// 點了哪一項、連按幾下。
+    pub fn on_click(mut self, f: impl Fn(usize, usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
         self
     }
 }
@@ -392,8 +399,8 @@ impl RenderOnce for Nav {
                         .child(tracked(text, 0.08)),
                 )
                 .children(n.map(|n| count(t, n)));
-            if let Some(f) = self.on_select.clone() {
-                item = item.on_click(move |_, w, cx| f(i, w, cx));
+            if let Some(f) = self.on_click.clone() {
+                item = item.on_click(move |e, w, cx| f(i, e.click_count(), w, cx));
             }
             d = d.child(item);
         }
