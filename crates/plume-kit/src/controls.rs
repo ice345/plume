@@ -269,11 +269,17 @@ impl RenderOnce for Choices {
                 )
                 .child(
                     div()
-                        .font_family(fonts::DISPLAY)
                         .text_size(px(14.0))
                         .line_height(px(22.0))
                         .text_color(color(if on { c.voice_a } else { c.ink_muted }))
-                        .child(tracked(text, 0.08)),
+                        .map(|d| {
+                            // 路徑是照抄的字：等寬。
+                            if text.starts_with(['/', '~']) {
+                                d.font_family(fonts::MONO).text_size(px(12.5)).child(text)
+                            } else {
+                                d.font_family(fonts::DISPLAY).child(tracked(text, 0.08))
+                            }
+                        }),
                 );
             if let Some(f) = self.on_select.clone() {
                 item = item.on_click(move |_, w, cx| f(i, w, cx));

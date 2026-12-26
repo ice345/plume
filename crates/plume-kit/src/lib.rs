@@ -339,7 +339,8 @@ pub fn mono(t: &UiTokens, text: impl Into<SharedString>) -> Div {
         .text_color(color(t.color.ink_soft))
         .whitespace_nowrap()
         .overflow_hidden()
-        .text_ellipsis()
+        // 路徑、分支：最後一段最要緊，放不下時省略中間。
+        .text_ellipsis_middle()
         .child(text.into())
 }
 

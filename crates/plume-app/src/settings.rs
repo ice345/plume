@@ -131,7 +131,7 @@ impl Category {
             Category::General => icons::GEAR,
             Category::Appearance => icons::APPEARANCE,
             Category::Terminal => icons::TERMINAL,
-            Category::Agents => icons::SPARKLE,
+            Category::Agents => icons::AGENT,
             Category::Notifications => icons::BELL,
             Category::Handoffs => icons::HANDOFF,
             Category::Remote => icons::GLOBE,

@@ -360,7 +360,6 @@ impl Onboarding {
     }
 
     fn render_welcome(&mut self, t: &'static UiTokens, cx: &mut Context<Self>) -> AnyElement {
-        let c = t.color;
         let light = plume_kit::light(cx);
         // 語言的名稱用那個語言自己的寫法。
         let current = match self.config.ui.language {
@@ -380,68 +379,26 @@ impl Onboarding {
             };
             vec![Change::new("ui", "language", v)]
         }));
-        // 光線：三張小預覽（白天、夜、自動），點了整個介面跟著換。
+        // 光線：點了整個介面跟著換，不必另外畫預覽。
         let chosen = if self.config.ui.auto_light {
             Light::ALL.len()
         } else {
             Light::ALL.iter().position(|l| *l == light).unwrap_or(0)
         };
-        let cards =
-            (0..=Light::ALL.len()).map(|i| {
-                let (name, sub) = match Light::ALL.get(i) {
-                    Some(Light::Day) => (t!("light-day"), t!("onb-light-day")),
-                    Some(Light::Night) => (t!("light-night"), t!("onb-light-night")),
-                    None => (t!("light-auto"), t!("onb-light-auto")),
-                };
-                let pick = self.picker(cx, |i| {
-                    let name = Light::ALL.get(i).map_or("auto", |l| l.name());
-                    vec![Change::new("ui", "light", Value::Str(name.to_string()))]
-                });
-                let on = i == chosen;
-                div()
-                    .id(("onb-light", i))
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .cursor_pointer()
-                    .on_click(move |_, w, cx| pick(i, w, cx))
-                    .child(
-                        div()
-                            .h(px(124.0))
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(color(if on { c.voice_a } else { c.line_strong }))
-                            .child(match Light::ALL.get(i) {
-                                Some(l) => mini_window(*l),
-                                // 自動：一半白天、一半夜。
-                                None => div().size_full().flex().children(
-                                    [Light::Day, Light::Night].map(|l| {
-                                        div()
-                                            .flex_1()
-                                            .h_full()
-                                            .overflow_hidden()
-                                            .child(mini_window(l))
-                                    }),
-                                ),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(ring(t, on, false))
-                            .child(mincho(
-                                name,
-                                14.0,
-                                0.08,
-                                if on { c.voice_a } else { c.ink_muted },
-                            )),
-                    )
-                    .child(form::note(t, sub))
-            });
+        let sub = match Light::ALL.get(chosen) {
+            Some(Light::Day) => t!("onb-light-day"),
+            Some(Light::Night) => t!("onb-light-night"),
+            None => t!("onb-light-auto"),
+        };
+        let lights = Choices::new(
+            "onb-light",
+            [t!("light-day"), t!("light-night"), t!("light-auto")],
+            chosen,
+        )
+        .on_select(self.picker(cx, |i| {
+            let name = Light::ALL.get(i).map_or("auto", |l| l.name());
+            vec![Change::new("ui", "light", Value::Str(name.to_string()))]
+        }));
         div()
             .flex()
             .flex_col()
@@ -453,8 +410,9 @@ impl Onboarding {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(16.0))
-                    .child(div().flex().gap(px(24.0)).children(cards))
+                    .gap(px(8.0))
+                    .child(lights)
+                    .child(soft(t, sub))
                     .child(soft(t, t!("onb-light-note"))),
             ))
             .into_any_element()
@@ -970,13 +928,8 @@ impl Render for Onboarding {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .pb(px(36.0))
-                    .child(crate::brand_icon(34.0))
-                    .child(mincho("Plume", 20.0, 0.12, c.voice_a)),
+                // 字標。App 圖示不放進介面：介面裡不畫羽毛與天空。
+                mincho("Plume", 26.0, 0.12, c.voice_a).pb(px(34.0)),
             )
             .child(steps);
 
@@ -1134,50 +1087,6 @@ fn section(t: &UiTokens, name: impl Into<SharedString>, body: impl IntoElement) 
 /// 讀到的值（等寬）。
 fn mono_value(t: &UiTokens, text: impl Into<SharedString>) -> gpui::Div {
     plume_kit::mono(t, text)
-}
-
-/// 光線的小預覽：用那種光線的顏色畫一個縮小的主視窗（側欄的字、一張白紙、一片玻璃）。
-fn mini_window(light: Light) -> gpui::Div {
-    let c = light.tokens().color;
-    let bar = |w: f32, ink| div().h(px(2.0)).w(px(w)).bg(color(ink));
-    let pane = |ground, rule, thick: f32| {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .h_full()
-            .overflow_hidden()
-            .bg(color(ground))
-            .p(px(6.0))
-            .gap(px(6.0))
-            .child(bar(24.0, c.ink_muted))
-            .child(div().h(px(thick)).w_full().bg(color(rule)))
-            .child(bar(44.0, c.ink_soft))
-            .child(bar(30.0, c.ink_soft))
-            .child(bar(38.0, c.ink_soft))
-    };
-    div()
-        .size_full()
-        .p(px(10.0))
-        .flex()
-        .gap(px(10.0))
-        .bg(color(c.surface_paper))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w(px(34.0))
-                .pt(px(8.0))
-                .gap(px(8.0))
-                .child(bar(22.0, c.voice_a))
-                .child(bar(34.0, c.line_strong))
-                .child(bar(26.0, c.ink_soft))
-                .child(bar(18.0, c.voice_b))
-                .child(bar(28.0, c.ink_soft)),
-        )
-        .child(pane(c.surface_paper, c.voice_a, 2.0))
-        .child(pane(c.surface_glass, c.surface_paper, 1.0))
 }
 
 /// 配色的色票：前景在背景上，加 16 色。

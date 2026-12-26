@@ -12,7 +12,8 @@ use gpui::{
 use crate::color;
 use plume_theme::{Rgb, UiTokens, fonts};
 
-/// 一行放寬字距的字；放不下時結尾是「…」。`em` 是每個字後面多留的寬度（字級的幾倍）。
+/// 一行放寬字距的字；放不下時結尾是「…」。`em` 是每個漢字、假名後面多留的寬度（字級的幾倍）；
+/// 拉丁字母與數字只加三成：撐太開會散掉，讀不成一個詞。
 pub struct Tracked {
     text: SharedString,
     em: f32,
@@ -37,8 +38,10 @@ impl Tracked {
             ("clig".into(), 0),
             ("calt".into(), 0),
         ]));
-        let mut line = window.text_system().shape_line(text, size, &[run], None);
-        spread(&mut line, size * self.em);
+        let mut line = window
+            .text_system()
+            .shape_line(text.clone(), size, &[run], None);
+        spread(&mut line, &text, size * self.em);
         line
     }
 
@@ -66,8 +69,13 @@ impl Tracked {
     }
 }
 
-/// 每個字（同一個來源位置算一個）後面加上 `add`。
-fn spread(line: &mut ShapedLine, add: Pixels) {
+/// 漢字、假名、注音、諺文與全形標點：方塊字，字距可以放寬。
+fn square(c: char) -> bool {
+    matches!(c as u32, 0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0xff00..=0xffef | 0x20000..=0x3ffff)
+}
+
+/// 每個字（同一個來源位置算一個）後面加上 `add`；不是方塊字的只加三成。
+fn spread(line: &mut ShapedLine, text: &str, add: Pixels) {
     let src: &LineLayout = line;
     let mut at: Vec<usize> = src
         .runs
@@ -76,6 +84,18 @@ fn spread(line: &mut ShapedLine, add: Pixels) {
         .collect();
     at.sort_unstable();
     at.dedup();
+    // 第 n 個字往右挪多少：前面每個字後面加的總和。
+    let mut total = px(0.0);
+    let shift: Vec<Pixels> = at
+        .iter()
+        .map(|&i| {
+            let here = total;
+            let c = text.get(i..).and_then(|s| s.chars().next());
+            total += add * if c.is_some_and(square) { 1.0 } else { 0.3 };
+            here
+        })
+        .collect();
+    let last = shift.last().copied().unwrap_or_default();
     let runs = src
         .runs
         .iter()
@@ -87,7 +107,7 @@ fn spread(line: &mut ShapedLine, add: Pixels) {
                     .map(|g| {
                         let n = at.partition_point(|i| *i < g.index);
                         let mut g = g.clone();
-                        g.position.x += add * n as f32;
+                        g.position.x += shift.get(n).copied().unwrap_or_default();
                         g
                     })
                     .collect(),
@@ -96,7 +116,7 @@ fn spread(line: &mut ShapedLine, add: Pixels) {
         .collect();
     let layout = LineLayout {
         font_size: src.font_size,
-        width: src.width + add * at.len().saturating_sub(1) as f32,
+        width: src.width + last,
         ascent: src.ascent,
         descent: src.descent,
         runs,

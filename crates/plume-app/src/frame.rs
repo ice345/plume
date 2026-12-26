@@ -1,8 +1,9 @@
 //! 主視窗的畫面：標題列、側欄、終端、右欄、底部一條。資料與動作在 `workbench.rs`。
 //!
 //! 樣子照 bluebird 設計 skill 定案的工具畫面。幾條 Plume 自己的規則：
-//! - 有焦點的終端是白紙，其他的是玻璃（只是看著）；終端之間是白。
-//! - 粉色只有「等你」：膠囊、標題底下的第二條線。按鈕一律藍色。
+//! - 終端都是白紙，中間一條淡淡的線。有焦點的：標題藍色、底下兩倍粗的藍線、實心的游標。
+//!   玻璃的淡灰綠只給引用的東西（命令、做過的事停在哪裡），不當終端的底。
+//! - 粉色只有「等你」：點、膠囊、標題底下的第二條線。按鈕一律藍色。
 //! - 能允許的請求一定看得到全文；太長就只能前往（[`preview`]）。
 //! - 一個畫面一個實心圓：底部那條的動作。
 
@@ -10,11 +11,13 @@ use super::*;
 use plume_agents::Ask;
 use plume_kit::{count, form, mono, needs_you, status_mark, status_text, wash};
 
-/// 側欄、右欄的寬度，標題列與底部一條的高度。
-const SIDE_W: f32 = 284.0;
+/// 側欄、右欄原來的寬度（可以拖），標題列與底部一條的高度。
+pub(super) const SIDE_W: f32 = 284.0;
 /// 側欄收起來時，標題列左邊留給紅綠燈的寬。
 const LIGHTS_W: f32 = 92.0;
-const PANEL_W: f32 = 380.0;
+pub(super) const PANEL_W: f32 = 380.0;
+/// 側欄、右欄邊上可以拖的那一條多寬。
+const GRIP: f32 = 9.0;
 pub const TITLE_H: f32 = 50.0;
 const STRIP_H: f32 = 54.0;
 /// 頁邊。
@@ -316,10 +319,10 @@ impl Workbench {
                 // 紅綠燈的位置；全螢幕時沒有紅綠燈，也留著（底下是側欄）。
                 div()
                     .flex_none()
-                    .w(px(match (self.side_hidden, window.is_fullscreen()) {
-                        (false, _) => SIDE_W,
-                        (true, false) => LIGHTS_W,
-                        (true, true) => EDGE,
+                    .w(px(match (self.side_shown(), window.is_fullscreen()) {
+                        (true, _) => self.side_w,
+                        (false, false) => LIGHTS_W,
+                        (false, true) => EDGE,
                     })),
             )
             .child(
@@ -426,7 +429,7 @@ impl Workbench {
             }
         }
         groups.sort_by_key(|(k, _)| k.is_none());
-        div()
+        let list = div()
             .id("side")
             // 把資料夾拖進側欄：在新分頁打開它。
             .on_drop(
@@ -438,9 +441,7 @@ impl Workbench {
             )
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(SIDE_W))
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
             .pl(px(EDGE))
             .pr(px(EDGE))
@@ -451,6 +452,53 @@ impl Workbench {
                 groups
                     .into_iter()
                     .map(|(key, panes)| self.render_workspace(key, panes, cx)),
+            );
+        div()
+            .relative()
+            .flex_none()
+            .w(px(self.side_w))
+            .min_h_0()
+            .child(list)
+            .child(self.edge(Edge::Side, cx).right(px(-(GRIP / 2.0))))
+    }
+
+    /// 側欄、右欄的邊：拖曳調寬窄，雙擊回到原來的寬。滑過時才畫一條藍線。
+    fn edge(&self, edge: Edge, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let blue = color(plume_kit::tokens(cx).color.voice_a);
+        let id = SharedString::from(match edge {
+            Edge::Side => "edge-side",
+            _ => "edge-panel",
+        });
+        div()
+            .id(id.clone())
+            .debug_selector(|| id.to_string())
+            .group(id.clone())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(GRIP))
+            .cursor_col_resize()
+            .occlude()
+            .on_drag(edge, |_, _, _, cx| cx.new(|_| Empty))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if ev.click_count == 2 {
+                        this.reset_edge(edge);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(GRIP / 2.0 - 0.5))
+                    .w(px(1.0))
+                    .bg(blue)
+                    .invisible()
+                    .group_hover(id, |s| s.visible()),
             )
     }
 
@@ -790,12 +838,8 @@ impl Workbench {
         let agent = self.agents.get(&session);
         let s = pane_status(v, agent, self.procs.get(&session), false);
         let name = self.name_of(i, cx);
-        // 標題列的底跟著紙或玻璃；字是介面的顏色，所以不用終端自己的底色。
-        let ground = color(if focused {
-            c.surface_paper
-        } else {
-            c.surface_glass
-        });
+        // 標題列的字是介面的顏色，所以底是介面的紙，不是終端自己的底色。
+        let ground = color(c.surface_paper);
         let term_ground = v.ground();
         // 待續、已結束：焦點在這裡時說 Enter 會做什麼。
         let restart = match (v.resumable && focused, resumes(v, agent)) {
@@ -1006,7 +1050,7 @@ impl Workbench {
             )
     }
 
-    /// 終端之間的白：拖曳調整兩邊的比例，雙擊讓這一層平分；滑過時中間一條細線。
+    /// 終端之間：一條淡淡的線，滑過時變藍。拖曳調整兩邊的比例，雙擊讓這一層平分。
     fn render_split(
         &self,
         axis: Axis,
@@ -1022,9 +1066,8 @@ impl Workbench {
         let group = SharedString::from(format!("split-{path:?}-{index}"));
         let line = div()
             .absolute()
-            .bg(color(t.color.voice_a))
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible());
+            .bg(hair(t))
+            .group_hover(group.clone(), |s| s.bg(color(t.color.voice_a)));
         let at = path.to_vec();
         let bar = div()
             .id(group.clone())
@@ -1064,7 +1107,7 @@ impl Workbench {
         }
     }
 
-    /// 畫分割樹的一個節點：葉子是終端，分割是一列（或一欄）子節點，中間夾著白。
+    /// 畫分割樹的一個節點：葉子是終端，分割是一列（或一欄）子節點，中間隔一條線。
     fn render_node(
         &self,
         node: &split::Node,
@@ -1136,14 +1179,14 @@ impl Workbench {
             .min_w_0()
             .min_h_0()
             .pr(px(EDGE))
-            .when(self.side_hidden, |d| d.pl(px(EDGE)))
+            .when(!self.side_shown(), |d| d.pl(px(EDGE)))
             .pb(px(10.0))
             .child(body)
     }
 
     // ---------- 右欄 ----------
 
-    /// 右欄：變更、交接、開始。左邊是整個畫面唯一的一條直線。
+    /// 右欄：變更、交接、開始。左邊的線可以拖，調寬窄。
     pub(super) fn render_panel(
         &self,
         window: &Window,
@@ -1158,14 +1201,10 @@ impl Workbench {
             .then_some(self.changes.open.as_ref())
             .flatten();
         // 視窗窄的時候讓出地方：終端至少留四成。
-        let sidebar = if self.side_hidden { 0.0 } else { SIDE_W };
+        let sidebar = if self.side_shown() { self.side_w } else { 0.0 };
         let room = (window.viewport_size().width - px(sidebar)) * 0.6;
-        let width = px(if diff.is_some() {
-            crate::changes::WIDE
-        } else {
-            PANEL_W
-        })
-        .min(room);
+        let wide = diff.is_some();
+        let width = px(if wide { self.diff_w } else { self.panel_w }).min(room);
         let title = match side {
             Side::Changes => t!("tab-changes"),
             Side::Handoffs => t!("tab-handoffs"),
@@ -1231,6 +1270,7 @@ impl Workbench {
                 .flex()
                 .flex_col()
                 .flex_none()
+                .relative()
                 .w(width)
                 .min_h_0()
                 .mb(px(10.0))
@@ -1271,6 +1311,7 @@ impl Workbench {
                         .px(px(EDGE))
                         .child(body),
                 )
+                .child(self.edge(Edge::Panel, cx).left(px(-(GRIP / 2.0))))
                 .into_any_element(),
         )
     }
@@ -1321,7 +1362,6 @@ impl Workbench {
         };
         let act = |id: &'static str, label: String| Button::new(id, label).primary().small();
         let now = strip(self.strip_facts(cx));
-        let waiting = matches!(now, Strip::Waiting(_));
         let (message, action): (gpui::AnyElement, Option<Button>) = match now {
             Strip::Lost(None) => (say(t!("status-daemon-reconnecting").into(), true), None),
             Strip::Lost(Some(e)) => (
@@ -1394,6 +1434,11 @@ impl Workbench {
                     .min_w_0()
                     .items_center()
                     .gap(px(14.0))
+                    .child(status_mark(
+                        t,
+                        Mark::NeedsYou,
+                        SharedString::from(format!("mark-strip-{session}-{}", a.since)),
+                    ))
                     .child(mincho(who, 16.0, 0.12, c.voice_a).max_w(px(360.0)))
                     .child(
                         div()
@@ -1452,23 +1497,7 @@ impl Workbench {
         if let Some(k) = hint(cx, "plume::NewPane") {
             new = new.keys(k);
         }
-        // 上面一條線；有人在等時，終端底下那一段是粉色的。
-        let line = |w: Option<f32>, ink| {
-            let d = div().h(px(1.0)).bg(ink);
-            match w {
-                Some(w) => d.flex_none().w(px(w)),
-                None => d.flex_1(),
-            }
-        };
-        let rule = div()
-            .flex()
-            .flex_none()
-            .child(line(
-                Some(if self.side_hidden { EDGE } else { SIDE_W }),
-                hair(t),
-            ))
-            .child(line(None, if waiting { color(c.voice_b) } else { hair(t) }))
-            .child(line(Some(EDGE), hair(t)));
+        let rule = div().flex_none().w_full().h(px(1.0)).bg(hair(t));
         let row = div()
             .flex()
             .flex_none()
@@ -1479,10 +1508,10 @@ impl Workbench {
                     .flex()
                     .flex_none()
                     .map(|d| {
-                        if self.side_hidden {
-                            d.pr(px(28.0))
+                        if self.side_shown() {
+                            d.w(px(self.side_w))
                         } else {
-                            d.w(px(SIDE_W))
+                            d.pr(px(28.0))
                         }
                     })
                     .pl(px(EDGE))
@@ -1516,8 +1545,7 @@ fn rules(t: &plume_kit::plume_theme::UiTokens, focused: bool, waiting: bool) -> 
             if focused {
                 d.h(px(2.0)).bg(color(c.voice_a))
             } else {
-                // 玻璃上的線是白的。
-                d.h(px(1.0)).bg(color(c.surface_paper))
+                d.h(px(1.0)).bg(hair(t))
             }
         }))
         .when(waiting, |d| {

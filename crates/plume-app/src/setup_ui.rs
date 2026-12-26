@@ -247,20 +247,21 @@ pub fn cli_parts<V: SetupHost>(this: &V, setup: &Setup, cx: &mut Context<V>) -> 
         CliLink::Can(p) => {
             let target = p.clone();
             Parts {
-                state: status(t, t!("cli-only-inside"), Tone::Soft),
+                state: status(
+                    t,
+                    t!(
+                        "cli-only-inside",
+                        path = crate::workbench::tilde(p.parent().unwrap_or(p))
+                    ),
+                    Tone::Soft,
+                ),
                 action: Some(
-                    Button::new(
-                        "link-cli",
-                        t!(
-                            "cli-link-to",
-                            path = crate::workbench::tilde(p.parent().unwrap_or(p))
-                        ),
-                    )
-                    .small()
-                    .glyph(plume_kit::Glyph::Plus)
-                    .disabled(this.state_ref().busy)
-                    .on_click(cx.listener(move |s, _, _, cx| link(s, target.clone(), cx)))
-                    .into_any_element(),
+                    Button::new("link-cli", t!("cli-link"))
+                        .small()
+                        .glyph(plume_kit::Glyph::Plus)
+                        .disabled(this.state_ref().busy)
+                        .on_click(cx.listener(move |s, _, _, cx| link(s, target.clone(), cx)))
+                        .into_any_element(),
                 ),
                 below: None,
             }

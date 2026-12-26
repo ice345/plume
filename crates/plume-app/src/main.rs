@@ -404,20 +404,6 @@ pub(crate) fn key_bindings(
     map.into_iter().map(|((s, k), a)| (s, k, a)).collect()
 }
 
-/// App 圖示（雙羽），畫在介面裡（歡迎設定的左上角）。
-#[cfg(unix)]
-pub(crate) fn brand_icon(size: f32) -> gpui::Img {
-    use std::sync::{Arc, LazyLock};
-    static ICON: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
-        Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            include_bytes!("../../../assets/icon-128.png").to_vec(),
-        ))
-    });
-    use gpui::Styled;
-    gpui::img(ICON.clone()).size(px(size)).flex_none()
-}
-
 /// macOS 的主選單（選單列左邊）：每一項是一個動作，快捷鍵照目前的鍵位自己顯示。
 /// 換語言時重設一次。
 pub(crate) fn app_menus() -> Vec<gpui::Menu> {

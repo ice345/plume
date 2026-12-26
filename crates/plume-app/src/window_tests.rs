@@ -490,6 +490,61 @@ window_test! {
 }
 
 window_test! {
+    /// 視窗不夠寬時打開 diff：先讓出側欄，關掉就回來；⌘\\ 照樣叫得出來。拖側欄的邊調寬窄，記在佈局裡。
+    fn a_diff_makes_room_and_edges_can_be_dragged(cx) {
+        let (mut rig, cx) = open(cx, &[Some("cat > a")]);
+        let id = rig.ids()[0];
+        cx.simulate_resize(gpui::size(px(1360.0), px(860.0)));
+        settle(cx);
+        let shown = |cx: &mut VisualTestContext| rig.wb.read_with(cx, |b, _| b.side_shown());
+        let diff = |cx: &mut VisualTestContext, open: bool| {
+            rig.wb.update(cx, |b, cx| {
+                b.side = Some(Side::Changes);
+                b.changes.session = Some(id);
+                b.changes.open = open.then(|| crate::changes::Open {
+                    session: id,
+                    path: "src/a.rs".into(),
+                    old_path: None,
+                    rows: None,
+                    binary: true,
+                    truncated: false,
+                    error: None,
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        diff(cx, true);
+        assert!(!shown(cx));
+        cx.dispatch_action(ToggleSidebar);
+        assert!(shown(cx), "asked for");
+        diff(cx, false);
+        assert!(shown(cx));
+        diff(cx, true);
+        assert!(!shown(cx), "the next diff makes room again");
+        diff(cx, false);
+        cx.simulate_resize(gpui::size(px(1800.0), px(860.0)));
+        diff(cx, true);
+        assert!(shown(cx), "wide enough for both");
+
+        let from = cx.debug_bounds("edge-side").unwrap().center();
+        let to = from + gpui::point(px(60.0), px(0.0));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(from + gpui::point(px(10.0), px(0.0)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let (w, json) = rig.wb.read_with(cx, |b, _| (b.side_w, b.layout_json()));
+        assert!((w - 344.0).abs() < 1.0, "{w}");
+        rig.wb.update(cx, |b, _| {
+            b.side_w = 284.0;
+            b.apply_layout(&json);
+            assert_eq!(b.side_w, w);
+        });
+    }
+}
+
+window_test! {
     /// 做過的對話列在還沒用過的終端下面：⌘↵ 接最近的一段，換掉那個終端；打過字就不出現。
     fn an_unused_terminal_offers_to_continue_past_work(cx) {
         let (mut rig, cx) = open(cx, &[Some("cat > a"), None]);

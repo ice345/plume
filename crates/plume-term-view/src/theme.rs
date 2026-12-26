@@ -6,8 +6,6 @@ use gpui::{Hsla, Rgba};
 pub struct TerminalTheme {
     pub name: &'static str,
     pub background: Hsla,
-    /// 沒有焦點、只是看著的終端用的底：隔著玻璃的紙。字色在兩種底上都讀得清楚。
-    pub glass: Hsla,
     pub foreground: Hsla,
     pub secondary: Hsla,
     /// 游標與「此刻」：沿用介面的 voice.a 藍。
@@ -80,10 +78,9 @@ impl TerminalTheme {
                 *slot = h(c);
             }
         }
-        self.glass = mix(self.background, self.foreground, 0.05);
         self.secondary = mix(self.foreground, self.background, 0.35);
-        self.diff_add = mix(self.background, self.ansi[2], 0.18);
-        self.diff_del = mix(self.background, self.ansi[1], 0.18);
+        self.diff_add = mix(self.background, self.ansi[2], 0.1);
+        self.diff_del = mix(self.background, self.ansi[1], 0.1);
         self
     }
 
@@ -103,20 +100,19 @@ impl TerminalTheme {
         }
     }
 
-    /// 淺色：底色就是介面的白紙。字是帶藍的墨；十四個顏色在白紙與玻璃上都至少 4.5:1，
+    /// 淺色：底色就是介面的白紙。字是帶藍的墨；十四個顏色在白紙與 diff 的底色上都至少 4.5:1，
     /// 8 號（自動建議、註解常用的淡灰）至少 3:1。
     pub fn plume_light() -> Self {
         let (ink, sub, faint) = (0x1d2c33, 0x4f5f6b, 0x7a899d);
         Self {
             name: "Plume Light",
             background: h(0xffffff),
-            glass: h(0xe9efeb),
             foreground: h(ink),
             secondary: h(sub),
             cursor: h(0x006bca),
             selection: h(0xcfe9f7),
-            diff_add: h(0xdcf3e6),
-            diff_del: h(0xfbe4e8),
+            diff_add: h(0xecf7f1),
+            diff_del: h(0xfcf0f2),
             ansi: [
                 h(ink),
                 h(0xa11a38),
@@ -144,13 +140,12 @@ impl TerminalTheme {
         Self {
             name: "Plume Afternoon",
             background: h(0xfffdf8),
-            glass: h(0xf5eee1),
             foreground: h(ink),
             secondary: h(sub),
             cursor: h(0x2b6a93),
             selection: h(0xdde7ec),
-            diff_add: h(0xe3efd8),
-            diff_del: h(0xf8e2df),
+            diff_add: h(0xeff4e5),
+            diff_del: h(0xfbeeea),
             ansi: [
                 h(ink),
                 h(0xa3333a),
@@ -178,13 +173,12 @@ impl TerminalTheme {
         Self {
             name: "Plume Dark",
             background: h(0x10161f),
-            glass: h(0x1b2635),
             foreground: h(ink),
             secondary: h(sub),
             cursor: h(0x8fcff0),
             selection: h(0x2a4664),
-            diff_add: h(0x16402f),
-            diff_del: h(0x4a2531),
+            diff_add: h(0x142c2a),
+            diff_del: h(0x2f202b),
             ansi: [
                 h(0x2c3c52),
                 h(0xf2899a),
@@ -253,7 +247,7 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-    /// 一般色與亮色在紙上、玻璃後面都看得清楚（4.5:1），8 號淡灰至少 3:1，前景至少 7:1。
+    /// 一般色與亮色在紙上、diff 的底色上都看得清楚（4.5:1），8 號淡灰至少 3:1，前景至少 7:1。
     #[test]
     fn every_theme_is_readable() {
         for t in [
@@ -261,7 +255,7 @@ mod tests {
             TerminalTheme::plume_afternoon(),
             TerminalTheme::plume_dark(),
         ] {
-            for bg in [t.background, t.glass] {
+            for bg in [t.background, t.diff_add, t.diff_del] {
                 assert!(contrast(t.foreground, bg) >= 7.0, "{} 前景", t.name);
                 for i in (1..=6).chain(9..=14) {
                     let r = contrast(t.ansi[i], bg);

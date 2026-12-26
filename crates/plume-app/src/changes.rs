@@ -200,7 +200,7 @@ pub fn render_list(p: &Panel, t: &UiTokens, term: &TerminalTheme, on_open: OnOpe
                             .flex_shrink(1.0)
                             .min_w_0()
                             .overflow_hidden()
-                            .text_ellipsis()
+                            .text_ellipsis_middle()
                             .text_color(color(t.color.ink_soft))
                             .child(dir.to_owned()),
                     )
@@ -279,7 +279,7 @@ pub fn render_diff(o: &Open, t: &UiTokens, term: &TerminalTheme, on_back: OnBack
                 .text_color(color(t.color.ink_body))
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .text_ellipsis()
+                .text_ellipsis_middle()
                 .child(title),
         );
     let note = |text: SharedString| form::note(t, text).pt(px(14.0));
@@ -396,7 +396,7 @@ fn diff_lines(rows: Rc<Vec<Row>>, t: &UiTokens, term: &TerminalTheme) -> impl In
                         .when_some(bg, |d, bg| d.bg(bg))
                         .child(
                             div()
-                                .w(px(3.0))
+                                .w(px(2.0))
                                 .h_full()
                                 .flex_none()
                                 .when_some(bar, |d, c| d.bg(c)),

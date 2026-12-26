@@ -629,6 +629,17 @@ struct SplitDrag {
 
 /// 終端之間的白（也是拖曳的分隔條），與終端的最小寬高。
 const SPLIT: f32 = 12.0;
+
+/// 打開 diff 之後，留給終端的寬不到這麼多就收起側欄（左右兩個終端各約四十欄）。
+const ROOM_FOR_PANES: f32 = 700.0;
+
+/// 可以拖的兩條邊；右欄打開 diff 時記的是另一個寬。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+    Side,
+    Panel,
+    Diff,
+}
 const MIN_PANE_W: f32 = 220.0;
 const MIN_PANE_H: f32 = 120.0;
 
@@ -673,6 +684,14 @@ pub struct Workbench {
     zoomed: bool,
     /// 側欄收起來了。
     side_hidden: bool,
+    /// 打開 diff 而視窗不夠寬：先讓出側欄；關掉 diff 就回來。
+    side_tight: bool,
+    /// 這時候使用者又把側欄叫出來了。
+    side_forced: bool,
+    /// 側欄、右欄（清單、diff）的寬度：拖邊上的線調整。
+    side_w: f32,
+    panel_w: f32,
+    diff_w: f32,
     /// 右鍵選單（開著時）。
     menu: Option<crate::menu::Menu>,
     /// ⌘＋、⌘－ 調了幾點。
@@ -817,6 +836,11 @@ impl Workbench {
             collapsed: Default::default(),
             zoomed: false,
             side_hidden: false,
+            side_tight: false,
+            side_forced: false,
+            side_w: frame::SIDE_W,
+            panel_w: frame::PANEL_W,
+            diff_w: crate::changes::WIDE,
             menu: None,
             font_step: 0.0,
             #[cfg(unix)]
@@ -3869,6 +3893,7 @@ impl Workbench {
             "tabs": tabs,
             "tab": self.tab,
             "side": !self.side_hidden,
+            "widths": [self.side_w, self.panel_w, self.diff_w],
         })
         .to_string()
     }
@@ -3881,6 +3906,11 @@ impl Workbench {
         };
         (self.tabs, self.tab, self.zoomed) = parse_layout(&v);
         self.side_hidden = v["side"].as_bool() == Some(false);
+        for (edge, i) in [(Edge::Side, 0), (Edge::Panel, 1), (Edge::Diff, 2)] {
+            if let Some(w) = v["widths"][i].as_f64() {
+                self.set_edge(edge, w as f32);
+            }
+        }
         self.layout_sent = Some(json.to_string());
     }
 
@@ -3904,6 +3934,80 @@ impl Workbench {
             r.set_layout(json.clone());
             self.layout_sent = Some(json);
         }
+    }
+
+    // ---------- 側欄與右欄的寬 ----------
+
+    fn side_shown(&self) -> bool {
+        !self.side_hidden && !self.side_tight
+    }
+
+    fn diff_open(&self) -> bool {
+        self.side == Some(Side::Changes) && self.changes.open.is_some()
+    }
+
+    /// 打開 diff 時，扣掉兩邊剩下的寬不夠放終端，就先收起側欄。
+    fn make_room(&mut self, width: f32) {
+        let diff = self.diff_open();
+        self.side_forced &= diff;
+        self.side_tight = diff
+            && !self.side_hidden
+            && !self.side_forced
+            && width - self.side_w - self.diff_w < ROOM_FOR_PANES;
+    }
+
+    fn toggle_sidebar(&mut self) {
+        if self.side_tight {
+            self.side_forced = true;
+        } else {
+            self.side_hidden = !self.side_hidden;
+        }
+    }
+
+    fn set_edge(&mut self, edge: Edge, w: f32) {
+        match edge {
+            Edge::Side => self.side_w = w.clamp(220.0, 440.0),
+            Edge::Panel => self.panel_w = w.clamp(300.0, 640.0),
+            Edge::Diff => self.diff_w = w.clamp(380.0, 1400.0),
+        }
+    }
+
+    /// 拖的是右欄時，看現在開著的是清單還是 diff。
+    fn edge_now(&self, edge: Edge) -> Edge {
+        match edge {
+            Edge::Panel if self.diff_open() => Edge::Diff,
+            e => e,
+        }
+    }
+
+    fn reset_edge(&mut self, edge: Edge) {
+        let w = match self.edge_now(edge) {
+            Edge::Side => frame::SIDE_W,
+            Edge::Panel => frame::PANEL_W,
+            Edge::Diff => crate::changes::WIDE,
+        };
+        self.set_edge(self.edge_now(edge), w);
+    }
+
+    fn on_edge_drag(
+        &mut self,
+        ev: &DragMoveEvent<Edge>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let x: f32 = ev.event.position.x.into();
+        let right: f32 = window.viewport_size().width.into();
+        let edge = self.edge_now(*ev.drag(cx));
+        // 右欄畫出來最多是六成：從看得到的寬開始拖，不從記著的寬。
+        let side = if self.side_shown() { self.side_w } else { 0.0 };
+        self.set_edge(
+            edge,
+            match edge {
+                Edge::Side => x,
+                _ => (right - x).min((right - side) * 0.6),
+            },
+        );
+        cx.notify();
     }
 
     /// 拖分隔條：每一層分割都收得到，只有路徑對得上的那一層照游標重新分配。
@@ -4244,16 +4348,11 @@ impl Render for Workbench {
         if self.overlay_open() {
             self.menu = None;
         }
-        // 有焦點的終端是白紙，其他看得見的是玻璃；畫面上只有一個時一定是白紙。
-        let shown = self.visible();
-        for &i in &shown {
-            let glass = shown.len() > 1 && i != self.focused;
-            self.panes[i].update(cx, |v, cx| v.set_glass(glass, cx));
-        }
         self.tidy_tabs(cx);
         self.sync_menubar();
         self.tick(cx);
         self.sync_changes(cx);
+        self.make_room(window.viewport_size().width.into());
         if self.bench.is_some() {
             window.request_animation_frame();
         }
@@ -4284,7 +4383,7 @@ impl Render for Workbench {
             })))
             .on_action(
                 cx.listener(Self::uncovered(|this, _: &ToggleSidebar, _, cx| {
-                    this.side_hidden = !this.side_hidden;
+                    this.toggle_sidebar();
                     cx.notify();
                 })),
             )
@@ -4424,7 +4523,8 @@ impl Render for Workbench {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .children((!self.side_hidden).then(|| self.render_side(cx)))
+                    .on_drag_move(cx.listener(Self::on_edge_drag))
+                    .children(self.side_shown().then(|| self.render_side(cx)))
                     .child(self.render_stage(cx))
                     .children(self.render_panel(window, cx)),
             )
