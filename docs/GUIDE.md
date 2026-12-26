@@ -350,6 +350,23 @@ log 在 `~/Library/Application Support/Plume/plumed.log`；`PLUME_LOG=debug` 看
 `plume help` 列出所有命令，`plume 命令 --help` 看一個命令；`plumed --help` 看常駐程序的用法。
 結束碼：0 成功、1 錯誤、2 用法錯誤、3 plumed 沒有在跑、4 沒有這個會話、124 逾時。
 
+**給腳本接著用**：`plume events` 一行一個事件（JSON：代理狀態、通知、交接、變更、終端開關）；
+`plume capture ID --unwrap` 把自動折行的字接回一行。
+
+**自己的程式也能說它在做什麼**：Plume 聽公開的 Program Status Protocol（OSC 7501），印一行就會出現在側欄，等你時也會通知：
+
+```sh
+printf '\033]7501;state=working:app=deploy:progress=40\033\\'
+printf '\033]7501;state=blocked:kind=question:msg=%s\033\\' "$(printf '要部署到正式環境嗎？' | base64)"
+printf '\033]7501;state=clear\033\\'
+```
+
+沒有代理的終端裡，程式用 OSC 9 或 OSC 777 送的通知也會變成系統通知（Plume 不在前景時）。
+
+**教 Plume 認得別的代理**：在 `~/.config/plume/manifests/` 放一個 `.toml`（格式照
+[claude.toml](../crates/plume-agents/manifests/claude.toml)）：前景程序的名字，加上畫面上哪些字是「等你」「執行中」。
+名稱和內建的一樣就取代它。重新啟動 plumed 之後生效；寫錯的檔案略過，原因在 plumed 的記錄裡。
+
 ## 12. 第三方授權
 
 `plume licenses`（或命令面板的「第三方授權」）列出 Plume 用到的開放原始碼元件與授權全文。

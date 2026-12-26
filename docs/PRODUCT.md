@@ -23,7 +23,7 @@
 
 **借：**
 - Rex 的 **Program Status Protocol（OSC 7501）**：開放的終端協議，程式自己說「工作中、等你、做完、失敗」。Plume 也聽它，
-  任何採用它的程式（不只代理）都會出現在側欄。也聽 OSC 9;4（進度）。
+  任何採用它的程式（不只代理）都會出現在側欄。
 - Rex 的**恢復**：重開機後 Claude Code 回到同一個對話（靠 hook 回報 session）。
 - Rex 的**設定可搜尋**、每一項都有關鍵字；**快速終端**（全域快捷鍵拉下來的終端）。
 - Herdr 的**「做完」與「空閒」分開**：做完了但你還沒看是「做完」（亮），看過了才是「空閒」（暗）。
@@ -203,8 +203,8 @@
 
 - **支援的代理**：1.0 有 Claude Code、Codex、OpenCode、Gemini CLI、GitHub Copilot CLI、Cursor Agent；其他代理照樣能跑，
   只是當一般終端。每一種：偵測（前景程序與畫面規則）+ hook（精確的狀態）+ 技能（教它用 `plume`）。
-- **開放協議**：聽 OSC 7501（Rex 的 Program Status Protocol）與 OSC 9;4（進度）——任何程式自己回報狀態就會出現在側欄，
-  不必 Plume 認得它。
+- **開放協議**：聽 OSC 7501（Program Status Protocol 0.4，也回答終端認得什麼）——任何程式自己回報狀態就會出現在側欄，
+  不必 Plume 認得它。OSC 9、777 的通知轉成系統通知。OSC 9;4（進度）1.0 前補上；它不是狀態，不放在「執行中」裡。
 - **恢復**：plumed 重啟或重開機後，Claude Code 回到同一個對話（hook 回報的 session）；其他代理照恢復規則；
   不能恢復的回到原來的資料夾，標成「待續」，按 Enter 接回。
 - **代理找代理**：代理可以 `plume handoff --to codex --task … --wait`，等另一個代理做完，回報貼回自己的輸入（Herdr 的 `hc run --bg`）。

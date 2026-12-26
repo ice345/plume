@@ -2,7 +2,7 @@
 //!
 //! 狀態有三個來源，按優先級仲裁（[`Arbiter`]）：
 //!
-//! 1. **協議**：程式自己用 OSC 7501（[`protocol`]）或 `plume report` 上報。
+//! 1. **協議**：程式自己用 OSC 7501（[`program`]；早期的寫法是 [`protocol`]）或 `plume report` 上報。
 //! 2. **hook**：`plume integrate claude|codex` 裝好的 hook 每次觸發時執行 `plume hook <代理>`，
 //!    把代理的 hook 載荷轉成上報（[`hooks`]）。
 //! 3. **畫面**：按檢測清單比對畫面上的文字（M3-07）。
@@ -17,6 +17,7 @@ pub mod hooks;
 pub mod integrate;
 pub mod notify;
 pub mod osc;
+pub mod program;
 pub mod protocol;
 pub mod screen;
 
@@ -182,6 +183,9 @@ pub struct Report {
     /// 這則 hook 和「正在等你的請求」的關係。沒有時：狀態說什麼就是什麼，之前的請求都不等了。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
+    /// 這則取代同一個來源之前說的（沒寫的就是沒有），不是補上去。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
 }
 
 /// 一則 hook 和「正在等你的請求」的關係。代理可以同時做好幾件事（子代理、並行的工具呼叫），

@@ -4,7 +4,8 @@
 //! plume ls [--json]
 //! plume spawn [--cwd DIR] [--size 120x40] [--json] [--] [PROGRAM ARGS...]
 //! plume send ID [--enter] [--] TEXT...        # TEXT 為 - 時讀標準輸入
-//! plume capture ID [--all] [--json]           # --all 含 scrollback
+//! plume capture ID [--all|--unwrap] [--json]  # --all 含 scrollback
+//! plume events [--session ID]                 # 一行一個事件（JSON）
 //! plume wait ID [--text TEXT | --until STATE,...] [--timeout SECS] [--json]
 //! plume kill ID
 //! plume resume ID
@@ -36,6 +37,7 @@ const COMMANDS: &[&str] = &[
     "spawn",
     "send",
     "capture",
+    "events",
     "wait",
     "kill",
     "resume",
@@ -65,7 +67,11 @@ plume — 終端工作台
   plume spawn [--cwd DIR] [--size 120x40] [--json] [--] [PROGRAM ARGS...]
                                               開一個會話（不給程式就是登入 shell），印出 ID
   plume send ID [--enter] [--] TEXT...        送輸入（TEXT 為 - 時讀標準輸入；--enter 最後按 Enter）
-  plume capture ID [--all] [--json]           印出畫面文字（--all 含 scrollback）
+  plume capture ID [--all | --unwrap] [--json]
+                                              印出畫面文字（--unwrap 把自動折行的接回一行；
+                                              --all 含回滾，折行的也接回）
+  plume events [--session ID] [--timeout SECS]
+                                              一行一個事件（JSON）：代理狀態、通知、交接、變更、終端開關
   plume wait ID [--text TEXT | --until STATE,...] [--timeout SECS] [--json]
                                               等程式結束（傳回它的結束碼）、等畫面出現 TEXT，
                                               或等代理進入某個狀態（idle working blocked done errored）
@@ -100,7 +106,8 @@ plume — 終端工作台
   plume parallel clean p-N [--force]          拿掉這次的 worktree 與分支（還沒採用、或有終端開在裡面時要 --force；代理還在做事時不行）
   plume broadcast [--to ID,ID|--all] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
                                               廣播（別名 tutti）：同一句話貼給同一個專案裡每個有代理的終端並按
-                                              Enter（--all 連其他專案，--to 只給指名的終端）。先列出收件者與會不會送，確認後才送；不在終端機裡
+                                              Enter（--all 連其他專案，--to 只給指名的終端）。
+                                              先列出收件者與會不會送，確認後才送；不在終端機裡
                                               （代理、腳本）要加 --yes。不送：沒有代理的終端、在等你回答的代理。
                                               每次送出都記進審計日誌（TEXT 為 - 時讀標準輸入）
   plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
@@ -130,7 +137,12 @@ plume — a terminal workbench for coding agents
   plume spawn [--cwd DIR] [--size 120x40] [--json] [--] [PROGRAM ARGS...]
                                               start a session (the login shell if no program) and print its ID
   plume send ID [--enter] [--] TEXT...        send input (TEXT - reads standard input; --enter presses Enter last)
-  plume capture ID [--all] [--json]           print the screen text (--all includes scrollback)
+  plume capture ID [--all | --unwrap] [--json]
+                                              print the screen text (--unwrap joins wrapped lines;
+                                              --all includes scrollback, wrapped lines joined too)
+  plume events [--session ID] [--timeout SECS]
+                                              one event per line (JSON): agent states, notifications,
+                                              handoffs, changes, terminals opening and closing
   plume wait ID [--text TEXT | --until STATE,...] [--timeout SECS] [--json]
                                               wait for the program to exit (returns its exit code), for TEXT to
                                               appear, or for the agent to reach a state (idle working blocked done errored)
@@ -489,6 +501,7 @@ mod unix {
             "spawn" => spawn(args),
             "send" => send(args),
             "capture" => capture(args),
+            "events" => events(args),
             "wait" => wait(args),
             "kill" => kill(args),
             "resume" => resume(args),
@@ -778,7 +791,7 @@ mod unix {
     }
 
     fn capture(args: &[String]) -> Result<i32, Failure> {
-        let p = Parsed::new(args, &[], &["--all", "--json"])?;
+        let p = Parsed::new(args, &[], &["--all", "--unwrap", "--json"])?;
         let id = p.session()?;
         let mut c = connect()?;
         let info = find(&mut c, id)?;
@@ -800,6 +813,8 @@ mod unix {
             let t = e.selection_text()?.unwrap_or_default();
             let _ = e.clear_selection();
             t
+        } else if p.has("--unwrap") {
+            e.visible_text_unwrapped()?
         } else {
             e.plain_text()?
         };
@@ -821,6 +836,56 @@ mod unix {
             println!("{text}");
         }
         Ok(code::OK)
+    }
+
+    /// 一行一個事件（JSON），直到被中斷、plumed 結束，或 `--timeout` 到了。給腳本接著用。
+    fn events(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &["--session", "--timeout"], &[])?;
+        let only = match p.value("--session") {
+            Some(v) => Some(
+                v.parse::<u64>()
+                    .map_err(|_| usage(t!("cli-id-number", id = v)))?,
+            ),
+            None => None,
+        };
+        let deadline = match p.value("--timeout") {
+            Some(v) => Some(
+                Instant::now()
+                    + Duration::from_secs_f64(
+                        v.parse::<f64>()
+                            .ok()
+                            .filter(|s| (0.0..1e9).contains(s))
+                            .ok_or_else(|| usage(t!("cli-bad-timeout", v = v)))?,
+                    ),
+            ),
+            None => None,
+        };
+        let mut c = connect()?;
+        c.set_read_timeout(Some(Duration::from_millis(200)))?;
+        let mut out = std::io::stdout();
+        loop {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Ok(code::OK);
+            }
+            let event = match c.recv() {
+                Ok(Envelope::Control(b)) => match serde_json::from_slice(&b) {
+                    Ok(ServerMessage::Event { event }) => event,
+                    _ => continue,
+                },
+                Ok(_) => continue,
+                Err(e) if is_timeout(&e) => continue,
+                // plumed 結束了：沒有更多事件。
+                Err(_) => return Ok(code::OK),
+            };
+            let line = serde_json::to_value(&event).map_err(anyhow::Error::from)?;
+            if only.is_some_and(|id| line["session"].as_u64() != Some(id)) {
+                continue;
+            }
+            // 讀的那一端走了（`| head -1`）：正常結束。
+            if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+                return Ok(code::OK);
+            }
+        }
     }
 
     fn wait(args: &[String]) -> Result<i32, Failure> {
@@ -1070,6 +1135,7 @@ mod unix {
         parse_with("--step", &|v| v == "ok" || v == "failed")?;
         let text = |flag: &str| p.value(flag).map(str::to_owned);
         let report = Report {
+            replace: false,
             state: p.value("--state").and_then(AgentState::parse),
             reason: p.value("--reason").and_then(BlockReason::parse),
             detail: text("--detail"),

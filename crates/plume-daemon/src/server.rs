@@ -91,6 +91,7 @@ pub struct Daemon {
     save_every: Duration,
     record: Option<PathBuf>,
     agent_commands: HashMap<String, String>,
+    manifests: Option<PathBuf>,
     stall: Duration,
     /// 測試用：資料庫的頁數上限（模擬磁碟滿）。
     store_pages: Option<u32>,
@@ -221,6 +222,8 @@ struct Agent {
     last_message: Option<String>,
     /// 使用者打到一半的字（遮過的）。
     draft: crate::draft::Draft,
+    /// 上一則程式自己送的通知，與送的時刻。
+    notified: Option<(u64, plume_agents::osc::Notification)>,
 }
 
 /// 重新開始一個會話需要的東西。
@@ -954,6 +957,35 @@ impl State {
             .collect()
     }
 
+    /// 終端裡的程式要通知使用者（OSC 9、777）。
+    fn notified(&self, id: u64, note: plume_agents::osc::Notification) {
+        let Ok(e) = self.entry(id) else { return };
+        {
+            let mut a = e.agent.lock().unwrap();
+            // Claude Code、Codex 自己也會送：hook 說的已經通知過了。
+            if matches!(
+                a.arbiter.status().source,
+                Some(Source::Hook | Source::Protocol)
+            ) {
+                return;
+            }
+            // 輸出不可信：一秒最多一則，剛送過一樣的不再送。
+            let now = now_ms();
+            if a.notified.as_ref().is_some_and(|(at, last)| {
+                let since = now.saturating_sub(*at);
+                since < 1_000 || (since < 10_000 && *last == note)
+            }) {
+                return;
+            }
+            a.notified = Some((now, note.clone()));
+        }
+        let _ = self.events.send(Event::Notified {
+            session: id,
+            title: note.title,
+            body: note.body,
+        });
+    }
+
     /// 套用一則代理狀態的上報。
     fn report(self: &Arc<Self>, id: u64, source: Source, report: &Report) -> Result<()> {
         let e = self.entry(id)?;
@@ -1613,6 +1645,7 @@ impl State {
                 SessionEvent::Report { session, report } => {
                     let _ = self.report(session.0, Source::Protocol, &report);
                 }
+                SessionEvent::Notified { session, note } => self.notified(session.0, note),
                 SessionEvent::Quiet { session } => {
                     if let Ok(e) = self.entry(session.0) {
                         e.git.lock().unwrap().dirty = true;
@@ -1716,6 +1749,7 @@ impl Daemon {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             agent_commands: HashMap::new(),
+            manifests: None,
             stall: STALL,
             store_pages: None,
             follow_language: false,
@@ -1741,6 +1775,12 @@ impl Daemon {
     /// 接回或交接給新的某個代理時改用這個執行檔（測試用：不要真的執行代理）。
     pub fn agent_command(mut self, agent: &str, program: &str) -> Self {
         self.agent_commands.insert(agent.into(), program.into());
+        self
+    }
+
+    /// 使用者自己寫的檢測清單放在哪裡（`~/.config/plume/manifests`）。
+    pub fn manifests(mut self, dir: Option<PathBuf>) -> Self {
+        self.manifests = dir;
         self
     }
 
@@ -1802,6 +1842,14 @@ impl Daemon {
                 Some((w, layout))
             })
             .unwrap_or((0, None));
+        let mut detector = Detector::builtin();
+        if let Some(dir) = &self.manifests {
+            let errors;
+            (detector, errors) = detector.with_user_manifests(dir);
+            for (f, e) in errors {
+                log::warn!("檢測清單 {} 不能用：{e}", f.display());
+            }
+        }
         let state = Arc::new(State {
             follow_language: self.follow_language,
             shutdown: Notify::new(),
@@ -1819,7 +1867,7 @@ impl Daemon {
             stopping: AtomicBool::new(false),
             socket: self.path.clone(),
             request_ids: AtomicU64::new(1),
-            detector: Detector::builtin(),
+            detector,
             record: self.record.clone(),
             agent_commands: self.agent_commands.clone(),
             stall: self.stall,

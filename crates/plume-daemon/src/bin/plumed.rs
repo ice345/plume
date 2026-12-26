@@ -97,7 +97,7 @@ mod unix {
         }
         let path = plume_ipc::socket_path();
         let daemon = match Daemon::bind(&path) {
-            Ok(d) => d.follow_language(),
+            Ok(d) => d.follow_language().manifests(plume_config::manifests_dir()),
             Err(BindError::AlreadyRunning(p)) => {
                 log::info!("plumed 已經在跑（{}），這個程序結束", p.display());
                 return 0;

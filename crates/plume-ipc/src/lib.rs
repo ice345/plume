@@ -563,6 +563,13 @@ pub enum Event {
     SessionClosed {
         session: u64,
     },
+    /// 終端裡的程式用終端序列（OSC 9、777）送的通知。有代理在說話的終端不送這個（代理的狀態自己會通知）。
+    Notified {
+        session: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        body: String,
+    },
     /// 代理狀態變了（仲裁後）。
     Agent {
         session: u64,

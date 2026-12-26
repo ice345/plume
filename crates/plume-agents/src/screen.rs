@@ -4,6 +4,8 @@
 //! 否則看終端前景的程序名；都不知道時，畫面要符合清單的 `signature` 才用。
 //! 規則由上往下比對，第一條符合的就是答案；只看畫面最後 `tail` 行。
 
+use std::path::{Path, PathBuf};
+
 use regex::Regex;
 use serde::Deserialize;
 
@@ -180,7 +182,6 @@ fn asks_command(dialog: &str, lines: &[&str], want: &str) -> bool {
 /// 對話框上的一行是不是這個檔案。寫的是相對路徑：接在代理的工作目錄後面要剛好是它；
 /// 有寫資料夾時，是它的結尾也可以（代理換過工作目錄）。
 fn same_file(line: &str, path: &str, cwd: Option<&str>) -> bool {
-    use std::path::Path;
     if line.is_empty() || line.chars().any(is_border) {
         return false;
     }
@@ -405,6 +406,33 @@ impl Detector {
         }
     }
 
+    /// 加上使用者自己寫的清單（`*.toml`，照檔名排序）：同名的取代內建的，其他的排在內建的後面。
+    /// 寫錯的不用，回傳（檔案, 原因）。資料夾不存在就是沒有。
+    pub fn with_user_manifests(mut self, dir: &Path) -> (Self, Vec<(PathBuf, String)>) {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+            .collect();
+        files.sort();
+        let mut errors = Vec::new();
+        for f in files {
+            let parsed = std::fs::read_to_string(&f)
+                .map_err(|e| e.to_string())
+                .and_then(|text| Manifest::parse(&text));
+            match parsed {
+                Ok(m) => match self.manifests.iter_mut().find(|old| old.name == m.name) {
+                    Some(old) => *old = m,
+                    None => self.manifests.push(m),
+                },
+                Err(e) => errors.push((f, e)),
+            }
+        }
+        (self, errors)
+    }
+
     pub fn manifest(&self, name: &str) -> Option<&Manifest> {
         self.manifests.iter().find(|m| m.name == name)
     }
@@ -456,6 +484,32 @@ impl Detector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_manifests_add_agents_and_replace_builtin_ones() {
+        let dir = std::env::temp_dir().join(format!("plume-manifests-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+        write(
+            "aider.toml",
+            "name = \"aider\"\nprocesses = [\"aider\"]\n[[rules]]\nstate = \"blocked\"\nreason = \"question\"\nany = ['\\(Y\\)es']\n",
+        );
+        write(
+            "codex.toml",
+            "name = \"codex\"\nprocesses = [\"my-codex\"]\n",
+        );
+        write("broken.toml", "name = 3");
+        write("notes.txt", "not a manifest");
+        let (d, errors) = Detector::builtin().with_user_manifests(&dir);
+        assert_eq!(d.manifest("aider").unwrap().processes, ["aider"]);
+        assert_eq!(d.manifest("codex").unwrap().processes, ["my-codex"]);
+        assert!(d.manifest("claude").is_some());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].0.ends_with("broken.toml"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (d, errors) = Detector::builtin().with_user_manifests(&dir);
+        assert!(errors.is_empty() && d.manifest("codex").is_some());
+    }
 
     #[test]
     fn builtin_manifests_compile() {

@@ -110,9 +110,24 @@ impl Arbiter {
     pub fn apply(&mut self, source: Source, r: &Report, now: u64, ids: &AtomicU64) -> bool {
         let before = self.status.clone();
         if r.ended {
-            self.forget_agent();
+            // 協議說的作廢了，hook 還在說話：代理沒有走。
+            if source == Source::Protocol && self.slots[Source::Hook.index()].is_some() {
+                self.slots[Source::Protocol.index()] = None;
+            } else {
+                self.forget_agent();
+            }
         }
         let st = &mut self.status;
+        if r.replace {
+            st.activity = None;
+            st.plan = None;
+            // 狀態一樣、內容不一樣，也是新的一則。
+            if let Some(s) = &mut self.slots[source.index()]
+                && (Some(s.state), s.reason, &s.detail) != (r.state, r.reason, &r.detail)
+            {
+                s.detail = r.detail.clone();
+            }
+        }
         if let Some(a) = &r.agent {
             st.agent = Some(a.clone());
         }

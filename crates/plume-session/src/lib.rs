@@ -24,7 +24,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use plume_agents::osc::{OSC_PLUME, Osc, Sniffer};
+use plume_agents::osc::{self, Notification, Osc, Sniffer};
+use plume_agents::program::{self, Board, Heard};
 use plume_proto::{
     ClientMessage, FramePayload, GridSize, Outbox, OutboxStats, Sequencer, SessionId, codec,
 };
@@ -211,6 +212,11 @@ pub enum SessionEvent {
     Report {
         session: SessionId,
         report: Box<plume_agents::Report>,
+    },
+    /// 程式用終端序列（OSC 9、777）送的通知。
+    Notified {
+        session: SessionId,
+        note: Notification,
     },
     Exited {
         session: SessionId,
@@ -504,6 +510,8 @@ struct Run {
     events: Option<async_channel::Sender<SessionEvent>>,
     sniffer: Sniffer,
     oscs: Vec<Osc>,
+    /// 程式自己報過的狀態（OSC 7501）。
+    board: Board,
     /// 上次查前景程序的時刻。
     foreground_checked: Option<Instant>,
 }
@@ -579,15 +587,10 @@ impl Run {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Pty(bytes) => {
-                if let Some(ev) = &self.events {
+                if self.events.is_some() {
                     self.sniffer.feed(&bytes, &mut self.oscs);
-                    for o in self.oscs.drain(..) {
-                        if o.code == OSC_PLUME {
-                            let _ = ev.try_send(SessionEvent::Report {
-                                session: self.id,
-                                report: Box::new(plume_agents::protocol::parse(&o.data)),
-                            });
-                        }
+                    for o in std::mem::take(&mut self.oscs) {
+                        self.heard(&o);
                     }
                 }
                 self.engine.feed(&bytes);
@@ -683,6 +686,7 @@ impl Run {
                 }
                 self.pty = Some(pty);
                 self.sniffer = Sniffer::default();
+                self.board = Board::default();
                 self.closed = false;
                 self.pending = false;
                 self.exit_reported = false;
@@ -725,6 +729,41 @@ impl Run {
                 let text = self.engine.plain_text().ok().map(|t| (t, self.seq.last()));
                 let _ = reply.try_send(text);
             }
+        }
+    }
+
+    /// 程式用終端序列告訴我們的事：狀態、通知、殼層回到提示列。
+    fn heard(&mut self, o: &Osc) {
+        let Some(ev) = &self.events else { return };
+        let report = match o.code {
+            osc::OSC_PLUME => match self.board.hear(&o.data) {
+                Heard::Report(r) => Some(*r),
+                Heard::Query => {
+                    // 排在引擎的回答（DA 之類）前面：程式常把它當成「問完了」的記號。
+                    if let Some(p) = self.pty.as_mut() {
+                        let _ = p.write_all(program::CAPABILITIES.as_bytes());
+                    }
+                    None
+                }
+                Heard::Nothing => None,
+            },
+            osc::OSC_SHELL if o.data.starts_with(b"A") => self.board.settle(),
+            osc::RIS => self.board.wipe(),
+            _ => {
+                if let Some(note) = o.notification() {
+                    let _ = ev.try_send(SessionEvent::Notified {
+                        session: self.id,
+                        note,
+                    });
+                }
+                None
+            }
+        };
+        if let Some(r) = report {
+            let _ = ev.try_send(SessionEvent::Report {
+                session: self.id,
+                report: Box::new(r),
+            });
         }
     }
 
@@ -832,6 +871,7 @@ fn run(
         events: events.cloned(),
         sniffer: Sniffer::default(),
         oscs: Vec::new(),
+        board: Board::default(),
         foreground_checked: None,
     };
     let mut had_client = false;

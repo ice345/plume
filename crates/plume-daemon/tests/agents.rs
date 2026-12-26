@@ -126,6 +126,30 @@ fn osc_hooks_seen_and_exit() {
     }
     assert_eq!(read().trim(), format!("{a} {}", path.display()));
 
+    // 公開標準的寫法（`:` 隔開）：先問終端認得什麼，拿到回答；回到提示列時「等你」作廢。
+    // 沒有代理在說話的終端，程式的通知（OSC 9）轉給客戶端。
+    let answer = path.with_file_name("answer.txt");
+    let script = format!(
+        "stty raw -echo; printf '\\033]7501;?\\033\\\\'; head -c 40 > '{}'; \
+         printf '\\033]9;build finished\\007'; \
+         printf '\\033]7501;state=blocked:kind=auth:app=deploy:msg=bG9nIGlu\\033\\\\'; sleep 1; \
+         printf '\\033]133;A\\007'; sleep 30",
+        answer.display()
+    );
+    let p = spawn(&mut c, "/bin/sh", &["-c", &script], &[]);
+    let st = wait_agent(&mut c, p, "blocked", |s| s.state == AgentState::Blocked);
+    assert_eq!(st.request.as_deref(), Some("q-1"));
+    assert_eq!(st.reason, Some(BlockReason::Login));
+    assert_eq!(st.agent.as_deref(), Some("deploy"));
+    assert_eq!(st.detail.as_deref(), Some("log in"));
+    assert_eq!(
+        std::fs::read_to_string(&answer).unwrap(),
+        plume_agents::program::CAPABILITIES[..40]
+    );
+    wait_agent(&mut c, p, "gone at the prompt", |s| {
+        s.state == AgentState::Unknown && s.agent.is_none()
+    });
+
     // hook 上報：等你有編號；同一個請求再報一次編號不變；完成 → 看過 → 空閒。
     let b = spawn(&mut c, "/bin/sh", &["-c", "sleep 30"], &[]);
     let blocked = Report {
@@ -137,7 +161,7 @@ fn osc_hooks_seen_and_exit() {
     };
     report(&mut c, b, Source::Hook, blocked.clone()).unwrap();
     let st = wait_agent(&mut c, b, "blocked", |s| s.state == AgentState::Blocked);
-    assert_eq!(st.request.as_deref(), Some("q-1"));
+    assert_eq!(st.request.as_deref(), Some("q-2"));
     assert_eq!(st.detail.as_deref(), Some("Bash · rm -rf build"));
     report(&mut c, b, Source::Hook, Report::state(AgentState::Done)).unwrap();
     wait_agent(&mut c, b, "done", |s| {

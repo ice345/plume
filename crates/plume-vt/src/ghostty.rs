@@ -437,6 +437,17 @@ impl GhosttyEngine {
         Ok(())
     }
 
+    /// 現在畫面上的字，自動折行的接回同一行（`plain_text` 是一列一行）。會動到選取。
+    pub fn visible_text_unwrapped(&mut self) -> Result<String> {
+        let (top, bottom) = (0, self.size.rows.saturating_sub(1));
+        let (from, to) = (self.screen_row(top), self.screen_row(bottom));
+        let last = self.size.cols.saturating_sub(1);
+        self.select((0, from), (last, to), SelectUnit::Cell, false)?;
+        let text = self.selection_text()?.unwrap_or_default();
+        self.clear_selection()?;
+        Ok(text)
+    }
+
     pub fn select_all(&mut self) -> Result<()> {
         let t = &self.term;
         let all = gh(t.select_all())?;

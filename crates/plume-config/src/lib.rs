@@ -259,6 +259,11 @@ pub fn path() -> Option<PathBuf> {
         .map(|d| d.join("plume").join("config.toml"))
 }
 
+/// 使用者自己寫的代理檢測清單放在哪裡（設定檔旁邊的 `manifests`）。
+pub fn manifests_dir() -> Option<PathBuf> {
+    path().map(|p| p.with_file_name("manifests"))
+}
+
 /// 照 `PLUME_LANG`、設定檔、系統決定介面語言並換上；回傳換上的語言。
 pub fn apply_language() -> Lang {
     let l = plume_i18n::resolve(load().config.ui.language);

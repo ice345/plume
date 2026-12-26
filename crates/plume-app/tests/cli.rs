@@ -86,6 +86,31 @@ fn every_command_against_a_live_daemon() {
         .collect();
     assert!(lines.contains(&"got:banana"), "{lines:?}");
 
+    // 60 欄放不下的一行：照畫面是兩列，--unwrap 接回一行。事件一行一個 JSON，讀完一個就走。
+    let watcher = Command::new("/bin/sh")
+        .args(["-c", "\"$0\" events --session 2 --timeout 10 | head -1"])
+        .arg(env!("CARGO_BIN_EXE_plume"))
+        .env("PLUME_SOCKET", &socket)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let long = "x".repeat(80);
+    let script = format!("echo {long}; printf '\\033]9;all green\\007'; sleep 0.3");
+    let o = run(&["spawn", "--size", "60x10", "--", "/bin/sh", "-c", &script]);
+    let wide = stdout(&o);
+    assert_eq!(wide, "2");
+    assert_eq!(code(&run(&["wait", &wide, "--timeout", "10"])), 0);
+    assert_eq!(
+        stdout(&run(&["capture", &wide])),
+        format!("{}\n{}", &long[..60], &long[60..])
+    );
+    assert_eq!(stdout(&run(&["capture", &wide, "--unwrap"])), long);
+    let first = watcher.wait_with_output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(v["session"], 2, "{v}");
+    assert_eq!(code(&run(&["kill", &wide])), 0);
+
     // 用法錯誤 2、沒有會話 4、逾時 124、被結束的程式 128 + 訊號。
     assert_eq!(code(&run(&["send"])), 2);
     assert_eq!(code(&run(&["spawn", "--size", "0x5"])), 2);

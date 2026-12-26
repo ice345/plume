@@ -14,6 +14,60 @@ pub const OSC_PLUME: u32 = 7501;
 pub const OSC_NOTIFY_ITERM: u32 = 9;
 /// urxvt / Ghostty 的通知（`777;notify;標題;內文`）。
 pub const OSC_NOTIFY_URXVT: u32 = 777;
+
+/// 程式用終端序列送的通知。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notification {
+    pub title: Option<String>,
+    pub body: String,
+}
+
+/// 通知的文字最多幾個字。
+const MAX_NOTIFICATION: usize = 300;
+
+impl Osc {
+    /// `9;訊息` 或 `777;notify;標題;內文`。`9;4;…` 是進度、`9;9;…` 之類是 ConEmu 的其他命令，不是通知。
+    pub fn notification(&self) -> Option<Notification> {
+        let data = String::from_utf8_lossy(&self.data);
+        let clean = |s: &str| {
+            let s: String = s
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(MAX_NOTIFICATION)
+                .collect();
+            s.trim().to_owned()
+        };
+        let (title, body) = match self.code {
+            OSC_NOTIFY_ITERM => {
+                let command = data
+                    .split_once(';')
+                    .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+                if command {
+                    return None;
+                }
+                (String::new(), clean(&data))
+            }
+            OSC_NOTIFY_URXVT => {
+                let rest = data.strip_prefix("notify;")?;
+                let (title, body) = rest.split_once(';').unwrap_or(("", rest));
+                (clean(title), clean(body))
+            }
+            _ => return None,
+        };
+        let title = (!title.is_empty()).then_some(title);
+        match (title, body.is_empty()) {
+            (None, true) => None,
+            // 只有標題：標題就是內容。
+            (Some(t), true) => Some(Notification {
+                title: None,
+                body: t,
+            }),
+            (title, false) => Some(Notification { title, body }),
+        }
+    }
+}
+/// 終端重設（RIS，`ESC c`）：不是 OSC，借用同一條路告訴會話。
+pub const RIS: u32 = u32::MAX;
 /// 殼層整合的提示與命令標記（`133;A` … `133;D;結束碼`）。
 pub const OSC_SHELL: u32 = 133;
 
@@ -121,6 +175,13 @@ impl Sniffer {
                             St::Code
                         }
                         ESC => St::Esc,
+                        b'c' => {
+                            out.push(Osc {
+                                code: RIS,
+                                data: Vec::new(),
+                            });
+                            St::Ground
+                        }
                         _ => St::Ground,
                     };
                 }
@@ -274,6 +335,29 @@ mod tests {
         );
         assert!(sniff(&[b"\x1b]7501;state=idle\x18\x07"]).is_empty());
         assert_eq!(sniff(&[b"\x1b]7501\x07"]), vec![osc(7501, "")]);
+    }
+
+    #[test]
+    fn notifications_from_programs() {
+        let n = |code, data| osc(code, data).notification();
+        let note = |title: Option<&str>, body: &str| {
+            Some(Notification {
+                title: title.map(Into::into),
+                body: body.into(),
+            })
+        };
+        assert_eq!(n(9, "build finished"), note(None, "build finished"));
+        assert_eq!(n(9, "4;1;50"), None, "進度");
+        assert_eq!(n(9, "3 tests; 1 failed"), note(None, "3 tests; 1 failed"));
+        assert_eq!(n(777, "notify;make;done\x01"), note(Some("make"), "done"));
+        assert_eq!(n(777, "notify;only a title;"), note(None, "only a title"));
+        assert_eq!(n(777, "precmd"), None);
+        assert_eq!(n(9, ""), None);
+    }
+
+    #[test]
+    fn a_reset_is_noticed() {
+        assert_eq!(sniff(&[b"a\x1bcb"]), vec![osc(RIS, "")]);
     }
 
     #[test]

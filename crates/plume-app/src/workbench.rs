@@ -2372,6 +2372,27 @@ impl Workbench {
                     }
                     continue;
                 }
+                if let plume_ipc::Event::Notified {
+                    session,
+                    title,
+                    body,
+                } = ev
+                {
+                    let alive = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                        let place = wb.pane_of(session, cx).map(|i| wb.pane_label(i, cx));
+                        let n = plume_agents::notify::Notice {
+                            title: title.or(place).unwrap_or_else(|| "Plume".into()),
+                            body,
+                            urgent: false,
+                            session,
+                        };
+                        crate::notify::post(wb.notify_mode, &n, !window.is_window_active());
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 if let plume_ipc::Event::Storage { problem } = ev {
                     let alive = this.update(cx, |wb: &mut Workbench, cx| {
                         wb.storage = problem.map(Into::into);
