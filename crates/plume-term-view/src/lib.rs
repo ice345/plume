@@ -1210,7 +1210,7 @@ impl TerminalView {
             // Enter 與 ↑ 往舊的（往上），↓ 往新的。
             FieldEvent::Confirm | FieldEvent::Up => engine.find_step(true),
             FieldEvent::Down => engine.find_step(false),
-            FieldEvent::Cancel => return,
+            FieldEvent::Cancel | FieldEvent::Next | FieldEvent::Previous => return,
         };
         if let Ok(s) = status {
             bar.status = s;

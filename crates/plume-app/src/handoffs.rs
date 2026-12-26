@@ -176,8 +176,10 @@ impl Sheet {
         let subs = vec![
             cx.subscribe_in(&task, window, |this, _, ev: &FieldEvent, window, cx| {
                 match ev {
-                    // 任務欄按 Enter 到驗收欄。
-                    FieldEvent::Confirm => window.focus(&this.accept.focus_handle(cx), cx),
+                    // 任務欄按 Enter、Tab 到驗收欄。
+                    FieldEvent::Confirm | FieldEvent::Next | FieldEvent::Previous => {
+                        window.focus(&this.accept.focus_handle(cx), cx)
+                    }
                     FieldEvent::Cancel => cx.emit(SheetEvent::Dismiss),
                     FieldEvent::Changed(_) => this.stale(cx),
                     _ => {}
@@ -186,8 +188,11 @@ impl Sheet {
             cx.subscribe_in(
                 &accept,
                 window,
-                |this, _, ev: &FieldEvent, _, cx| match ev {
+                |this, _, ev: &FieldEvent, window, cx| match ev {
                     FieldEvent::Confirm => this.send(cx),
+                    FieldEvent::Next | FieldEvent::Previous => {
+                        window.focus(&this.task.focus_handle(cx), cx)
+                    }
                     FieldEvent::Cancel => cx.emit(SheetEvent::Dismiss),
                     FieldEvent::Changed(_) => this.stale(cx),
                     _ => {}

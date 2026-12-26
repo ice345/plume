@@ -50,6 +50,8 @@ plume --bench 10 --daemon      同上，但會話經過 plumed（不加時量測
 `plume` 找不到 daemon 時會自己啟動同一個目錄裡的 `plumed`。socket 在 `~/Library/Application Support/Plume/plumed.sock`
 （目錄 0700、socket 0600），`PLUME_SOCKET` 可以改；`PLUME_DAEMON=0` 讓 GUI 不用 daemon。
 
+更新之後，`plume daemon` 看在跑的是哪一版，`plume daemon upgrade`（或視窗底部的「換成新版」）換成新的 plumed，終端裡的程式不會停。
+
 想在登入時就啟動 plumed（當掉時 launchd 會重新啟動它）：`plumed launchagent install`，移除用 `plumed launchagent uninstall`。
 
 命令列給代理與腳本用（`plume help` 看全部）：
@@ -137,7 +139,7 @@ plumed 對不上就什麼都不記。2026-12-17 以前裝過的，重新執行 `
 `PLUME_RECORD=<目錄> plumed` 會在 hook 改變狀態時錄下當時的畫面，標註成黃金測試的樣本（放進 `manifests/samples/<代理>/`，
 `cargo test -p plume-agents --test golden -- --nocapture` 印出精確率與召回率）。樣本就是你的畫面，分享前自己看過。
 
-終端、回滾與佈局存在 socket 旁的 `plume.db`（SQLite，0600）。plumed 重啟後終端依原來的順序回來：上次還在跑的標為「待續」，
+終端、回滾與佈局存在 socket 旁的 `plume.db`（SQLite，0600）。plumed 結束再啟動（不是換版）後終端依原來的順序回來：上次還在跑的標為「待續」，
 在面板按 Enter（或 `plume resume`）重新開始，新的輸出接在原來的回滾後面。
 資料庫寫不進去（磁碟滿、沒有權限）時 plumed 照常跑，視窗底部與 `plume ls` 會說明原因；plumed 重啟後會少掉最近的內容。
 GUI 開著時 plumed 結束或重啟，GUI 會自己重新連上、接回終端；啟動時連不上 plumed 則終端改在 GUI 裡跑（關掉就結束），視窗底部會說原因。

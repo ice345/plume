@@ -207,7 +207,7 @@ plume approve q-3     # 或 plume deny q-3
 
 - **交給**：開著的某個終端裡的代理（在別的工作區的會寫出是哪個），或在這個資料夾開一個新的 Claude Code / Codex
   （這台電腦上沒裝的標「沒裝」，選了送不出去）。
-- **任務**與**驗收**：要它做什麼、怎樣算做完。
+- **任務**與**驗收**：要它做什麼、怎樣算做完。Tab 在兩欄之間換。
 - **帶上**：變更（不帶、檔案清單、完整 diff）與交出者最後的回覆。
 - **權限**：預設「唯讀」；要它動手改才選「可以修改檔案」。下面寫著唯讀實際上靠什麼：新的 Codex 跑在唯讀沙盒，
   新的 Claude Code 啟動時關掉編輯工具；**開著的終端只是在交接裡寫明不要改**，它自己的權限 Plume 改不了。
@@ -348,7 +348,7 @@ color1 = "#f38ba8"      # color0–color15：ANSI 16 色
 | Codex 裡執行的 `plume`（例如不給 ID 的 `plume cue`）說「認不出這是哪個終端」 | Codex 在共用的背景服務裡跑命令，同一個資料夾裡又有不只一個 Codex 時分不出是哪個：指名終端 ID（`plume ls` 看）。 |
 | 從 Finder 開 Plume，終端裡中文亂碼 | 這個版本已經修正（沒有 LANG 時照系統語言補上 UTF-8）；若仍有問題，在 shell 設定裡設 `LANG`。 |
 
-log 在 `~/Library/Application Support/Plume/plumed.log`；`PLUME_LOG=debug` 看更多。
+log 在 `~/Library/Application Support/Plume/`：plumed 的是 `plumed.log`，從 Finder 開的 Plume 的是 `plume.log`（當掉的原因也在裡面；設定「進階」可以在 Finder 顯示）。超過 5 MB 就換新的，舊的留一份 `.1`。`PLUME_LOG=debug` 看更多。
 
 ## 11. 命令列
 

@@ -334,6 +334,28 @@ window_test! {
 }
 
 window_test! {
+    /// 交接單裡 Tab 在「任務」與「完成的樣子」之間來回，不會跑到後面的終端。
+    fn tab_moves_between_the_fields_of_a_sheet(cx) {
+        let (mut rig, cx) = open(cx, &[Some("cat > a"), Some("cat > b")]);
+        let ids = rig.ids();
+        rig.agent(cx, ids[0], "claude", AgentState::Idle);
+        press(cx, "cmd-shift-h");
+        cx.simulate_input("review");
+        press(cx, "tab");
+        cx.simulate_input("tests pass");
+        press(cx, "shift-tab");
+        cx.simulate_input(" this");
+        press(cx, "cmd-enter");
+        settle(cx);
+        rig.wb.read_with(cx, |b, _| {
+            let h = b.handoffs.values().next().expect("sent");
+            assert_eq!((h.task.as_str(), h.acceptance.as_str()), ("review this", "tests pass"));
+        });
+        assert_eq!(got("a"), "");
+    }
+}
+
+window_test! {
     /// 交接單裡的 ⌘↵ 是「送出」，不是「前往等你的終端」；送出後鍵盤回到終端。
     fn cmd_enter_in_a_sheet_sends_it(cx) {
         let (mut rig, cx) = open(cx, &[Some("cat > a"), Some("cat > b"), Some("cat > c")]);

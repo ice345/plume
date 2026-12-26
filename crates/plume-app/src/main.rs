@@ -212,6 +212,18 @@ fn fatal(why: &str) -> ! {
     std::process::exit(1)
 }
 
+/// 視窗的 log：從 Finder 開的時候 stderr 沒有去處，接到這裡（見 [`plume_ipc::logfile`]）。
+#[cfg(unix)]
+pub(crate) fn log_path() -> std::path::PathBuf {
+    plume_ipc::sibling(&plume_ipc::socket_path(), "plume.log")
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// 把 GPUI 的警告與錯誤印到 stderr（`PLUME_LOG=debug` 看更多）。
 struct StderrLog(log::LevelFilter);
 
@@ -221,7 +233,13 @@ impl log::Log for StderrLog {
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
-            eprintln!("[{} {}] {}", r.level(), r.target(), r.args());
+            eprintln!(
+                "{} [{} {}] {}",
+                unix_secs(),
+                r.level(),
+                r.target(),
+                r.args()
+            );
         }
     }
     fn flush(&self) {}
@@ -557,6 +575,10 @@ fn main() {
     let shown = lang::apply(language);
     #[cfg(target_os = "macos")]
     lang::prefer_glyphs(shown);
+    #[cfg(unix)]
+    if plume_ipc::logfile::stderr_to_file(&log_path()).unwrap_or(false) {
+        eprintln!("{} plume {}", unix_secs(), env!("CARGO_PKG_VERSION"));
+    }
     // 主執行緒在 macOS 的回呼裡 panic 時無法 unwind，程序直接中止，預設也不印 backtrace：
     // 一律印出來，才查得到是哪裡。
     let default_hook = std::panic::take_hook();

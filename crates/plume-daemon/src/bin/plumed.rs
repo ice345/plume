@@ -109,6 +109,7 @@ mod unix {
             );
         }
         let path = plume_ipc::socket_path();
+        plume_ipc::logfile::trim_stderr(&plume_ipc::sibling(&path, "plumed.log"));
         let bound = match handover {
             Some(fd) => Daemon::take_over(fd).map_err(BindError::from),
             None => Daemon::bind(&path),

@@ -3968,6 +3968,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "libc",
+ "log",
  "plume-agents",
  "plume-git",
  "plume-handoff",

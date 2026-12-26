@@ -36,7 +36,9 @@ actions!(
         Confirm,
         Cancel,
         Up,
-        Down
+        Down,
+        Next,
+        Previous
     ]
 );
 
@@ -62,6 +64,8 @@ pub const KEYS: &[(&str, &str)] = &[
     ("escape", "field::Cancel"),
     ("up", "field::Up"),
     ("down", "field::Down"),
+    ("tab", "field::Next"),
+    ("shift-tab", "field::Previous"),
 ];
 
 /// 給使用的人的事件。
@@ -72,6 +76,9 @@ pub enum FieldEvent {
     Cancel,
     Up,
     Down,
+    /// Tab、⇧Tab：一張單子裡有好幾欄時換到下一欄、上一欄。
+    Next,
+    Previous,
 }
 
 pub struct Field {
@@ -519,6 +526,8 @@ impl Render for Field {
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(FieldEvent::Cancel)))
             .on_action(cx.listener(|_, _: &Up, _, cx| cx.emit(FieldEvent::Up)))
             .on_action(cx.listener(|_, _: &Down, _, cx| cx.emit(FieldEvent::Down)))
+            .on_action(cx.listener(|_, _: &Next, _, cx| cx.emit(FieldEvent::Next)))
+            .on_action(cx.listener(|_, _: &Previous, _, cx| cx.emit(FieldEvent::Previous)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

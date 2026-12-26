@@ -264,6 +264,31 @@ impl Settings {
         cx.notify();
     }
 
+    /// 在 Finder 裡選起 plumed 的 log（沒有就選視窗的，都沒有就打開那個資料夾）。
+    fn show_logs(&mut self, cx: &mut Context<Self>) {
+        let socket = plume_ipc::socket_path();
+        crate::setup_ui::act(
+            self,
+            move || {
+                let found = [plume_ipc::sibling(&socket, "plumed.log"), crate::log_path()]
+                    .into_iter()
+                    .find(|p| p.exists());
+                let mut open = std::process::Command::new("/usr/bin/open");
+                let shown = match &found {
+                    Some(p) => open.arg("-R").arg(p),
+                    None => open.arg(plume_ipc::sibling(&socket, "")),
+                };
+                if shown.status().is_ok_and(|s| s.success()) {
+                    Ok(String::new())
+                } else {
+                    let path = found.unwrap_or(socket);
+                    Err(t!("err-cant-open", path = path.display().to_string()))
+                }
+            },
+            cx,
+        );
+    }
+
     fn open_config_file(&mut self, cx: &mut Context<Self>) {
         let Some(path) = plume_config::path() else {
             return;
@@ -746,6 +771,18 @@ impl Settings {
             t!("row-daemon"),
             "plumed daemon background service socket 背景服務",
             Row::new(t!("row-daemon")).note(t, daemon),
+        ));
+        items.push(Item::new(
+            Advanced,
+            t!("grp-daemon"),
+            t!("row-log"),
+            "log crash report 記錄 當掉",
+            Row::new(t!("row-log")).note(t, t!("row-log-note")).control(
+                Button::new("show-logs", t!("show-in-finder"))
+                    .small()
+                    .disabled(self.setup.busy)
+                    .on_click(cx.listener(|s, _, _, cx| s.show_logs(cx))),
+            ),
         ));
         items.push(Item::new(
             Advanced,

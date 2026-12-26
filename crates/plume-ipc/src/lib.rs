@@ -28,6 +28,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 mod client;
 #[cfg(unix)]
+pub mod logfile;
+#[cfg(unix)]
 pub use client::{
     Client, ProtocolMismatch, connect, connect_timeout, ensure_daemon, private_dir, upgrade,
 };

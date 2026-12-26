@@ -105,11 +105,11 @@ impl Palette {
                 self.matches = rank(&self.commands, q);
                 self.selected = 0;
             }
-            FieldEvent::Up => {
+            FieldEvent::Up | FieldEvent::Previous => {
                 let n = self.matches.len().max(1);
                 self.selected = (self.selected + n - 1) % n;
             }
-            FieldEvent::Down => {
+            FieldEvent::Down | FieldEvent::Next => {
                 self.selected = (self.selected + 1) % self.matches.len().max(1);
             }
             FieldEvent::Confirm => self.run(self.selected, cx),
