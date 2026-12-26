@@ -43,6 +43,20 @@ cmd-copy = 複製
 cmd-paste = 貼上
 cmd-select-all = 全選
 cmd-find = 搜尋
+cmd-find-next = 下一個結果
+cmd-find-previous = 上一個結果
+cmd-clear-scrollback = 清除回滾
+cmd-scroll-top = 捲到最上面
+cmd-scroll-bottom = 捲到最下面
+cmd-scroll-page-up = 往上一頁
+cmd-scroll-page-down = 往下一頁
+cmd-previous-prompt = 上一個命令
+cmd-next-prompt = 下一個命令
+cmd-font-bigger = 字大一點
+cmd-font-smaller = 字小一點
+cmd-font-reset = 原本的字級
+menu-open-link = 打開連結
+menu-copy-link = 複製連結
 light-night = 夜
 light-day = 白天
 cmd-licenses = 第三方授權
@@ -241,7 +255,9 @@ perm-line-write = 需要允許的事，它照自己的設定問你
 perm-line-open = 只在交接裡寫明不要改檔案；那個終端自己的權限不變
 perm-line-codex = 在唯讀沙盒裡啟動，改不了檔案
 perm-line-claude = 啟動時關掉編輯工具；執行命令仍然會先問你
-note-dirty = 沒提交的變更不會帶進 worktree（從目前的提交開出）
+row-start = 起點
+start-as-is = 現在的樣子（含沒提交的變更）
+start-committed = 上一次提交
 note-parallel = 各自一個 worktree；做完在右邊的「交接」比較、採用
 note-handoff = 接手者空下來時才送；做完時它的回覆寫回交接單
 previewing = 預覽中…
@@ -295,6 +311,9 @@ tutti-hint = 要對每個代理說的話
 tutti-need-text = 要寫內容
 tutti-no-recipients = 沒有會收到的代理
 tutti-finding = 找收件者…
+tutti-here = 這個專案
+tutti-everywhere = 所有專案
+tutti-no-others-here = 這個專案沒有其他開著代理的終端
 tutti-no-others = 沒有其他開著代理的終端
 tutti-will-receive = 會收到
 tutti-skip-why = 不送：{ $why }
@@ -400,7 +419,7 @@ cli-need-broadcast = 要寫廣播的內容：plume broadcast "等 main rebase �
 cli-bad-to = --to 要是會話 ID，用逗號分開：{ $v }
 cli-send = 送
 cli-would-send = 會送給 { $n } 個終端：
-cli-no-targets = 沒有可以送的終端
+cli-no-targets = 沒有可以送的終端（其他專案的要加 --all）
 cli-confirm-recipients =
     廣播要先確認收件者：
     { $list }
@@ -468,6 +487,7 @@ d-bad-call = 無法解析的呼叫：{ $e }
 d-hello-twice = 已經握手過了
 d-already-attached = 已經接上會話 { $id }
 d-not-attached = 沒有接上會話 { $id }
+d-restarted = 重新開始
 d-session-ended = 會話 { $id } 已經結束
 d-screen-only = 畫面判定只由 plumed 自己做
 d-no-reporter = 找不到上報者所在的終端
@@ -497,6 +517,7 @@ d-run-not-git = { $path } 不在 git 倉庫裡：並行執行要用 worktree
 d-run-no-commit = 倉庫還沒有提交：worktree 要從一個提交開出
 d-branch-exists = 分支 { $branch } 已經存在
 d-worktree-failed = 開不了 { $lane } 的 worktree
+d-carried-note = worktree 從 { $short } 加上沒提交的變更（{ $stat }）開出
 d-dirty-note = 原本的工作目錄有沒提交的變更（{ $stat }），worktree 從 { $short } 開出，不包含它們
 d-run-cleaned = { $run } 的 worktree 已經清掉了
 d-no-longer-git = { $path } 不再是 git 倉庫
@@ -569,6 +590,7 @@ p-last-reply = 交出者最後的回覆
 p-output = 終端輸出
 p-notes = 筆記
 p-diff = 完整的 diff
+p-diff-failed = （拿不到完整的 diff：{ $e }。請在資料夾裡用 git diff 看。）
 p-diff-truncated = （只列出前 { $n } 行，共 { $total } 行；其餘用 git diff 看）
 p-permission = 權限
 p-read-only = 唯讀：只閱讀檔案、執行不會改變檔案的命令；不要修改、建立或刪除檔案。
@@ -634,6 +656,10 @@ g-not-worktree = { $path } 不是工作目錄
 ## 終端
 paste-confirm = 這段文字含換行，貼上後可能直接執行。4 秒內再按一次 ⌘V 確認。
 find-hint = 搜尋（含捲動紀錄）
+find-older = 往上找（Enter）
+find-newer = 往下找（⇧Enter）
+find-close = 關閉（Esc）
+scrolled-below = 底下還有 { $n } 行
 find-none = 沒有符合
 find-count = { $n } 個
 
@@ -809,6 +835,11 @@ grp-machines = 機器
 grp-keys-edit = 自訂
 grp-files = 檔案
 grp-daemon = 背景服務
+grp-input = 鍵盤與剪貼簿
+row-option-as-alt = Option 當 Alt
+option-as-alt-note = 關掉時，Option 用來打特殊字元（ø、é、@…）
+row-clipboard-write = 程式可以寫剪貼簿
+clipboard-write-note = nvim、tmux 或遠端的程式複製文字時（OSC 52）；讀剪貼簿一律不行
 ligatures-note = 把 -> != 之類的符號畫成一個字（字體有連字時）
 theme-note = 「跟著光線」：白天是淺色，夜裡是深色
 scrollback-lines = { $n } 行
@@ -852,7 +883,7 @@ onb-notify-done-note = 做完或交接回來：只在你沒在看那個終端時
 ## 側欄
 
 ## 標題列
-command-bar = 搜尋
+command-bar = 命令
 
 # 開關旁邊的字
 switch-on = 開

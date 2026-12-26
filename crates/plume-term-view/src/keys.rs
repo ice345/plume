@@ -114,9 +114,30 @@ pub fn mods_of(modifiers: &gpui::Modifiers) -> Mods {
 }
 
 /// 這個按鍵是否由終端直接編碼（而不是交給輸入處理器當文字）。
-pub fn terminal_handles(k: &Keystroke) -> bool {
+/// `option_as_alt` 關著時，⌥ 加文字鍵是打特殊字元（ø、é、@…），不是 Alt。
+pub fn terminal_handles(k: &Keystroke, option_as_alt: bool) -> bool {
     if k.modifiers.platform {
         return false; // ⌘ 組合留給應用程式
     }
-    named_key(&k.key).is_some() || k.modifiers.control || k.modifiers.alt
+    named_key(&k.key).is_some() || k.modifiers.control || (k.modifiers.alt && option_as_alt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(keys: &'static str) -> Keystroke {
+        Keystroke::parse(keys).unwrap()
+    }
+
+    #[test]
+    fn option_types_characters_when_it_is_not_alt() {
+        assert!(terminal_handles(&press("alt-b"), true));
+        assert!(!terminal_handles(&press("alt-b"), false));
+        // 方向鍵、Enter 之類沒有字元可打：照樣帶著 Alt 送出（⌥← 跳一個字）。
+        assert!(terminal_handles(&press("alt-left"), false));
+        assert!(terminal_handles(&press("ctrl-alt-b"), false));
+        assert!(!terminal_handles(&press("a"), true));
+        assert!(!terminal_handles(&press("cmd-alt-b"), true));
+    }
 }

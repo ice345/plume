@@ -251,6 +251,8 @@ enum Msg {
         pty: Pty,
         reader: Box<dyn Read + Send>,
         tx: mpsc::Sender<Msg>,
+        /// 分隔線上的字。
+        mark: String,
     },
     Snapshot(mpsc::SyncSender<Option<Snapshot>>),
     /// 可見畫面的文字（畫面檢測用）。
@@ -355,7 +357,9 @@ impl Session {
     }
 
     /// 在沒有子程式的會話（待續或已結束）裡重新開始：接在原來的畫面與回滾後面。
-    pub fn resume(&self, spec: &Spawn) -> Result<()> {
+    ///
+    /// 新的程式接在原來的內容下面，`mark` 是中間那條分隔線上的字（「重新開始」）。
+    pub fn resume(&self, spec: &Spawn, mark: &str) -> Result<()> {
         let st = self.status();
         if st.exit_code.is_none() && !st.pending {
             anyhow::bail!("會話 {} 的程式還在執行", self.id.0);
@@ -366,6 +370,7 @@ impl Session {
                 pty,
                 reader,
                 tx: self.tx.clone(),
+                mark: mark.to_owned(),
             })
             .map_err(|_| anyhow::anyhow!("會話 {} 已經關閉", self.id.0))
     }
@@ -652,8 +657,19 @@ impl Run {
                     let _ = p.write_all(&answers);
                 }
             }
+            Msg::Client(_, ClientMessage::ClearScrollback) => {
+                if let Some(bytes) = self.engine.clear_scrollback() {
+                    self.push_event(FramePayload::Output(bytes.to_vec()));
+                    self.last_output = Some(Instant::now());
+                }
+            }
             Msg::Kill => {}
-            Msg::Resume { pty, reader, tx } => {
+            Msg::Resume {
+                pty,
+                reader,
+                tx,
+                mark: label,
+            } => {
                 if !self.closed {
                     // 已經在跑（重複的請求）：不要留下第二個子程式。
                     let mut pty = pty;
@@ -688,7 +704,8 @@ impl Run {
                 } else {
                     mark.extend_from_slice(format!("\x1b[{used};1H\r\n").as_bytes());
                 }
-                let line = "\x1b[2m── 重新開始 ──\x1b[0m\r\n".as_bytes();
+                let line = format!("\x1b[2m── {label} ──\x1b[0m\r\n");
+                let line = line.as_bytes();
                 self.engine.feed(&mark[RESET_MODES.len()..]);
                 self.engine.feed(line);
                 mark.extend_from_slice(line);

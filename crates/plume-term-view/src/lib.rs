@@ -15,22 +15,24 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, FontStyle,
     FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    ScrollEvent, ShapedLine, SharedString, Size, StrikethroughStyle, Style, Subscription, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
-    size,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine, SharedString, Size,
+    StrikethroughStyle, Style, Subscription, TextRun, TouchPhase, UTF16Selection, UnderlineStyle,
+    Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
-use plume_kit::{Field, FieldEvent};
+use plume_kit::{Field, FieldEvent, Glyph};
 use plume_proto::{ClientMessage, FramePayload, GridSize, Receiver, Verdict, codec};
 use plume_session::SessionHandle;
 use plume_vt::libghostty_vt::{
     color::Rgb,
-    key, mouse,
-    screen::CellWide,
+    key,
+    mode::Mode,
+    mouse,
+    screen::{CellWide, Screen},
     style::{StyleColor, Underline},
     terminal::{CursorStyle, ScrollViewport, Terminal},
 };
-use plume_vt::{FindStatus, GhosttyEngine, PasteOutcome, SelectUnit, VtEngine};
+use plume_vt::{FindStatus, GhosttyEngine, LinkSpan, PasteOutcome, SelectUnit, VtEngine};
 
 pub use theme::TerminalTheme;
 
@@ -44,9 +46,33 @@ actions!(
         /// 貼上剪貼簿的文字（依 bracketed paste 模式編碼）。
         Paste,
         /// 選取整個畫面與 scrollback。
-        SelectAll
+        SelectAll,
+        /// 下一個搜尋結果（往舊的）。
+        FindNext,
+        /// 上一個搜尋結果（往新的）。
+        FindPrevious,
+        /// 清掉回滾，畫面留著。
+        ClearScrollback,
+        ScrollPageUp,
+        ScrollPageDown,
+        ScrollToTop,
+        ScrollToBottom,
+        /// 跳到上一個、下一個命令的提示列（殼層要會送 OSC 133）。
+        PreviousPrompt,
+        NextPrompt
     ]
 );
+
+actions!(
+    find,
+    [
+        /// 搜尋列裡的 ⇧Enter：往新的。
+        Newer
+    ]
+);
+
+/// 搜尋列的鍵位範圍：⇧Enter 在終端裡要送給程式，只有在搜尋列裡才是「上一個」。
+pub const FIND_CONTEXT: &str = "TerminalFind";
 
 /// 搜尋列：輸入框、它的事件訂閱、目前的查詢與結果。
 struct FindBar {
@@ -58,6 +84,9 @@ struct FindBar {
 
 /// 鍵位用的 context 名稱：`KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT))`。
 pub const KEY_CONTEXT: &str = "Terminal";
+
+/// 拖曳選取到面板外面時，多久捲一次。
+const AUTOSCROLL: Duration = Duration::from_millis(40);
 
 /// 可能直接執行命令的貼上，要在這段時間內再按一次 ⌘V 才送出。
 const PASTE_CONFIRM_WINDOW: Duration = Duration::from_secs(4);
@@ -84,6 +113,10 @@ pub struct TerminalStyle {
     pub scrollback: usize,
     /// 連字（calt、liga）。
     pub ligatures: bool,
+    /// Option 當 Alt 送給程式；關掉時 Option 打出來的是字元（ø、é…）。
+    pub option_as_alt: bool,
+    /// 程式可以寫剪貼簿（OSC 52）。
+    pub clipboard_write: bool,
 }
 
 impl Default for TerminalStyle {
@@ -105,6 +138,8 @@ impl Default for TerminalStyle {
             .to_vec(),
             scrollback: plume_vt::DEFAULT_SCROLLBACK_LINES,
             ligatures: true,
+            option_as_alt: true,
+            clipboard_write: true,
         }
     }
 }
@@ -171,6 +206,8 @@ impl ViewStats {
 pub enum TerminalEvent {
     /// 在待續或已結束的面板按了 Enter：請 daemon 用原來的程式重新開始。
     Resume,
+    /// 按了右鍵（程式沒有要滑鼠時）：在視窗的這個位置打開選單。
+    Menu(Point<Pixels>),
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -196,6 +233,7 @@ pub struct TerminalView {
     requested: Option<GridSize>,
     marked: Option<String>,
     cursor_bounds: Option<Bounds<Pixels>>,
+    composing: Option<Bounds<Pixels>>,
     /// 上次畫在哪裡。
     area: Option<Bounds<Pixels>>,
     pub stats: ViewStats,
@@ -216,8 +254,21 @@ pub struct TerminalView {
     /// 網格左上角與格子大小（視窗座標），prepaint 時更新，滑鼠換算格子用。
     grid_origin: Point<Pixels>,
     cell_size: Size<Pixels>,
-    /// 拖曳選取中：錨點（視口的欄, 列）與單位。
-    selecting: Option<((u16, u16), SelectUnit)>,
+    option_as_alt: bool,
+    clipboard_write: bool,
+    /// 觸控板一次只動幾個像素：不滿一行的先記著。
+    scroll_rest: f32,
+    /// 選取的錨點（整個緩衝區的欄, 列）與單位。放開滑鼠後留著給 Shift 點擊延伸。
+    selecting: Option<((u16, u32), SelectUnit)>,
+    /// 正在拖曳選取：滑鼠現在的位置。
+    drag: Option<Point<Pixels>>,
+    /// 按著 ⌥ 開始拖曳：選一塊矩形。
+    rect: bool,
+    /// 拖到面板外面，正在自己捲。
+    autoscrolling: bool,
+    /// 按著 ⌘ 時滑鼠在哪一格，那裡的連結畫底線。
+    hover: Option<(u16, u16)>,
+    link: Option<LinkSpan>,
     /// 等待確認的貼上。
     pending_paste: Option<(String, Instant)>,
     /// 畫在終端底部的短暫提示。
@@ -254,6 +305,9 @@ impl TerminalView {
                             view.stats.bytes += chunk.len() as u64;
                         }
                         view.drain_frames();
+                        if let Some(text) = view.engine.as_mut().and_then(|e| e.take_clipboard()) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
                         view.request_paint(cx);
                     })
                     .is_ok();
@@ -282,6 +336,7 @@ impl TerminalView {
             requested: None,
             marked: None,
             cursor_bounds: None,
+            composing: None,
             area: None,
             stats: ViewStats::default(),
             exit_code: None,
@@ -294,7 +349,15 @@ impl TerminalView {
             resized_since_check: false,
             grid_origin: Point::default(),
             cell_size: size(px(8.0), px(17.0)),
+            option_as_alt: style.option_as_alt,
+            clipboard_write: style.clipboard_write,
+            scroll_rest: 0.0,
             selecting: None,
+            drag: None,
+            rect: false,
+            autoscrolling: false,
+            hover: None,
+            link: None,
             pending_paste: None,
             notice: None,
             find: None,
@@ -361,6 +424,11 @@ impl TerminalView {
         self.font = style.font();
         self.font_size = px(style.font_size);
         self.line_height_ratio = style.line_height;
+        self.option_as_alt = style.option_as_alt;
+        self.clipboard_write = style.clipboard_write;
+        if let Some(e) = self.engine.as_mut() {
+            let _ = e.accept_clipboard(style.clipboard_write);
+        }
         cx.notify();
     }
 
@@ -436,6 +504,7 @@ impl TerminalView {
                             // 選取是 tracked pin，會讓這一端的 reflow 和 daemon 不同；resize 時清掉。
                             let _ = engine.clear_selection();
                             self.selecting = None;
+                            self.drag = None;
                             let _ = engine.resize(*s);
                             self.resized_since_check = true;
                         }
@@ -450,8 +519,12 @@ impl TerminalView {
                     match GhosttyEngine::restore(vt, self.scrollback) {
                         Ok(mut e) => {
                             let _ = e.set_colors(&self.theme.term_colors());
+                            let _ = e.accept_clipboard(self.clipboard_write);
                             e.take_responses();
                             self.engine = Some(e);
+                            // 錨點是舊引擎的列數。
+                            self.selecting = None;
+                            self.drag = None;
                             self.refind();
                             self.stats.resets += 1;
                             self.resized_since_check = false;
@@ -515,7 +588,7 @@ impl TerminalView {
             return;
         }
         let k = &ev.keystroke;
-        if self.marked.is_some() || !keys::terminal_handles(k) {
+        if self.marked.is_some() || !keys::terminal_handles(k, self.option_as_alt) {
             return; // 文字交給輸入處理器（含輸入法）
         }
         // 沒有程式在跑（待續或已結束）：Enter 重新開始，其他按鍵沒有對象。
@@ -571,38 +644,81 @@ impl TerminalView {
 
     fn on_scroll(&mut self, ev: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let line = self.line_height();
-        let dy = ev.delta.pixel_delta(line).y;
-        let lines = -(dy / line).round() as isize;
-        // 程式開了滑鼠回報：滾輪是第 4、5 鍵，一行一次。
-        if lines != 0 {
-            let button = if lines < 0 {
-                mouse::Button::Four
-            } else {
-                mouse::Button::Five
-            };
-            let mut reported = false;
-            for _ in 0..lines.unsigned_abs().min(10) {
-                reported |= self.report_mouse(
-                    mouse::Action::Press,
-                    Some(button),
-                    ev.position,
-                    &ev.modifiers,
-                    false,
-                );
-            }
-            if reported {
-                return;
-            }
+        if ev.touch_phase == TouchPhase::Started {
+            self.scroll_rest = 0.0;
         }
-        let Some(engine) = self.engine.as_mut() else {
+        let lines = scroll_lines(&mut self.scroll_rest, &ev.delta, line);
+        if lines == 0 {
             return;
+        }
+        // 程式開了滑鼠回報：滾輪是第 4、5 鍵，一行一次。
+        let button = if lines < 0 {
+            mouse::Button::Four
+        } else {
+            mouse::Button::Five
         };
-        if lines != 0 {
-            let _ = engine
-                .terminal_mut()
-                .scroll_viewport(ScrollViewport::Delta(lines));
+        let mut reported = false;
+        for _ in 0..lines.unsigned_abs().min(10) {
+            reported |= self.report_mouse(
+                mouse::Action::Press,
+                Some(button),
+                ev.position,
+                &ev.modifiers,
+                false,
+            );
+        }
+        if reported {
+            return;
+        }
+        // 替代畫面沒有回滾：沒要滑鼠的程式（less、man）收到的是方向鍵（mode 1007）。
+        if let Some(t) = self.engine.as_ref().map(|e| e.terminal())
+            && t.active_screen().ok() == Some(Screen::Alternate)
+        {
+            if t.mode(Mode::ALT_SCROLL).unwrap_or(false) {
+                let key = if lines < 0 {
+                    key::Key::ArrowUp
+                } else {
+                    key::Key::ArrowDown
+                };
+                if let Some(one) = self.encode_key(key) {
+                    let n = lines.unsigned_abs().min(50);
+                    self.touched = true;
+                    self.send(ClientMessage::Input(one.repeat(n)));
+                }
+            }
+            return;
+        }
+        self.scroll(ScrollViewport::Delta(lines), cx);
+    }
+
+    fn scroll(&mut self, to: ScrollViewport, cx: &mut Context<Self>) {
+        if let Some(engine) = self.engine.as_mut() {
+            let _ = engine.terminal_mut().scroll_viewport(to);
             cx.notify();
         }
+    }
+
+    /// 沒有修飾鍵的按鍵，照程式現在的模式編碼。
+    fn encode_key(&mut self, key: key::Key) -> Option<Vec<u8>> {
+        let mut event = key::Event::new().ok()?;
+        event.set_action(key::Action::Press).set_key(key);
+        self.encoder
+            .set_options_from_terminal(self.engine.as_ref()?.terminal());
+        let mut out = Vec::new();
+        self.encoder.encode_to_vec(&event, &mut out).ok()?;
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn page(&self) -> isize {
+        self.engine
+            .as_ref()
+            .map_or(1, |e| isize::from(e.size().rows as i16 - 1).max(1))
+    }
+
+    /// 清掉回滾：請 plumed 清（每個客戶端都會收到），這裡跟著它的輸出一起清。
+    fn clear_scrollback(&mut self, _: &ClearScrollback, _: &mut Window, cx: &mut Context<Self>) {
+        self.send(ClientMessage::ClearScrollback);
+        self.scroll(ScrollViewport::Bottom, cx);
     }
 
     fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -702,6 +818,10 @@ impl TerminalView {
         ) {
             return;
         }
+        if ev.button == MouseButton::Right {
+            cx.emit(TerminalEvent::Menu(ev.position));
+            return;
+        }
         if ev.button != MouseButton::Left {
             return;
         }
@@ -716,43 +836,138 @@ impl TerminalView {
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
+        let at = (at.0, engine.screen_row(at.1));
         // Shift 點擊：從原本的錨點延伸。
         let anchor = match self.selecting {
             Some((anchor, _)) if ev.modifiers.shift => anchor,
             _ => at,
         };
         self.selecting = Some((anchor, unit));
+        self.rect = ev.modifiers.alt && unit == SelectUnit::Cell;
+        self.drag = Some(ev.position);
         let _ = match unit {
             // 單擊只放下錨點，拖曳才開始選。
             SelectUnit::Cell if !ev.modifiers.shift => engine.clear_selection(),
-            _ => engine.select(anchor, at, unit),
+            _ => engine.select(anchor, at, unit, self.rect),
         };
         cx.notify();
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.report_mouse(
-            mouse::Action::Motion,
-            ev.pressed_button.map(mouse_button),
-            ev.position,
-            &ev.modifiers,
-            ev.pressed_button.is_some(),
-        ) {
+        self.set_hover(ev.modifiers.platform.then_some(ev.position), cx);
+        if self.drag.is_none()
+            && self.report_mouse(
+                mouse::Action::Motion,
+                ev.pressed_button.map(mouse_button),
+                ev.position,
+                &ev.modifiers,
+                ev.pressed_button.is_some(),
+            )
+        {
             return;
         }
-        if ev.pressed_button != Some(MouseButton::Left) {
+        if ev.pressed_button == Some(MouseButton::Left) {
+            self.drag_to(ev.position, cx);
+        } else {
+            self.drag = None;
+        }
+    }
+
+    /// 選取拖到這裡。在面板外面時夾在邊上，並開始自己捲。
+    fn drag_to(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.drag.is_none() {
             return;
         }
-        let (Some((anchor, unit)), Some(at)) = (self.selecting, self.cell_at(ev.position)) else {
+        self.drag = Some(pos);
+        self.select_to(pos, cx);
+        self.autoscroll(cx);
+    }
+
+    fn select_to(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some((anchor, unit)), Some((col, row))) = (self.selecting, self.cell_at(pos)) else {
             return;
         };
-        if let Some(engine) = self.engine.as_mut() {
-            let _ = engine.select(anchor, at, unit);
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let head = (col, engine.screen_row(row));
+        // 點一下時手抖了一點：還在同一格就不算拖曳。
+        if unit == SelectUnit::Cell && head == anchor && !engine.has_selection() {
+            return;
+        }
+        let _ = engine.select(anchor, head, unit, self.rect);
+        cx.notify();
+    }
+
+    /// 拖曳中、滑鼠在面板的上面或下面：一直捲，離得越遠越快。
+    fn autoscroll(&mut self, cx: &mut Context<Self>) {
+        if self.autoscrolling || self.outside().is_none() {
+            return;
+        }
+        self.autoscrolling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AUTOSCROLL).await;
+                let more = this.update(cx, |view, cx| {
+                    let (Some(lines), Some(pos)) = (view.outside(), view.drag) else {
+                        view.autoscrolling = false;
+                        return false;
+                    };
+                    view.scroll(ScrollViewport::Delta(lines), cx);
+                    view.select_to(pos, cx);
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 拖曳的滑鼠超出面板上緣（負的）或下緣幾行；在裡面或沒在拖曳時是 None。
+    fn outside(&self) -> Option<isize> {
+        let (pos, area) = (self.drag?, self.area?);
+        let over = if pos.y < area.top() {
+            pos.y - area.top()
+        } else if pos.y > area.bottom() {
+            pos.y - area.bottom()
+        } else {
+            return None;
+        };
+        let lines = (over / self.line_height()).clamp(-8.0, 8.0);
+        Some(if lines < 0.0 {
+            lines.floor() as isize
+        } else {
+            lines.ceil() as isize
+        })
+    }
+
+    /// 按著 ⌘ 的滑鼠在哪裡（None：沒按著 ⌘，或不在這個面板裡）。
+    fn set_hover(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let at = pos.and_then(|p| self.cell_at(p));
+        if self.hover != at {
+            self.hover = at;
             cx.notify();
         }
     }
 
+    fn on_modifiers(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pos = window.mouse_position();
+        let here = self.area.is_some_and(|a| a.contains(&pos));
+        self.set_hover((ev.modifiers.platform && here).then_some(pos), cx);
+    }
+
     fn on_mouse_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        // 錨點留著給 Shift 點擊延伸；選取本身留在引擎裡。
+        if self.drag.take().is_some() {
+            return;
+        }
         self.report_mouse(
             mouse::Action::Release,
             Some(mouse_button(ev.button)),
@@ -760,7 +975,37 @@ impl TerminalView {
             &ev.modifiers,
             false,
         );
-        // 錨點留著給 Shift 點擊延伸；選取本身留在引擎裡。
+    }
+
+    /// 視口第（欄, 列）格的中間在視窗的哪裡（測試用）。
+    pub fn cell_center(&self, (col, row): (f32, f32)) -> Point<Pixels> {
+        self.grid_origin
+            + point(
+                self.cell_size.width * (col + 0.5),
+                self.cell_size.height * (row + 0.5),
+            )
+    }
+
+    /// 上次畫的組字在哪裡（沒在組字是 None；測試用）。
+    pub fn composing_at(&self) -> Option<Bounds<Pixels>> {
+        self.composing
+    }
+
+    /// 往上捲著，沒有跟著最新的輸出。
+    pub fn scrolled_back(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|e| e.scrolled_back().is_some())
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| e.has_selection())
+    }
+
+    /// 視窗座標底下的連結（右鍵選單用）。
+    pub fn link_under(&self, pos: Point<Pixels>) -> Option<String> {
+        let at = self.cell_at(pos)?;
+        self.engine.as_ref()?.link_at(at).ok().flatten()
     }
 
     fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
@@ -861,6 +1106,24 @@ impl TerminalView {
     pub fn inject_input(&mut self, bytes: &[u8]) {
         self.send_input(bytes.to_vec());
     }
+}
+
+/// 這次滾動是幾行（往上是負的）。不滿一行的留在 `rest` 裡和下一次一起算；
+/// 滑鼠滾輪慢慢轉時一格可能不到一行，至少算一行。
+fn scroll_lines(rest: &mut f32, delta: &ScrollDelta, line: Pixels) -> isize {
+    let moved = match delta {
+        ScrollDelta::Pixels(d) => d.y / line,
+        ScrollDelta::Lines(d) if d.y != 0.0 && d.y.abs() < 1.0 => d.y.signum(),
+        ScrollDelta::Lines(d) => d.y,
+    };
+    // 換方向：剩下的不要拖住它。
+    if moved * *rest < 0.0 {
+        *rest = 0.0;
+    }
+    *rest += moved;
+    let whole = rest.trunc();
+    *rest -= whole;
+    -(whole as isize)
 }
 
 struct MouseInput {
@@ -970,6 +1233,16 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn find_step(&mut self, older: bool, cx: &mut Context<Self>) {
+        let (Some(engine), Some(bar)) = (self.engine.as_mut(), self.find.as_mut()) else {
+            return;
+        };
+        if let Ok(s) = engine.find_step(older) {
+            bar.status = s;
+        }
+        cx.notify();
+    }
+
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_some() {
             if let Some(e) = self.engine.as_mut() {
@@ -1001,12 +1274,27 @@ impl TerminalView {
             (n, Some(k)) => format!("{k} / {n}"),
             (n, None) => plume_i18n::t!("find-count", n = n),
         };
+        let button = |id: &'static str, g: Glyph, tip: String| {
+            div()
+                .id(id)
+                .size(px(24.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(plume_kit::color(c.voice_a_wash)))
+                .child(plume_kit::glyph(g, plume_kit::color(c.ink_soft)))
+                .tooltip(move |_, cx| plume_kit::tooltip(tip.clone(), cx))
+        };
         Some(
             plume_kit::sheet(t)
+                .key_context(FIND_CONTEXT)
+                .on_action(cx.listener(|v, _: &Newer, _, cx| v.find_step(false, cx)))
                 .absolute()
                 .top(px(10.0))
                 .right(px(14.0))
-                .w(px(320.0))
+                .w(px(380.0))
                 .flex()
                 .items_center()
                 .gap(px(12.0))
@@ -1023,6 +1311,74 @@ impl TerminalView {
                         .text_size(px(13.0))
                         .text_color(plume_kit::color(c.ink_soft))
                         .child(text),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .mr(px(-6.0))
+                        .child(
+                            button("find-older", Glyph::Up, plume_i18n::t!("find-older"))
+                                .on_click(cx.listener(|v, _, _, cx| v.find_step(true, cx))),
+                        )
+                        .child(
+                            button("find-newer", Glyph::Down, plume_i18n::t!("find-newer"))
+                                .on_click(cx.listener(|v, _, _, cx| v.find_step(false, cx))),
+                        )
+                        .child(
+                            button("find-close", Glyph::Close, plume_i18n::t!("find-close"))
+                                .on_click(cx.listener(|v, _, window, cx| v.close_find(window, cx))),
+                        ),
+                ),
+        )
+    }
+}
+
+impl TerminalView {
+    /// 往上捲著的時候：右邊一小段位置，右下角一個回到底部的按鈕（寫著下面還有幾行）。
+    fn render_scrolled(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (top, total, len) = self.engine.as_ref()?.scrolled_back()?;
+        let t = plume_kit::tokens(cx);
+        let c = t.color;
+        let total = total.max(1) as f32;
+        let below = total as u64 - (top + len).min(total as u64);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(2.0))
+                        .top(relative(top as f32 / total))
+                        .h(relative(len as f32 / total))
+                        .min_h(px(24.0))
+                        .w(px(3.0))
+                        .bg(plume_kit::color(c.line_control)),
+                )
+                .child(
+                    plume_kit::sheet(t)
+                        .id("to-bottom")
+                        .absolute()
+                        .right(px(14.0))
+                        .bottom(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(12.0))
+                        .h(px(28.0))
+                        .font_family(plume_kit::plume_theme::fonts::SANS)
+                        .text_size(px(13.0))
+                        .text_color(plume_kit::color(c.ink_body))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(plume_kit::color(c.voice_a)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            window.focus(&v.focus, cx);
+                            v.scroll(ScrollViewport::Bottom, cx);
+                        }))
+                        .child(plume_i18n::t!("scrolled-below", n = below))
+                        .child(plume_kit::glyph(Glyph::Down, plume_kit::color(c.ink_soft))),
                 ),
         )
     }
@@ -1057,8 +1413,21 @@ fn drop_text(paths: &[std::path::PathBuf]) -> String {
 
 impl Render for TerminalView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 輸出會捲動：每次畫的時候重新看滑鼠底下是什麼。
+        self.link = self
+            .hover
+            .and_then(|at| self.engine.as_ref()?.link_span(at).ok().flatten());
+        let tracking = self
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.terminal().is_mouse_tracking().unwrap_or(false));
         div()
             .size_full()
+            .cursor(match (&self.link, tracking) {
+                (Some(_), _) => gpui::CursorStyle::PointingHand,
+                (None, true) => gpui::CursorStyle::Arrow,
+                (None, false) => gpui::CursorStyle::IBeam,
+            })
             .relative()
             .bg(self.ground())
             .key_context(KEY_CONTEXT)
@@ -1070,32 +1439,57 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|v, _: &MouseUpEvent, _, _| v.drag = None),
+            )
+            .on_modifiers_changed(cx.listener(Self::on_modifiers))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(|v, _: &FindNext, _, cx| v.find_step(true, cx)))
+            .on_action(cx.listener(|v, _: &FindPrevious, _, cx| v.find_step(false, cx)))
+            .on_action(cx.listener(Self::clear_scrollback))
+            .on_action(cx.listener(|v, _: &ScrollPageUp, _, cx| {
+                v.scroll(ScrollViewport::Delta(-v.page()), cx)
+            }))
+            .on_action(cx.listener(|v, _: &ScrollPageDown, _, cx| {
+                v.scroll(ScrollViewport::Delta(v.page()), cx)
+            }))
+            .on_action(cx.listener(|v, _: &ScrollToTop, _, cx| v.scroll(ScrollViewport::Top, cx)))
+            .on_action(
+                cx.listener(|v, _: &ScrollToBottom, _, cx| v.scroll(ScrollViewport::Bottom, cx)),
+            )
+            .on_action(cx.listener(|v, _: &PreviousPrompt, _, cx| {
+                v.scroll(ScrollViewport::DeltaPrompt(-1), cx)
+            }))
+            .on_action(
+                cx.listener(|v, _: &NextPrompt, _, cx| {
+                    v.scroll(ScrollViewport::DeltaPrompt(1), cx)
+                }),
+            )
             // 從 Finder 拖進來的檔案：插入跳脫過的路徑（代理會把圖片路徑當附件）。
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_paths(paths, window, cx)
             }))
             .child(TerminalElement { view: cx.entity() })
+            .children(self.render_scrolled(cx))
             .children(self.render_find_bar(cx))
             .children(self.notice.clone().map(|text| {
-                div()
+                let t = plume_kit::tokens(cx);
+                plume_kit::sheet(t)
                     .absolute()
-                    .left(px(12.0))
-                    .right(px(12.0))
+                    .left(px(14.0))
+                    .right(px(14.0))
                     .bottom(px(10.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(self.theme.cursor)
-                    .bg(self.theme.selection)
-                    .text_color(self.theme.foreground)
-                    .text_size(px(12.0))
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .font_family(plume_kit::plume_theme::fonts::SANS)
+                    .text_size(px(13.0))
+                    .text_color(plume_kit::color(t.color.ink_body))
                     .child(text)
             }))
     }
@@ -1167,6 +1561,14 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.marked = (!text.is_empty()).then(|| text.to_string());
+        // 往上捲著的時候開始組字：回到底下，不然看不到自己在打什麼。
+        if self.marked.is_some()
+            && let Some(engine) = self.engine.as_mut()
+        {
+            let _ = engine
+                .terminal_mut()
+                .scroll_viewport(ScrollViewport::Bottom);
+        }
         cx.notify();
     }
 
@@ -1237,6 +1639,8 @@ pub struct Prepainted {
     lines: Vec<(Point<Pixels>, ShapedLine)>,
     cursor: Option<(Bounds<Pixels>, Hsla, CursorShape)>,
     marked: Option<(Point<Pixels>, ShapedLine, Bounds<Pixels>)>,
+    /// 按著 ⌘ 滑過的連結底下的線。
+    links: Vec<(Bounds<Pixels>, Hsla)>,
     line_height: Pixels,
     started: Instant,
 }
@@ -1368,9 +1772,11 @@ impl Element for TerminalElement {
                 lines: Vec::new(),
                 cursor: None,
                 marked: None,
+                links: Vec::new(),
                 line_height,
                 started,
             };
+            view.composing = None;
             let Some(engine) = view.engine.as_mut() else {
                 return out;
             };
@@ -1410,11 +1816,12 @@ impl Element for TerminalElement {
             };
 
             // 游標：形狀照程式的要求（DECSCUSR：nvim 插入模式是直線），不是焦點時是空心框。
-            let cursor = snapshot
+            // 程式把游標藏起來（代理的介面自己畫一個）時只是不畫：位置還在，輸入法要靠它。
+            let place = snapshot
                 .cursor()
                 .ok()
-                .filter(|c| c.visible)
-                .and_then(|c| Some((c.viewport?, c.visual_style)));
+                .and_then(|c| Some((c.viewport?, c.visual_style, c.visible)));
+            let cursor = place.filter(|p| p.2).map(|(vp, style, _)| (vp, style));
             let cursor_shape = cursor.map(|(_, style)| match (focused, style) {
                 (false, _) => CursorShape::Hollow,
                 (true, CursorStyle::Bar) => CursorShape::Bar,
@@ -1556,7 +1963,18 @@ impl Element for TerminalElement {
                 &mut out.backgrounds,
             );
 
-            if let (Some((vp, _)), Some(shape)) = (cursor, cursor_shape) {
+            for &(row, a, z) in view.link.iter().flat_map(|l| &l.cells) {
+                let thin = px(metrics.light.max(1.0));
+                let at = point(
+                    origin.x + cell_w * f32::from(a),
+                    origin.y + line_height * (f32::from(row) + 1.0) - thin * 2.0,
+                );
+                let w = cell_w * f32::from(z.saturating_sub(a) + 1);
+                out.links
+                    .push((Bounds::new(at, size(w, thin)), theme.cursor));
+            }
+
+            if let Some((vp, ..)) = place {
                 let x = origin.x + cell_w * vp.x as f32;
                 let yy = origin.y + line_height * vp.y as f32;
                 let cb = Bounds::new(point(x, yy), size(cell_w, line_height));
@@ -1569,17 +1987,19 @@ impl Element for TerminalElement {
                 view.cursor_bounds = Some(cb);
                 let w = if cursor_wide { cell_w * 2.0 } else { cell_w };
                 let thin = px(metrics.light.max(1.0)) * 2.0;
-                let b = match shape {
-                    CursorShape::Bar => Bounds::new(point(x, yy), size(thin, line_height)),
-                    CursorShape::Underline => Bounds::new(
-                        point(x, yy + line_height - thin),
-                        size(w, thin),
-                    ),
-                    CursorShape::Block | CursorShape::Hollow => {
-                        Bounds::new(point(x, yy), size(w, line_height))
-                    }
-                };
-                out.cursor = Some((b, cursor_color, shape));
+                out.cursor = cursor_shape.map(|shape| {
+                    let b = match shape {
+                        CursorShape::Bar => Bounds::new(point(x, yy), size(thin, line_height)),
+                        CursorShape::Underline => Bounds::new(
+                            point(x, yy + line_height - thin),
+                            size(w, thin),
+                        ),
+                        CursorShape::Block | CursorShape::Hollow => {
+                            Bounds::new(point(x, yy), size(w, line_height))
+                        }
+                    };
+                    (b, cursor_color, shape)
+                });
                 if let Some(m) = view.marked.as_ref() {
                     let run = TextRun {
                         len: m.len(),
@@ -1600,7 +2020,11 @@ impl Element for TerminalElement {
                         None,
                     );
                     let w = line.width;
+                    // 靠右邊組字時往左讓，不要畫到面板外面。
+                    let right = origin.x + cell_w * cols as f32;
+                    let x = x.min(right - w).max(origin.x);
                     let bg = Bounds::new(point(x, yy), size(w.max(cell_w), line_height));
+                    view.composing = Some(bg);
                     out.marked = Some((point(x, yy), line, bg));
                 }
             }
@@ -1640,6 +2064,24 @@ impl Element for TerminalElement {
         }
         for (at, line) in pre.lines.drain(..) {
             let _ = line.paint(at, pre.line_height, gpui::TextAlign::Left, None, window, cx);
+        }
+        for (b, color) in pre.links.drain(..) {
+            window.paint_quad(fill(b, color));
+        }
+        // 拖曳選取時滑鼠到了面板外面：這裡還要知道它在哪（元素自己只收得到裡面的）。
+        if self.view.read(cx).drag.is_some() {
+            let view = self.view.downgrade();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                if phase.bubble() && !bounds.contains(&ev.position) {
+                    let _ = view.update(cx, |v, cx| {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            v.drag_to(ev.position, cx);
+                        } else {
+                            v.drag = None;
+                        }
+                    });
+                }
+            });
         }
         match cursor {
             Some((b, color, CursorShape::Hollow)) => {
@@ -1919,6 +2361,26 @@ mod tests {
             press(mouse::Button::Four),
         );
         assert_eq!(up.as_deref(), Some(&b"\x1b[<64;1;1M"[..]));
+    }
+
+    #[test]
+    fn small_trackpad_moves_add_up() {
+        let mut rest = 0.0;
+        let line = px(20.0);
+        let mut go =
+            |y: f32| scroll_lines(&mut rest, &ScrollDelta::Pixels(point(px(0.0), px(y))), line);
+        // 每次 6 px：第四次才滿一行，剩下的繼續留著。
+        assert_eq!([go(6.0), go(6.0), go(6.0), go(6.0)], [0, 0, 0, -1]);
+        assert_eq!(go(16.0), -1);
+        // 換方向時不用先還掉剩下的。
+        assert_eq!(go(-20.0), 1);
+        assert_eq!(go(-50.0), 2);
+        // 滾輪一格至少一行。
+        let mut rest = 0.0;
+        let wheel = |y| ScrollDelta::Lines(point(0.0, y));
+        assert_eq!(scroll_lines(&mut rest, &wheel(0.1), line), -1);
+        assert_eq!(scroll_lines(&mut rest, &wheel(-3.0), line), 3);
+        assert_eq!(scroll_lines(&mut rest, &wheel(0.0), line), 0);
     }
 
     #[test]

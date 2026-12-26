@@ -18,6 +18,7 @@ mod cli;
 mod handoffs;
 mod highlight;
 mod lang;
+mod menu;
 mod menubar;
 #[cfg(unix)]
 mod onboarding;
@@ -249,6 +250,7 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-alt-up", "plume::FocusUp"),
     ("cmd-alt-down", "plume::FocusDown"),
     ("cmd-k", "plume::OpenPalette"),
+    ("cmd-shift-p", "plume::OpenPalette"),
     ("cmd-,", "plume::OpenSettings"),
     ("cmd-enter", "plume::GoToRequest"),
     ("cmd-shift-h", "plume::OpenHandoff"),
@@ -275,10 +277,24 @@ const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("cmd-\\", "plume::ToggleSidebar"),
     ("cmd-m", "plume::Minimize"),
     ("cmd-ctrl-f", "plume::ToggleFullScreen"),
+    ("cmd-=", "plume::FontBigger"),
+    ("cmd-+", "plume::FontBigger"),
+    ("cmd--", "plume::FontSmaller"),
+    ("cmd-0", "plume::FontReset"),
     ("cmd-c", "terminal::Copy"),
     ("cmd-v", "terminal::Paste"),
     ("cmd-a", "terminal::SelectAll"),
     ("cmd-f", "terminal::Find"),
+    ("cmd-g", "terminal::FindNext"),
+    ("cmd-shift-g", "terminal::FindPrevious"),
+    ("shift-enter", "find::Newer"),
+    ("cmd-alt-k", "terminal::ClearScrollback"),
+    ("shift-pageup", "terminal::ScrollPageUp"),
+    ("shift-pagedown", "terminal::ScrollPageDown"),
+    ("cmd-home", "terminal::ScrollToTop"),
+    ("cmd-end", "terminal::ScrollToBottom"),
+    ("cmd-up", "terminal::PreviousPrompt"),
+    ("cmd-down", "terminal::NextPrompt"),
 ];
 
 /// 系統現在是不是深色（自動光線用）。
@@ -304,6 +320,8 @@ pub(crate) fn style_of(config: &plume_config::Config) -> TerminalStyle {
         fallback: config.font.fallback.clone(),
         scrollback: config.terminal.scrollback,
         ligatures: config.font.ligatures,
+        option_as_alt: config.terminal.option_as_alt,
+        clipboard_write: config.terminal.clipboard_write,
     }
 }
 
@@ -356,6 +374,8 @@ pub(crate) fn terminal_theme_for(light: plume_kit::plume_theme::Light) -> Termin
 fn scope(action: &str) -> &'static str {
     if action.starts_with("terminal::") {
         plume_term_view::KEY_CONTEXT
+    } else if action.starts_with("find::") {
+        plume_term_view::FIND_CONTEXT
     } else if action.starts_with("field::") {
         plume_kit::field::KEY_CONTEXT
     } else if action.starts_with("handoff::") {
@@ -441,6 +461,10 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
             ),
             MenuItem::separator(),
             MenuItem::action(t!("cmd-find"), plume_term_view::Find),
+            MenuItem::action(t!("cmd-find-next"), plume_term_view::FindNext),
+            MenuItem::action(t!("cmd-find-previous"), plume_term_view::FindPrevious),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-clear-scrollback"), plume_term_view::ClearScrollback),
         ]),
         Menu::new(t!("menu-view")).items([
             MenuItem::action(t!("keys-palette"), w::OpenPalette),
@@ -452,6 +476,10 @@ pub(crate) fn app_menus() -> Vec<gpui::Menu> {
             MenuItem::action(t!("cmd-sidebar"), w::ToggleSidebar),
             MenuItem::action(t!("cmd-show-changes"), w::ShowChanges),
             MenuItem::action(t!("cmd-show-handoffs"), w::ShowHandoffs),
+            MenuItem::separator(),
+            MenuItem::action(t!("cmd-font-bigger"), w::FontBigger),
+            MenuItem::action(t!("cmd-font-smaller"), w::FontSmaller),
+            MenuItem::action(t!("cmd-font-reset"), w::FontReset),
             MenuItem::separator(),
             MenuItem::action(t!("light-day"), w::LightDay),
             MenuItem::action(t!("light-night"), w::LightNight),

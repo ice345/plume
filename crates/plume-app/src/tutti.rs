@@ -45,6 +45,8 @@ pub struct Tutti {
     from_label: SharedString,
     text: Entity<Field>,
     agent: usize,
+    /// 其他專案的代理也送。
+    everywhere: bool,
     /// None：還在問 plumed。
     recipients: Option<Vec<Recipient>>,
     sending: bool,
@@ -83,6 +85,7 @@ impl Tutti {
             from_label: from_label.into(),
             text,
             agent: 0,
+            everywhere: false,
             recipients: None,
             sending: false,
             error: None,
@@ -94,6 +97,7 @@ impl Tutti {
         BroadcastSpec {
             from: self.from,
             to: Vec::new(),
+            everywhere: self.everywhere,
             agent: TUTTI_AGENTS[self.agent].1.map(str::to_owned),
             text: self.text.read(cx).text().trim().to_owned(),
             dry_run,
@@ -178,9 +182,34 @@ impl Render for Tutti {
             self.agent,
         )
         .on_select(pick);
+        let scope = Choices::new(
+            "tutti-scope",
+            [t!("tutti-here"), t!("tutti-everywhere")],
+            usize::from(self.everywhere),
+        )
+        .on_select({
+            let this = this.clone();
+            move |i: usize, _: &mut Window, cx: &mut App| {
+                this.update(cx, |s, cx| {
+                    if s.everywhere != (i == 1) {
+                        s.everywhere = i == 1;
+                        s.refresh(cx);
+                    }
+                })
+                .ok();
+            }
+        });
         let list: AnyElement = match &self.recipients {
             None => form::note(t, t!("tutti-finding")).into_any_element(),
-            Some(l) if l.is_empty() => form::note(t, t!("tutti-no-others")).into_any_element(),
+            Some(l) if l.is_empty() => form::note(
+                t,
+                if self.everywhere {
+                    t!("tutti-no-others")
+                } else {
+                    t!("tutti-no-others-here")
+                },
+            )
+            .into_any_element(),
             Some(l) => div()
                 .flex()
                 .flex_col()
@@ -286,7 +315,11 @@ impl Render for Tutti {
                     .child(self.from_label.clone()),
             ))
             .child(Sheet::row(t, t!("row-message"), self.text.clone()))
-            .child(Sheet::row(t, t!("row-recipients"), agents))
+            .child(Sheet::row(
+                t,
+                t!("row-recipients"),
+                div().flex().flex_col().child(scope).child(agents),
+            ))
             .child(div().ml(px(LABEL_W + 18.0)).child(list))
             .child(footer)
     }

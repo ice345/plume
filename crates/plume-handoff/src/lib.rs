@@ -30,6 +30,10 @@ pub const MAX_TEXT: usize = 8000;
 pub const MAX_FILES: usize = 40;
 /// 全文裡的完整 diff 最多幾行。
 pub const MAX_DIFF_LINES: usize = 1500;
+/// 完整 diff 最多幾個位元組：新開的代理從命令列參數拿到全文，太長的話系統不讓它啟動。
+pub const MAX_DIFF_BYTES: usize = 200 * 1024;
+/// 一行最多幾個字元（壓縮過的檔案一行可能有幾十萬字）。
+const MAX_DIFF_LINE: usize = 2000;
 
 /// `h-3`。
 pub fn label(id: Id) -> String {
@@ -601,16 +605,31 @@ impl Handoff {
             && let Some(d) = diff.map(str::trim_end).filter(|d| !d.is_empty())
         {
             let lines: Vec<&str> = d.lines().collect();
-            let _ = write!(out, "\n## {}\n```diff\n", t!("p-diff"));
+            // 改的是 markdown 時內容裡有自己的 ```：圍欄要比它長，不然後面的字會跑到圍欄外面。
+            let fence = "`".repeat(longest_ticks(d).max(2) + 1);
+            let _ = write!(out, "\n## {}\n{fence}diff\n", t!("p-diff"));
+            let (mut shown, mut bytes) = (0, 0);
             for l in lines.iter().take(MAX_DIFF_LINES) {
-                let _ = writeln!(out, "{l}");
+                bytes += l.len().min(MAX_DIFF_LINE * 4) + 1;
+                if bytes > MAX_DIFF_BYTES {
+                    break;
+                }
+                match l.char_indices().nth(MAX_DIFF_LINE) {
+                    Some((i, _)) => {
+                        let _ = writeln!(out, "{}…", &l[..i]);
+                    }
+                    None => {
+                        let _ = writeln!(out, "{l}");
+                    }
+                }
+                shown += 1;
             }
-            let _ = writeln!(out, "```");
-            if lines.len() > MAX_DIFF_LINES {
+            let _ = writeln!(out, "{fence}");
+            if lines.len() > shown {
                 let _ = writeln!(
                     out,
                     "{}",
-                    t!("p-diff-truncated", n = MAX_DIFF_LINES, total = lines.len())
+                    t!("p-diff-truncated", n = shown, total = lines.len())
                 );
             }
         }
@@ -628,10 +647,32 @@ impl Handoff {
     }
 }
 
+/// 最長的一串反引號有幾個。
+fn longest_ticks(s: &str) -> usize {
+    s.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use plume_git::Status;
+
+    #[test]
+    fn a_diff_of_markdown_stays_inside_its_fence() {
+        assert_eq!(longest_ticks("a ``` b ` c"), 3);
+        let mut h = Handoff::new(1, &spec(false), Sender::default(), None, None, None, 0);
+        h.context.diff = DiffMode::Full;
+        let text = h.prompt(Some("+```sh\n+ls\n+```\n"));
+        assert!(
+            text.contains("\n````diff\n+```sh\n+ls\n+```\n````\n"),
+            "{text}"
+        );
+        // 一行很長、加起來很大：都切短，而且說了切短。
+        let long = format!("+{}\n", "x".repeat(50_000)).repeat(400);
+        let text = h.prompt(Some(&long));
+        assert!(text.len() < MAX_DIFF_BYTES + 20_000, "{}", text.len());
+        assert!(text.contains("共 400 行"));
+    }
 
     fn spec(draft: bool) -> Spec {
         Spec {

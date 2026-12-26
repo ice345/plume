@@ -523,6 +523,41 @@ impl Settings {
                 .note(t, t!("scrollback-note"))
                 .control(scrollbacks),
         ));
+        // 開是預設：拿掉這一項。
+        let default_on = |key: &'static str| {
+            move |on: bool| {
+                let v = if on {
+                    Value::Remove
+                } else {
+                    Value::Bool(false)
+                };
+                vec![Change::new("terminal", key, v)]
+            }
+        };
+        items.push(Item::new(
+            Terminal,
+            t!("grp-input"),
+            t!("row-option-as-alt"),
+            "option alt meta key accent 鍵盤 特殊字元",
+            Row::new(t!("row-option-as-alt"))
+                .note(t, t!("option-as-alt-note"))
+                .control(
+                    Switch::new("settings-option", self.config.terminal.option_as_alt)
+                        .on_toggle(toggle(cx, default_on("option_as_alt"))),
+                ),
+        ));
+        items.push(Item::new(
+            Terminal,
+            t!("grp-input"),
+            t!("row-clipboard-write"),
+            "clipboard osc 52 copy tmux nvim ssh 剪貼簿 複製",
+            Row::new(t!("row-clipboard-write"))
+                .note(t, t!("clipboard-write-note"))
+                .control(
+                    Switch::new("settings-clipboard", self.config.terminal.clipboard_write)
+                        .on_toggle(toggle(cx, default_on("clipboard_write"))),
+                ),
+        ));
 
         // ---- 代理 ----
         match self.setup.setup.clone() {
@@ -997,6 +1032,18 @@ fn action_label(action: &str) -> String {
         "terminal::Paste" => "cmd-paste",
         "terminal::SelectAll" => "cmd-select-all",
         "terminal::Find" => "cmd-find",
+        "terminal::FindNext" => "cmd-find-next",
+        "terminal::FindPrevious" | "find::Newer" => "cmd-find-previous",
+        "terminal::ClearScrollback" => "cmd-clear-scrollback",
+        "terminal::ScrollPageUp" => "cmd-scroll-page-up",
+        "terminal::ScrollPageDown" => "cmd-scroll-page-down",
+        "terminal::ScrollToTop" => "cmd-scroll-top",
+        "terminal::ScrollToBottom" => "cmd-scroll-bottom",
+        "terminal::PreviousPrompt" => "cmd-previous-prompt",
+        "terminal::NextPrompt" => "cmd-next-prompt",
+        "plume::FontBigger" => "cmd-font-bigger",
+        "plume::FontSmaller" => "cmd-font-smaller",
+        "plume::FontReset" => "cmd-font-reset",
         other => return other.to_string(),
     };
     tr(key, &[])
@@ -1021,6 +1068,9 @@ fn key_group(action: &str) -> (usize, usize) {
             "plume::OpenPalette",
             "plume::OpenSettings",
             "plume::ToggleFullScreen",
+            "plume::FontBigger",
+            "plume::FontSmaller",
+            "plume::FontReset",
             "plume::Minimize",
             "plume::Hide",
             "plume::HideOthers",
@@ -1055,6 +1105,16 @@ fn key_group(action: &str) -> (usize, usize) {
             "terminal::Paste",
             "terminal::SelectAll",
             "terminal::Find",
+            "terminal::FindNext",
+            "terminal::FindPrevious",
+            "find::Newer",
+            "terminal::ClearScrollback",
+            "terminal::ScrollPageUp",
+            "terminal::ScrollPageDown",
+            "terminal::ScrollToTop",
+            "terminal::ScrollToBottom",
+            "terminal::PreviousPrompt",
+            "terminal::NextPrompt",
         ],
     ];
     for (g, list) in ORDER.iter().enumerate() {

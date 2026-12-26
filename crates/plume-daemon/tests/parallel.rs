@@ -138,6 +138,95 @@ fn act(c: &mut plume_ipc::Client, run: u64, action: RunAction) -> anyhow::Result
     }
 }
 
+/// 代理從「你現在看到的樣子」開始：沒提交的變更也在 worktree 裡，採用時只套代理改的。
+#[test]
+fn a_run_starts_from_the_working_tree_as_it_is() {
+    let dir = temp_dir();
+    let repo = dir.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(repo.join("a.rs"), "fn a() { mine() }\n").unwrap();
+    std::fs::write(repo.join("draft.rs"), "fn draft() {}\n").unwrap();
+    // 代理看得到兩個檔案，改了一個、加了一個。
+    let claude = fake(
+        &dir,
+        "claude",
+        "grep -q mine a.rs && printf 'fn a() { mine(); more() }\\n' > a.rs\ncp draft.rs page.rs",
+    );
+    let sock = dir.join("s.sock");
+    let server = start(
+        Daemon::bind(&sock)
+            .unwrap()
+            .agent_command("claude", claude.to_str().unwrap()),
+    );
+    let mut c = plume_ipc::connect(&sock, "test").unwrap();
+    let Response::Spawned { session: from } = c
+        .call(Request::Spawn(SpawnRequest {
+            program: Some("/bin/sh".into()),
+            args: vec!["-c".into(), "sleep 60".into()],
+            cwd: Some(repo.clone()),
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        }))
+        .unwrap()
+    else {
+        panic!()
+    };
+    let Response::Run { run } = c
+        .call(Request::Parallel(RunSpec {
+            from,
+            agents: vec!["claude".into()],
+            task: "接著做".into(),
+            acceptance: String::new(),
+            committed_only: false,
+        }))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_ne!(run.base, head);
+    assert!(run.note.as_deref().unwrap().contains("加上沒提交的變更"));
+    // 你的分支與暫存區沒有動。
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]).trim(), head);
+    assert_eq!(
+        git(&repo, &["status", "--porcelain"]),
+        " M a.rs\n?? draft.rs\n"
+    );
+    wait_file(&dir.join("claude-pwd.txt"));
+    let wt = repo.join(".plume/worktrees/p-1-claude");
+    wait_file(&wt.join("page.rs"));
+
+    let run = wait_run(&mut c, "sent", |r| r.lanes[0].state != State::Queued);
+    let Response::Handoffs { handoffs } = c.call(Request::Handoffs).unwrap() else {
+        panic!()
+    };
+    let s = handoffs[0].to_session.unwrap();
+    report(&mut c, s, "claude", Report::state(AgentState::Working));
+    report(&mut c, s, "claude", Report::state(AgentState::Done));
+    let run = wait_run(&mut c, "measured", |r| {
+        r.id == run.id && r.lanes[0].measured
+    });
+    assert_eq!(run.lanes[0].stat.map(|s| s.files), Some(2), "only its own");
+    act(&mut c, run.id, RunAction::Adopt { lane: "1".into() }).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.join("a.rs")).unwrap(),
+        "fn a() { mine(); more() }\n"
+    );
+    act(&mut c, run.id, RunAction::Undo).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.join("a.rs")).unwrap(),
+        "fn a() { mine() }\n"
+    );
+    c.call(Request::Shutdown).unwrap();
+    server.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn lanes_run_in_their_own_worktrees_and_one_is_adopted() {
     let dir = temp_dir();
@@ -191,6 +280,7 @@ fn lanes_run_in_their_own_worktrees_and_one_is_adopted() {
         agents: agents.iter().map(|a| a.to_string()).collect(),
         task: "加上分頁".into(),
         acceptance: "cargo test 通過".into(),
+        committed_only: true,
     };
     assert!(c.call(Request::Parallel(spec(&[]))).is_err());
     assert!(c.call(Request::Parallel(spec(&["vim"]))).is_err());

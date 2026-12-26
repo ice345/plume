@@ -249,6 +249,46 @@ fn text(c: Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&run(c)?).trim_end().to_owned())
 }
 
+/// 執行並從標準輸入餵 `body`；失敗時錯誤是 git 說的話。
+fn feed(mut c: Command, body: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    c.arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c
+        .spawn()
+        .map_err(|e| anyhow!(t!("g-cant-run", e = e.to_string())))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let body = body.to_vec();
+    // 另一條執行緒寫：內容很大時 git 可能先輸出錯誤，兩邊互等。
+    let writer = std::thread::spawn(move || stdin.write_all(&body));
+    let out = child.wait_with_output()?;
+    let wrote = writer.join().map_err(|_| anyhow!("寫給 git 失敗"))?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    wrote?;
+    Ok(())
+}
+
+/// 用完就刪的 index 檔。
+struct TempIndex(PathBuf);
+
+impl TempIndex {
+    fn git(&self, dir: &Path) -> Command {
+        let mut c = git(dir);
+        c.env("GIT_INDEX_FILE", plain(&self.0).as_ref());
+        c
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// `-z` 輸出的欄位。
 fn fields(bytes: &[u8]) -> Vec<String> {
     bytes
@@ -382,13 +422,11 @@ impl Repo {
     }
 
     /// 這個工作目錄相對 `commit` 的完整 patch（二進位檔案也在內），含未追蹤的檔案。
-    /// 會把所有變更加進 index：只用在 Plume 自己開的 worktree 上（並行執行的 lane）。
+    /// 用暫時的 index 算：代理自己暫存到一半的東西不會被動到。
     pub fn snapshot(&self, commit: &str) -> Result<Vec<u8>> {
         check_rev(commit)?;
-        let mut c = git(&self.root);
-        c.args(["add", "-A"]);
-        run(c)?;
-        let mut c = git(&self.root);
+        let index = self.whole_index()?;
+        let mut c = index.git(&self.root);
         c.args([
             "diff",
             "--cached",
@@ -400,6 +438,85 @@ impl Repo {
             "--",
         ]);
         run(c)
+    }
+
+    /// 把現在的工作目錄（含沒提交、沒追蹤的）存成一個提交，不動分支、index、檔案；
+    /// 沒有變更時就是 HEAD。並行執行從這裡開出 worktree：代理看到的是你現在看到的樣子。
+    pub fn stash_commit(&self, message: &str) -> Result<Option<String>> {
+        let head = self.head()?;
+        let Some(sha) = head.sha else {
+            return Ok(None);
+        };
+        let index = self.whole_index()?;
+        let mut c = index.git(&self.root);
+        c.arg("write-tree");
+        let tree = text(c)?;
+        let mut c = git(&self.root);
+        c.args(["rev-parse", "--verify", &format!("{sha}^{{tree}}")]);
+        if text(c)? == tree {
+            return Ok(Some(sha));
+        }
+        let mut c = git(&self.root);
+        // 這個提交只在 Plume 開的分支上：不用使用者的名字，也不因為沒設定名字、要簽名而失敗。
+        c.args(["-c", "user.name=Plume", "-c", "user.email=plume@localhost"])
+            .args(["-c", "commit.gpgSign=false"])
+            .args(["commit-tree", &tree, "-p", &sha, "-m", message]);
+        for k in ["AUTHOR", "COMMITTER"] {
+            c.env(format!("GIT_{k}_NAME"), "Plume")
+                .env(format!("GIT_{k}_EMAIL"), "plume@localhost");
+        }
+        Ok(Some(text(c)?))
+    }
+
+    /// 暫時的 index，內容是現在整個工作目錄。
+    fn whole_index(&self) -> Result<TempIndex> {
+        let index = self.temp_index()?;
+        let mut c = index.git(&self.root);
+        c.args(["add", "-A"]);
+        run(c)?;
+        Ok(index)
+    }
+
+    /// 複製一份 index（沒變的檔案不必重算），用完就刪。
+    fn temp_index(&self) -> Result<TempIndex> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut c = git(&self.root);
+        c.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+        let real = PathBuf::from(text(c)?);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("plume-index-{}-{n}", std::process::id()));
+        // 還沒加過任何東西的倉庫沒有 index：git 會從空的開始。
+        let _ = std::fs::remove_file(&path);
+        if real.exists() {
+            std::fs::copy(&real, &path).with_context(|| format!("無法複製 {}", real.display()))?;
+        }
+        Ok(TempIndex(path))
+    }
+
+    /// 直接套不上時（這邊也改過附近的行）做一次三方合併：合得起來就回傳「套在現在的工作目錄上」的
+    /// patch，之後照樣全有或全無地套、照樣能拿掉；有衝突是 None。全程不動檔案與真的 index。
+    pub fn merge_patch(&self, patch: &[u8]) -> Result<Option<Vec<u8>>> {
+        let index = self.whole_index()?;
+        let mut c = index.git(&self.root);
+        c.arg("write-tree");
+        let before = text(c)?;
+        let mut c = index.git(&self.root);
+        c.args(["apply", "--cached", "--3way", "--whitespace=nowarn"]);
+        if feed(c, patch).is_err() {
+            return Ok(None);
+        }
+        let mut c = index.git(&self.root);
+        c.args([
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--binary",
+            "-M",
+            &before,
+            "--",
+        ]);
+        run(c).map(Some)
     }
 
     /// 把 patch 套到這個工作目錄（只改檔案，不動 index）。`check`：只看套不套得上，不改。
@@ -414,27 +531,9 @@ impl Repo {
     }
 
     fn run_apply(&self, patch: &[u8], flags: &[&str]) -> Result<()> {
-        use std::io::Write as _;
         let mut c = git(&self.root);
         c.args(["apply", "--whitespace=nowarn"]).args(flags);
-        c.arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = c
-            .spawn()
-            .map_err(|e| anyhow!(t!("g-cant-run", e = e.to_string())))?;
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        let body = patch.to_vec();
-        // 另一條執行緒寫：patch 很大時 git 可能先輸出錯誤，兩邊互等。
-        let writer = std::thread::spawn(move || stdin.write_all(&body));
-        let out = child.wait_with_output()?;
-        let wrote = writer.join().map_err(|_| anyhow!("寫入 git apply 失敗"))?;
-        if !out.status.success() {
-            bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-        }
-        wrote?;
-        Ok(())
+        feed(c, patch)
     }
 
     /// 在這個倉庫本機的 `info/exclude` 加上一行（不提交、不影響別人；已經有就不加）。
@@ -479,12 +578,17 @@ impl Repo {
         Ok(())
     }
 
-    /// 已追蹤的檔案相對 HEAD 的完整 diff（統一格式的文字，交接時帶給接手的代理）。
-    /// 未追蹤的檔案不在裡面（變更清單裡有）。
+    /// 相對 HEAD 的完整 diff（統一格式的文字，交接時帶給接手的代理），含未追蹤的檔案（整個是新增）。
+    /// 太大的未追蹤檔案不放內容，變更清單裡有它。
     pub fn patch(&self) -> Result<String> {
         let head = self.head()?;
         let base = self.base(&head)?;
-        let mut c = git(&self.root);
+        let index = self.temp_index()?;
+        // 只登記有這些檔案，不把內容寫進倉庫。
+        let mut c = index.git(&self.root);
+        c.args(["add", "--intent-to-add", "--", "."]);
+        run(c)?;
+        let mut c = index.git(&self.root);
         c.args([
             "diff",
             "--no-ext-diff",
@@ -493,7 +597,16 @@ impl Repo {
             "-U3",
             &base,
             "--",
+            ".",
         ]);
+        for f in self.files_against(&base)? {
+            if f.status == Status::Untracked
+                && std::fs::metadata(self.root.join(&f.path))
+                    .is_ok_and(|m| m.len() > MAX_UNTRACKED_BYTES)
+            {
+                c.arg(format!(":(exclude,literal){}", f.path));
+            }
+        }
         Ok(String::from_utf8_lossy(&run(c)?).into_owned())
     }
 
@@ -1117,6 +1230,104 @@ mod tests {
         repo.remove_worktree(&wt_path, true).unwrap();
         repo.delete_branch("plume/p-1-claude").unwrap();
         assert!(!repo.branch_exists("plume/p-1-claude").unwrap());
+    }
+
+    fn index_bytes(dir: &Path) -> Vec<u8> {
+        std::fs::read(dir.join(".git/index")).unwrap()
+    }
+
+    #[test]
+    fn the_full_patch_has_new_files_and_leaves_the_index_alone() {
+        let (dir, repo) = repo_with_commit();
+        write(&dir, "src/a.rs", "fn a() {\n    2\n}\n");
+        write(&dir, "src/new file.rs", "pub fn new() {}\n");
+        write(&dir, "target/out.txt", "ignored\n");
+        write(&dir, "huge.log", &"x\n".repeat(3 << 20));
+        let before = index_bytes(&dir);
+        let p = repo.patch().unwrap();
+        assert!(p.contains("+    2"), "{p}");
+        assert!(p.contains("+pub fn new() {}"), "{p}");
+        assert!(p.contains("new file mode"), "{p}");
+        assert!(!p.contains("ignored") && !p.contains("huge.log"), "{p}");
+        assert_eq!(index_bytes(&dir), before);
+        // 量一個 worktree 也不動它的 index（代理自己暫存到一半的東西）。
+        let base = repo.head().unwrap().sha.unwrap();
+        assert!(!repo.snapshot(&base).unwrap().is_empty());
+        assert_eq!(index_bytes(&dir), before);
+    }
+
+    #[test]
+    fn a_repo_without_commits_gives_a_full_patch_too() {
+        let dir = temp_dir();
+        sh_git(&dir, &["init", "-q"]);
+        write(&dir, "a.txt", "one\n");
+        let repo = Repo::discover(&dir).unwrap().unwrap();
+        assert!(repo.patch().unwrap().contains("+one"));
+    }
+
+    #[test]
+    fn the_working_tree_becomes_a_commit_without_moving_anything() {
+        let (dir, repo) = repo_with_commit();
+        let head = repo.head().unwrap().sha.unwrap();
+        assert_eq!(repo.stash_commit("x").unwrap().unwrap(), head, "clean");
+        write(&dir, "src/a.rs", "fn a() {\n    2\n}\n");
+        write(&dir, "src/new.rs", "pub fn new() {}\n");
+        let before = index_bytes(&dir);
+        let c = repo.stash_commit("wip").unwrap().unwrap();
+        assert_ne!(c, head);
+        assert_eq!(repo.head().unwrap().sha.unwrap(), head);
+        assert_eq!(index_bytes(&dir), before);
+        assert_eq!(repo.changes().unwrap().files.len(), 2);
+
+        // worktree 從它開出：一開始就有沒提交的變更，相對它又沒有變更。
+        let path = dir.join(".plume/worktrees/p-1-claude");
+        repo.exclude("/.plume/").unwrap();
+        let wt = repo.add_worktree(&path, "plume/p-1", Some(&c)).unwrap();
+        assert!(path.join("src/new.rs").exists());
+        assert!(wt.changes_since(&c).unwrap().files.is_empty());
+        // 代理接著改：只有它的修改套回來，你的變更不會再套一次。
+        write(&path, "src/new.rs", "pub fn new() -> u8 { 1 }\n");
+        let patch = wt.snapshot(&c).unwrap();
+        repo.apply(&patch, true).unwrap();
+        repo.apply(&patch, false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/new.rs")).unwrap(),
+            "pub fn new() -> u8 { 1 }\n"
+        );
+    }
+
+    #[test]
+    fn a_patch_is_merged_when_both_sides_changed_nearby_lines() {
+        let (dir, repo) = repo_with_commit();
+        let body = |a: &str, z: &str| format!("{a}\nb\nc\nd\n{z}\n");
+        write(&dir, "f.txt", &body("a", "z"));
+        sh_git(&dir, &["add", "-A"]);
+        sh_git(&dir, &["commit", "-q", "-m", "f"]);
+        let base = repo.head().unwrap().sha.unwrap();
+        repo.exclude("/.plume/").unwrap();
+        let path = dir.join(".plume/worktrees/p-1");
+        let wt = repo.add_worktree(&path, "plume/p-1", Some(&base)).unwrap();
+        write(&path, "f.txt", &body("a", "Z"));
+        let patch = wt.snapshot(&base).unwrap();
+        // 這邊改了 patch 上下文裡的一行：直接套不上，三方合併可以。
+        write(&dir, "f.txt", "a\nb\nC\nd\nz\n");
+        assert!(repo.apply(&patch, true).is_err());
+        let before = index_bytes(&dir);
+        let merged = repo.merge_patch(&patch).unwrap().expect("merges");
+        repo.apply(&merged, true).unwrap();
+        repo.apply(&merged, false).unwrap();
+        let read = || std::fs::read_to_string(dir.join("f.txt")).unwrap();
+        assert_eq!(read(), "a\nb\nC\nd\nZ\n");
+        repo.unapply(&merged).unwrap();
+        assert_eq!(read(), "a\nb\nC\nd\nz\n");
+        assert_eq!(index_bytes(&dir), before);
+        // 改了同一行：有衝突，不給 patch，檔案不動。
+        write(&dir, "f.txt", &body("a", "mine"));
+        assert!(repo.merge_patch(&patch).unwrap().is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("f.txt")).unwrap(),
+            body("a", "mine")
+        );
     }
 
     #[test]

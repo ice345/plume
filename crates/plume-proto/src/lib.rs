@@ -75,6 +75,8 @@ pub enum ClientMessage {
     Resync,
     /// 這個客戶端畫的配色（見 [`TermColors`]）。
     Colors(TermColors),
+    /// 清掉回滾，畫面留著。daemon 清了以後當成輸出送給每個客戶端。
+    ClearScrollback,
 }
 
 /// 一個終端資料幀。

@@ -67,8 +67,10 @@ pub struct Sheet {
     choice: usize,
     /// 並行執行模式：勾選了哪幾個代理（[`PARALLEL_AGENTS`] 的順序）。None 是交接。
     parallel: Option<Vec<bool>>,
-    /// 交出者的工作目錄有沒提交的變更（並行執行的 worktree 不會包含它們）。
+    /// 交出者的工作目錄有沒提交的變更：並行執行時多問一句要不要帶上。
     pub dirty: bool,
+    /// 並行執行從上一次提交開始，不帶沒提交的變更。
+    committed_only: bool,
     /// 這台電腦上沒找到的代理（檢測清單的名稱）。還沒檢查完時是空的。
     missing: Vec<&'static str>,
     /// 打開時就填好的任務與驗收：和現在不一樣就是使用者打過字了。
@@ -200,6 +202,7 @@ impl Sheet {
             choice,
             parallel: prefill.parallel.then(|| vec![true; PARALLEL_AGENTS.len()]),
             dirty: false,
+            committed_only: false,
             missing: Vec::new(),
             prefilled: (prefill.task, prefill.accept),
             task,
@@ -299,6 +302,7 @@ impl Sheet {
                 .collect(),
             task: self.task.read(cx).text().trim().to_owned(),
             acceptance: self.accept.read(cx).text().trim().to_owned(),
+            committed_only: self.dirty && self.committed_only,
         })
     }
 
@@ -428,6 +432,14 @@ impl Render for Sheet {
                 }
             })))
         });
+        let start = (parallel && self.dirty).then(|| {
+            Choices::new(
+                "parallel-start",
+                [t!("start-as-is"), t!("start-committed")],
+                usize::from(self.committed_only),
+            )
+            .on_select(set(Rc::new(|s, i| s.committed_only = i == 1)))
+        });
         let diff = Choices::new(
             "handoff-diff",
             [t!("diff-none"), t!("diff-files"), t!("diff-full")],
@@ -488,12 +500,11 @@ impl Render for Sheet {
                         d.text_color(color(c.state_error)).child(e)
                     })
                     .when(self.error.is_none(), |d| {
-                        d.text_color(color(c.ink_soft))
-                            .child(match (parallel, self.dirty) {
-                                (true, true) => t!("note-dirty"),
-                                (true, false) => t!("note-parallel"),
-                                _ => t!("note-handoff"),
-                            })
+                        d.text_color(color(c.ink_soft)).child(if parallel {
+                            t!("note-parallel")
+                        } else {
+                            t!("note-handoff")
+                        })
                     }),
             )
             .when(!parallel, |d| {
@@ -570,6 +581,7 @@ impl Render for Sheet {
             })
             .child(Self::row(t, t!("row-task"), self.task.clone()))
             .child(Self::row(t, t!("row-accept"), self.accept.clone()))
+            .children(start.map(|s| Self::row(t, t!("row-start"), s)))
             .when(!parallel, |d| {
                 d.child(Self::row(
                     t,

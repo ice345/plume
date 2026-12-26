@@ -273,6 +273,16 @@ fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// 備份是「Plume 碰它之前」的樣子：檔案裡已經有 plume 的 hook、備份也在時不覆蓋，
+/// 不然重裝或拿掉一次，備份就變成有 hook 的那一份了。
+fn back_up(path: &Path, current: &Value) -> Result<PathBuf> {
+    let b = backup_path(path);
+    if installed(current) == 0 || !b.exists() {
+        std::fs::copy(path, &b)?;
+    }
+    Ok(b)
+}
+
 fn to_text(v: &Value) -> String {
     let mut s = serde_json::to_string_pretty(v).unwrap_or_default();
     s.push('\n');
@@ -292,10 +302,8 @@ pub fn install_files(
     let text = to_text(&settings);
     let mut backup = None;
     if !dry_run {
-        if original.is_some() {
-            let b = backup_path(&paths.hooks);
-            std::fs::copy(&paths.hooks, &b)?;
-            backup = Some(b);
+        if let Some(before) = &original {
+            backup = Some(back_up(&paths.hooks, before)?);
         }
         write_atomic(&paths.hooks, text.as_bytes())?;
         write_atomic(&paths.skill, skill(agent).as_bytes())?;
@@ -316,11 +324,10 @@ pub fn uninstall_files(paths: &Paths, dry_run: bool) -> Result<Outcome> {
     let mut removed = 0;
     let mut backup = None;
     if let Some(mut settings) = read_json(&paths.hooks)? {
+        let before = settings.clone();
         removed = uninstall(&mut settings);
         if removed > 0 && !dry_run {
-            let b = backup_path(&paths.hooks);
-            std::fs::copy(&paths.hooks, &b)?;
-            backup = Some(b);
+            backup = Some(back_up(&paths.hooks, &before)?);
             write_atomic(&paths.hooks, to_text(&settings).as_bytes())?;
         }
     }
@@ -553,6 +560,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&paths.hooks).unwrap(), "{ not json");
         std::fs::write(&paths.hooks, "{\"description\": \"mine\"}").unwrap();
         let (o, _) = install_files(Agent::Codex, &paths, &plume(), false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(o.backup.unwrap()).unwrap(),
+            "{\"description\": \"mine\"}"
+        );
+        // 再裝一次（更新 hook）：備份還是 Plume 碰它之前的樣子。
+        let (o, _) = install_files(Agent::Codex, &paths, &app, false).unwrap();
         assert_eq!(
             std::fs::read_to_string(o.backup.unwrap()).unwrap(),
             "{\"description\": \"mine\"}"

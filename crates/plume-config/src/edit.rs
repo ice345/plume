@@ -121,6 +121,8 @@ pub const TEMPLATE: &str = "\
 # [terminal]
 # theme = \"auto\"          # 跟著介面光線；或 \"plume-light\"、\"plume-afternoon\"、\"plume-dark\"
 # scrollback = 10000
+# option_as_alt = true    # Option 當 Alt；false：Option 打特殊字元（ø、é、@…）
+# clipboard_write = true  # 程式可以寫剪貼簿（OSC 52）
 #
 # [keys]
 # \"cmd-shift-c\" = \"terminal::Copy\"
@@ -149,6 +151,8 @@ pub const TEMPLATE_EN: &str = "\
 # [terminal]
 # theme = \"auto\"          # follow the interface light; or \"plume-light\", \"plume-afternoon\", \"plume-dark\"
 # scrollback = 10000
+# option_as_alt = true    # Option acts as Alt; false: Option types characters (ø, é, @…)
+# clipboard_write = true  # programs may write the clipboard (OSC 52)
 #
 # [keys]
 # \"cmd-shift-c\" = \"terminal::Copy\"

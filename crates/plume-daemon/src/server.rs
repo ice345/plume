@@ -472,6 +472,7 @@ impl State {
                     session: Some(id),
                     program: launch.program.clone(),
                     args: launch.args.clone(),
+                    env: launch.env.clone(),
                     cwd: launch.cwd.clone(),
                     cols: size.cols,
                     rows: size.rows,
@@ -586,7 +587,7 @@ impl State {
             self.seed_agent(&e, rec);
             self.publish(id, &e);
         }
-        e.session.resume(&spec)?;
+        e.session.resume(&spec, &t!("d-restarted"))?;
         e.git.lock().unwrap().dirty = true;
         if let Some(t) = e.terminal {
             self.with_store("記下重新開始", |s| {
@@ -704,7 +705,7 @@ impl State {
                 program: t.program.clone(),
                 args: t.args.clone(),
                 cwd: t.cwd.clone(),
-                env: Vec::new(),
+                env: t.env.clone(),
             };
             let program = launch
                 .spawn(id, &self.socket)
@@ -2138,6 +2139,12 @@ fn handle(
         Request::Resync { session } => {
             attached_control(attached, session)?
                 .send(ClientMessage::Resync)
+                .map_err(|_| anyhow!(t!("d-session-ended", id = session)))?;
+            Response::Done
+        }
+        Request::ClearScrollback { session } => {
+            attached_control(attached, session)?
+                .send(ClientMessage::ClearScrollback)
                 .map_err(|_| anyhow!(t!("d-session-ended", id = session)))?;
             Response::Done
         }

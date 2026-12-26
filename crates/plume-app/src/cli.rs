@@ -88,18 +88,19 @@ plume — 終端工作台
                                               的回覆（ID 在 Plume 的終端裡可以省略，TEXT 為 - 時讀標準輸入）
   plume handoff send|cancel|retry h-N         送出草稿、取消、重試
   plume handoffs [--json]                     列出交接
-  plume parallel [ID] TASK... [--agents claude,codex] [--accept TEXT] [--wait] [--timeout SECS] [--json]
+  plume parallel [ID] TASK... [--agents claude,codex] [--accept TEXT] [--committed] [--wait] [--timeout SECS] [--json]
                                               並行執行（別名 divisi）：同一個任務交給幾個代理，各自在倉庫裡的
-                                              worktree（.plume/worktrees/p-N-代理，分支 plume/p-N-代理）從目前的
-                                              提交開始做；--wait 等全部做完，印出比較（狀態、測試、變更、用時）
+                                              worktree（.plume/worktrees/p-N-代理，分支 plume/p-N-代理）從現在的
+                                              樣子（含沒提交的變更）開始做，--committed 從上一次提交開始；
+                                              --wait 等全部做完，印出比較（狀態、測試、變更、用時）
   plume parallel ls | show p-N [--json]       列出並行執行、看一次的比較
   plume parallel adopt p-N LANE               採用一個（1、2… 或代理名稱）：把它相對基準提交的變更套到原本的
                                               工作目錄（套不上就什麼都不改）
   plume parallel adopt p-N --undo             把剛採用的變更拿掉，回到採用之前（worktree 還沒清掉時）
   plume parallel clean p-N [--force]          拿掉這次的 worktree 與分支（還沒採用、或有終端開在裡面時要 --force；代理還在做事時不行）
-  plume broadcast [--to ID,ID] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
-                                              廣播（別名 tutti）：同一句話貼給每個有代理的終端並按 Enter（或只給
-                                              --to 的終端）。先列出收件者與會不會送，確認後才送；不在終端機裡
+  plume broadcast [--to ID,ID|--all] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
+                                              廣播（別名 tutti）：同一句話貼給同一個專案裡每個有代理的終端並按
+                                              Enter（--all 連其他專案，--to 只給指名的終端）。先列出收件者與會不會送，確認後才送；不在終端機裡
                                               （代理、腳本）要加 --yes。不送：沒有代理的終端、在等你回答的代理。
                                               每次送出都記進審計日誌（TEXT 為 - 時讀標準輸入）
   plume hook claude|codex                     給代理的 hook 用：從標準輸入讀載荷，轉成狀態上報
@@ -153,10 +154,11 @@ plume — a terminal workbench for coding agents
                                               terminal; TEXT - reads standard input)
   plume handoff send|cancel|retry h-N         send a draft, cancel, retry
   plume handoffs [--json]                     list handoffs
-  plume parallel [ID] TASK... [--agents claude,codex] [--accept TEXT] [--wait] [--timeout SECS] [--json]
+  plume parallel [ID] TASK... [--agents claude,codex] [--accept TEXT] [--committed] [--wait] [--timeout SECS] [--json]
                                               run in parallel (alias divisi): give one task to several agents, each in
                                               a worktree of the repository (.plume/worktrees/p-N-AGENT, branch
-                                              plume/p-N-AGENT) from the current commit; --wait prints a comparison
+                                              plume/p-N-AGENT) from what is there now, uncommitted changes included
+                                              (--committed: from the last commit); --wait prints a comparison
                                               (state, tests, changes, time) when all are done
   plume parallel ls | show p-N [--json]       list parallel runs, show one comparison
   plume parallel adopt p-N LANE               adopt one (1, 2… or the agent name): apply its changes against the base
@@ -164,9 +166,10 @@ plume — a terminal workbench for coding agents
   plume parallel adopt p-N --undo             take the adopted changes back out (until the worktrees are cleaned)
   plume parallel clean p-N [--force]          remove the run's worktrees and branches (--force if none was adopted or a terminal
                                               is open there; refused while an agent works there)
-  plume broadcast [--to ID,ID] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
+  plume broadcast [--to ID,ID|--all] [--agent claude|codex] [--yes] [--dry-run] [--json] TEXT...
                                               broadcast (alias tutti): paste the same text into every terminal with an
-                                              agent and press Enter (or only --to terminals). Lists the recipients first
+                                              agent in this project and press Enter (--all: other projects too, --to:
+                                              only these terminals). Lists the recipients first
                                               and sends after you confirm; outside a terminal (agents, scripts) add
                                               --yes. Skipped: terminals without an agent, agents waiting for you.
                                               Every send is recorded in the audit log (TEXT - reads standard input)
@@ -1489,7 +1492,7 @@ mod unix {
         let p = Parsed::new(
             args,
             &["--agents", "--task", "--accept", "--timeout"],
-            &["--wait", "--json"],
+            &["--wait", "--json", "--committed"],
         )?;
         let (from, rest) = match p.positional.first().map(|a| a.parse::<u64>()) {
             Some(Ok(id)) => (id, &p.positional[1..]),
@@ -1530,6 +1533,7 @@ mod unix {
             agents,
             task,
             acceptance: p.value("--accept").unwrap_or_default().to_owned(),
+            committed_only: p.has("--committed"),
         };
         let json = p.has("--json");
         let mut c = connect()?;
@@ -1768,7 +1772,7 @@ mod unix {
         let p = Parsed::new(
             args,
             &["--to", "--agent"],
-            &["--yes", "--dry-run", "--json"],
+            &["--all", "--yes", "--dry-run", "--json"],
         )?;
         let text = match p.positional.as_slice() {
             [dash] if dash == "-" => {
@@ -1797,6 +1801,7 @@ mod unix {
         let spec = |dry_run| plume_ipc::BroadcastSpec {
             from,
             to: to.clone(),
+            everywhere: p.has("--all"),
             agent: p.value("--agent").map(str::to_owned),
             text: text.clone(),
             dry_run,

@@ -17,6 +17,7 @@ use libghostty_vt::report::ColorScheme;
 use libghostty_vt::screen::CellWide;
 use libghostty_vt::search::{MatchBuffer, Search, Status};
 use libghostty_vt::snapshot::Decoder;
+use libghostty_vt::style::{StyleColor, Underline};
 use plume_proto::{GridSize, TermColors};
 
 use crate::VtEngine;
@@ -75,6 +76,14 @@ pub enum SelectUnit {
     Line,
 }
 
+/// 滑鼠底下的連結。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSpan {
+    pub url: String,
+    /// 視口的（列, 起始欄, 結束欄），兩端都含。
+    pub cells: Vec<(u16, u16, u16)>,
+}
+
 /// 貼上的結果。
 #[derive(Debug, PartialEq, Eq)]
 pub enum PasteOutcome {
@@ -90,6 +99,36 @@ struct Effects {
     responses: Vec<u8>,
     /// 配色的深淺（回答 `CSI ? 996 n`）。還不知道配色時不回答。
     scheme: Option<ColorScheme>,
+    accept_clipboard: bool,
+    clipboard: Option<String>,
+}
+
+/// 程式寫進剪貼簿的文字最多多大。
+const MAX_CLIPBOARD: usize = 1024 * 1024;
+
+impl effect::OnClipboardWrite for Effects {
+    fn on_clipboard_write<'t>(
+        &mut self,
+        _terminal: &'t Terminal<'_>,
+        write: effect::ClipboardWrite<'t>,
+    ) -> effect::Replied {
+        // 只收文字；清空剪貼簿的要求（沒有內容）不理。
+        let text = write
+            .contents()
+            .find(|c| c.mime.starts_with(b"text/plain"))
+            .map(|c| c.data)
+            .filter(|d| !d.is_empty() && d.len() <= MAX_CLIPBOARD)
+            .and_then(|d| std::str::from_utf8(d).ok());
+        match text {
+            Some(t) if self.accept_clipboard => {
+                self.clipboard = Some(t.to_owned());
+                write.reply(Ok(())).finish()
+            }
+            _ => write
+                .reply(Err(effect::ClipboardWriteError::Unsupported))
+                .finish(),
+        }
+    }
 }
 
 impl effect::OnPtyWrite for Effects {
@@ -127,11 +166,12 @@ impl GhosttyEngine {
         // 預設的位元組上限只有 10KB（以約 400KB 的 page 取整），會把行數上限架空；只用行數控制。
         gh(term.set_scrollback_max_bytes(Some(usize::MAX)))?;
         gh(term.set_scrollback_max_lines(Some(scrollback_lines)))?;
-        gh(gh(
+        gh(gh(gh(
             gh(gh(term.register_effects(Effects::default()))?.with_on_pty_write())?
                 .with_on_color_scheme(),
         )?
-        .with_on_xtversion())?;
+        .with_on_xtversion())?
+        .with_on_clipboard_write())?;
         let size = GridSize::new(gh(term.cols())?, gh(term.rows())?);
         Ok(Self {
             term,
@@ -310,17 +350,65 @@ impl GhosttyEngine {
         Ok((snapshot, &mut self.rows, &mut self.cells))
     }
 
-    /// 從 `anchor` 選到 `head`，兩端都含在內。座標是視口的（欄, 列），呼叫端負責夾在範圍內。
+    /// 視口第 `row` 列在整個緩衝區（含回滾）裡是第幾列。
+    pub fn screen_row(&self, row: u16) -> u32 {
+        let top = self.term.scrollbar().map_or(0, |s| s.offset);
+        u32::try_from(top)
+            .unwrap_or(u32::MAX)
+            .saturating_add(row.into())
+    }
+
+    /// 往上捲了的時候：（畫面第一列、整個緩衝區的列數、畫面的列數）。在最底下時是 None。
+    pub fn scrolled_back(&self) -> Option<(u64, u64, u64)> {
+        if self.term.viewport_active().unwrap_or(true) {
+            return None;
+        }
+        let s = self.term.scrollbar().ok()?;
+        Some((s.offset, s.total, s.len))
+    }
+
+    /// 清掉回滾，畫面留著。引擎正在收一個還沒完的序列時不能插進去，回傳 None；
+    /// 清了就回傳要給其他客戶端套用的位元組。
+    pub fn clear_scrollback(&mut self) -> Option<&'static [u8]> {
+        const ERASE: &[u8] = b"\x1b[3J";
+        if !self.term.is_vt_ground().unwrap_or(false) {
+            return None;
+        }
+        self.feed(ERASE);
+        Some(ERASE)
+    }
+
+    /// 程式用 OSC 52 寫剪貼簿時留下來（GUI 端打開；plumed 的引擎不收）。
+    pub fn accept_clipboard(&mut self, on: bool) -> Result<()> {
+        gh(self.term.effect_handler_mut::<Effects>())?.accept_clipboard = on;
+        Ok(())
+    }
+
+    /// 取走程式寫進剪貼簿的文字。
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.term
+            .effect_handler_mut::<Effects>()
+            .ok()
+            .and_then(|e| e.clipboard.take())
+    }
+
+    /// 從 `anchor` 選到 `head`，兩端都含在內。座標是整個緩衝區的（欄, 列），見
+    /// [`Self::screen_row`]：拖曳時畫面還在捲也不會跑掉。`rect` 是選一塊矩形（只有按格選時）。
     ///
     /// 選取只存在 GUI 端的引擎裡。它是 tracked pin，會影響 resize 時的 reflow
     /// （見 docs/upstream/libghostty-patches.md §6），所以 GUI 在 resize 時清掉選取。
-    pub fn select(&mut self, anchor: (u16, u16), head: (u16, u16), unit: SelectUnit) -> Result<()> {
+    pub fn select(
+        &mut self,
+        anchor: (u16, u32),
+        head: (u16, u32),
+        unit: SelectUnit,
+        rect: bool,
+    ) -> Result<()> {
         let t = &self.term;
-        let at =
-            |(x, y): (u16, u16)| gh(t.grid_ref(Point::Viewport(Coordinate { x, y: y as u32 })));
+        let at = |(x, y): (u16, u32)| gh(t.grid_ref(Point::Screen(Coordinate { x, y })));
         let forward = (anchor.1, anchor.0) <= (head.1, head.0);
         let selection = match unit {
-            SelectUnit::Cell => Some(t.select(at(anchor)?, at(head)?, false)),
+            SelectUnit::Cell => Some(t.select(at(anchor)?, at(head)?, rect)),
             SelectUnit::Word => {
                 // 雙擊後拖曳：兩端各自找「朝對方方向最近的字」，再取外側邊界。
                 let near_anchor = gh(t.select_word_between(at(anchor)?, at(head)?).finish())?;
@@ -401,6 +489,11 @@ impl GhosttyEngine {
     /// 視口 (欄, 列) 上的連結：先看 OSC 8 超連結，再找輸出文字裡的網址（軟換行接起來找）。
     /// 只回傳 [`LINK_SCHEMES`] 裡的協定，其他（例如 `vscode://`）一律不開。
     pub fn link_at(&self, at: (u16, u16)) -> Result<Option<String>> {
+        Ok(self.link_span(at)?.map(|l| l.url))
+    }
+
+    /// 同 [`Self::link_at`]，連同它佔了視口的哪些格子（滑過時畫底線）。
+    pub fn link_span(&self, at: (u16, u16)) -> Result<Option<LinkSpan>> {
         let t = &self.term;
         let cell = |x: u16, y: u32| gh(t.grid_ref(Point::Viewport(Coordinate { x, y })));
         let here = cell(at.0, at.1 as u32)?;
@@ -408,8 +501,27 @@ impl GhosttyEngine {
         if let Ok(n) = here.hyperlink_uri(&mut buf)
             && n > 0
         {
-            let uri = String::from_utf8_lossy(&buf[..n]).into_owned();
-            return Ok(allowed_link(&uri).then_some(uri));
+            let uri = buf[..n].to_vec();
+            // 同一列上左右相鄰、同一個目標的格子。
+            let same = |x: u16| {
+                let mut b = vec![0u8; 4096];
+                cell(x, at.1 as u32)
+                    .ok()
+                    .and_then(|r| r.hyperlink_uri(&mut b).ok())
+                    .is_some_and(|n| b[..n] == uri[..])
+            };
+            let (mut a, mut z) = (at.0, at.0);
+            while a > 0 && same(a - 1) {
+                a -= 1;
+            }
+            while z + 1 < self.size.cols && same(z + 1) {
+                z += 1;
+            }
+            let url = String::from_utf8_lossy(&uri).into_owned();
+            return Ok(allowed_link(&url).then(|| LinkSpan {
+                url,
+                cells: vec![(at.1, a, z)],
+            }));
         }
 
         // 收集這個邏輯行（往上找到行首、往下找到行尾），記下每個字對應的格子。
@@ -449,19 +561,33 @@ impl GhosttyEngine {
         else {
             return Ok(None);
         };
-        Ok(url_around(&chars, i))
+        let Some((from, to)) = url_around(&chars, i) else {
+            return Ok(None);
+        };
+        // 一列一段；寬字元的尾格也算進去。
+        let mut cells: Vec<(u16, u16, u16)> = Vec::new();
+        for &(x, y) in &owner[from..to] {
+            match cells.last_mut() {
+                Some((row, _, end)) if u32::from(*row) == y => *end = x,
+                _ => cells.push((y as u16, x, x)),
+            }
+        }
+        Ok(Some(LinkSpan {
+            url: chars[from..to].iter().collect(),
+            cells,
+        }))
     }
 
     /// 診斷用：列出作用區裡「有內容或有背景」的格子與游標，一行一格。兩端分歧時拿來 diff。
     pub fn grid_dump(&mut self) -> Result<Vec<String>> {
         let mut out = Vec::new();
         self.walk_active(|y, x, g, look| {
-            if g.is_empty() && look.bg == "None" && !look.inverse {
+            if g.is_empty() && look.bg == StyleColor::None && !look.inverse {
                 return;
             }
             let text: String = g.iter().collect();
             out.push(format!(
-                "{y:>3},{x:>3} {text:?} fg={} bg={} b={} i={} f={} inv={} hid={} s={} u={} w={}",
+                "{y:>3},{x:>3} {text:?} fg={:?} bg={:?} b={} i={} f={} inv={} hid={} s={} u={:?} w={}",
                 look.fg,
                 look.bg,
                 look.bold as u8,
@@ -484,6 +610,8 @@ impl GhosttyEngine {
     }
 
     /// 逐格走訪作用區：回呼收到 (列, 欄, 字素, 外觀)。
+    ///
+    /// 每次檢查點、每次看畫面都走一遍全部的格子，所以不配置記憶體，空白格也不去查樣式。
     fn walk_active(&mut self, mut visit: impl FnMut(u16, u16, &[char], &CellLook)) -> Result<()> {
         if !gh(self.term.viewport_active())? {
             bail!("grid walk needs the viewport at the active area");
@@ -491,33 +619,44 @@ impl GhosttyEngine {
         let snapshot = gh(self.render.update(&self.term))?;
         let mut row_iter = gh(self.rows.update(&snapshot))?;
         let mut y: u16 = 0;
+        let mut text: Vec<char> = vec!['\0'; 16];
         while let Some(row) = row_iter.next() {
             let mut cell_iter = gh(self.cells.update(row))?;
             let mut x: u16 = 0;
             while let Some(cell) = cell_iter.next() {
-                let graphemes = gh(cell.graphemes())?;
-                let style = gh(cell.style())?;
-                let wide = match gh(gh(cell.raw_cell())?.wide())? {
+                let raw = gh(cell.raw_cell())?;
+                let wide = match gh(raw.wide())? {
                     CellWide::Narrow => 0,
                     CellWide::Wide => 1,
                     CellWide::SpacerTail => 2,
                     CellWide::SpacerHead => 3,
                 };
+                let len = gh(cell.graphemes_len())? as usize;
+                if len == 0 && !gh(raw.has_styling())? {
+                    visit(y, x, &[], &CellLook::blank(wide));
+                    x += 1;
+                    continue;
+                }
+                if text.len() < len {
+                    text.resize(len, '\0');
+                }
+                gh(cell.graphemes_buf(&mut text))?;
+                let style = gh(cell.style())?;
                 // 雜湊樣式本身的顏色規格（預設 / 色盤索引 / RGB），不用解析後的 RGB：
                 // GUI 會套用 Plume 的終端主題，daemon 不會，兩端解析後的顏色本來就不同。
                 let look = CellLook {
-                    fg: format!("{:?}", style.fg_color),
-                    bg: format!("{:?}", style.bg_color),
+                    fg: style.fg_color,
+                    bg: style.bg_color,
                     bold: style.bold,
                     italic: style.italic,
                     faint: style.faint,
                     inverse: style.inverse,
                     invisible: style.invisible,
                     strikethrough: style.strikethrough,
-                    underline: format!("{:?}", style.underline),
+                    underline: style.underline,
                     wide,
                 };
-                visit(y, x, &graphemes, &look);
+                visit(y, x, &text[..len], &look);
                 x += 1;
             }
             y += 1;
@@ -535,7 +674,7 @@ fn allowed_link(uri: &str) -> bool {
 }
 
 /// 在 `chars[i]` 所在的詞裡找網址：詞以空白與引號、角括號為界，去掉結尾的標點與不成對的右括號。
-fn url_around(chars: &[char], i: usize) -> Option<String> {
+fn url_around(chars: &[char], i: usize) -> Option<(usize, usize)> {
     let stop = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`');
     if stop(chars[i]) {
         return None;
@@ -552,7 +691,8 @@ fn url_around(chars: &[char], i: usize) -> Option<String> {
     // 網址可能前面黏著別的字（例如 `(https://…`）：從協定開始的地方切。
     let lower = word.to_ascii_lowercase();
     let offset = LINK_SCHEMES.iter().filter_map(|s| lower.find(s)).min()?;
-    if start + word[..offset].chars().count() > i {
+    let from = start + word[..offset].chars().count();
+    if from > i {
         return None; // 點的是協定前面的字
     }
     let mut url = word[offset..].to_owned();
@@ -570,22 +710,66 @@ fn url_around(chars: &[char], i: usize) -> Option<String> {
             break;
         }
     }
-    allowed_link(&url).then_some(url)
+    allowed_link(&url).then(|| (from, from + url.chars().count()))
 }
 
-#[derive(Hash)]
 struct CellLook {
-    fg: String,
-    bg: String,
+    fg: StyleColor,
+    bg: StyleColor,
     bold: bool,
     italic: bool,
     faint: bool,
     inverse: bool,
     invisible: bool,
     strikethrough: bool,
-    underline: String,
+    underline: Underline,
     /// 0 窄、1 寬、2 寬字元的尾格、3 行尾換行的寬字元佔位
     wide: u8,
+}
+
+impl CellLook {
+    /// 沒有字、沒有樣式的格子。
+    fn blank(wide: u8) -> Self {
+        Self {
+            fg: StyleColor::None,
+            bg: StyleColor::None,
+            bold: false,
+            italic: false,
+            faint: false,
+            inverse: false,
+            invisible: false,
+            strikethrough: false,
+            underline: Underline::None,
+            wide,
+        }
+    }
+
+    /// 雜湊用的 (前景, 背景, 樣式)。兩端是同一版的 Plume（協議版本相同），數值怎麼排不影響。
+    fn packed(&self) -> (u32, u32, u32) {
+        let color = |c: StyleColor| match c {
+            StyleColor::None => 0,
+            StyleColor::Palette(i) => 1 << 24 | u32::from(i.0),
+            StyleColor::Rgb(c) => {
+                2 << 24 | u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
+            }
+        };
+        let flags = [
+            self.bold,
+            self.italic,
+            self.faint,
+            self.inverse,
+            self.invisible,
+            self.strikethrough,
+        ]
+        .iter()
+        .enumerate()
+        .fold(0, |n, (i, on)| n | u32::from(*on) << i);
+        (
+            color(self.fg),
+            color(self.bg),
+            flags | u32::from(self.wide) << 8 | (self.underline as u32) << 16,
+        )
+    }
 }
 
 impl VtEngine for GhosttyEngine {
@@ -625,12 +809,11 @@ impl VtEngine for GhosttyEngine {
         self.size.cols.hash(&mut h);
         self.size.rows.hash(&mut h);
         self.walk_active(|y, x, g, look| {
-            if g.is_empty() && look.bg == "None" && !look.inverse {
+            if g.is_empty() && look.bg == StyleColor::None && !look.inverse {
                 return;
             }
-            (y, x).hash(&mut h);
+            (y, x, look.packed()).hash(&mut h);
             g.hash(&mut h);
-            look.hash(&mut h);
         })?;
         let cursor = (
             gh(self.term.cursor_x())?,

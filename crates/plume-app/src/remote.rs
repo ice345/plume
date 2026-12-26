@@ -420,6 +420,7 @@ impl RemoteControl for PaneLink {
                 rows: s.rows,
             }),
             ClientMessage::Resync => self.notify(Request::Resync { session }),
+            ClientMessage::ClearScrollback => self.notify(Request::ClearScrollback { session }),
             ClientMessage::Colors(c) => self.notify(Request::Colors {
                 session,
                 foreground: c.foreground,

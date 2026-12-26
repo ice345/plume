@@ -1,6 +1,6 @@
 //! 並行執行（M4-06）：同一個任務交給幾個代理，各自一個 worktree；做完後比較，採用一個。
 //!
-//! - 開始：在來源終端的倉庫裡，從目前的提交為每個代理開一個 worktree
+//! - 開始：在來源終端的倉庫裡，從你現在看到的樣子（含沒提交的變更）為每個代理開一個 worktree
 //!   （`<倉庫>/.plume/worktrees/p-N-<名稱>`，分支 `plume/p-N-<名稱>`；`/.plume/` 加進本機的
 //!   `info/exclude`，不會出現在變更裡），各開一張交給新代理的交接（可以修改檔案）。送出、
 //!   推進、結果都沿用交接；lane 跟著它的交接。
@@ -158,11 +158,20 @@ impl State {
             .find(&cwd)
             .ok_or_else(|| anyhow!(t!("d-run-not-git", path = cwd.display().to_string())))?;
         let changes = repo.changes()?;
-        let base = changes
+        let head = changes
             .head
             .sha
             .clone()
             .ok_or_else(|| anyhow!(t!("d-run-no-commit")))?;
+        // 代理從你現在看到的樣子開始：沒提交的變更先存成一個提交（不動你的分支、index 與檔案），
+        // worktree 從它開出。之後量變更、採用都相對它，所以不會把你的變更再套一次。
+        let dirty = !changes.files.is_empty();
+        let base = if dirty && !spec.committed_only {
+            repo.stash_commit("Plume: 並行執行開始時的工作目錄")?
+                .unwrap_or_else(|| head.clone())
+        } else {
+            head.clone()
+        };
         // 終端在倉庫的子目錄裡時，lane 也從 worktree 的同一個子目錄開始。
         let rel = cwd
             .strip_prefix(repo.root())
@@ -203,7 +212,7 @@ impl State {
             agent: from.agent.lock().unwrap().arbiter.status().agent.clone(),
         };
         let acceptance = spec.acceptance.trim().to_owned();
-        let short = &base[..base.len().min(7)];
+        let short = &head[..head.len().min(7)];
         let mut run = Run {
             id,
             from: sender.clone(),
@@ -215,12 +224,13 @@ impl State {
             lanes: Vec::new(),
             adopted: None,
             cleaned: false,
-            note: (!changes.files.is_empty()).then(|| {
-                t!(
-                    "d-dirty-note",
-                    stat = changes.stat().to_string(),
-                    short = short
-                )
+            note: dirty.then(|| {
+                let stat = changes.stat().to_string();
+                if spec.committed_only {
+                    t!("d-dirty-note", stat = stat, short = short)
+                } else {
+                    t!("d-carried-note", stat = stat, short = short)
+                }
             }),
             created: now,
             updated: now,
@@ -424,11 +434,21 @@ impl State {
                 }
                 let wt = Repo::discover(&l.worktree)?
                     .ok_or_else(|| anyhow!(t!("d-worktree-gone", lane = &l.name)))?;
-                let patch = wt.snapshot(&run.base)?;
+                let mut patch = wt.snapshot(&run.base)?;
                 if patch.is_empty() {
                     bail!(t!("d-lane-no-changes", lane = &l.name));
                 }
-                main.apply(&patch, true).map_err(|e| {
+                let mut fits = main.apply(&patch, true);
+                // 你在這段時間也改過附近：合得起來就用合好的那一份，有衝突才放棄。
+                if fits.is_err()
+                    && let Ok(Some(merged)) = main.merge_patch(&patch)
+                    && !merged.is_empty()
+                    && main.apply(&merged, true).is_ok()
+                {
+                    patch = merged;
+                    fits = Ok(());
+                }
+                fits.map_err(|e| {
                     // 代理通常沒有自己提交：變更只在資料夾裡，分支上什麼都沒有。
                     let uncommitted = wt.changes().map_or(true, |c| !c.files.is_empty());
                     anyhow!(t!(

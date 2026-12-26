@@ -27,8 +27,11 @@ use plume_ipc::{Event, HandoffAction, Response, SpawnRequest};
 
 use super::{Entry, OpenedFor, SHELLS, State, now_ms, sh_quote};
 
-/// 貼上全文到按 Enter 之間等多久（代理的輸入框要先收完貼上的內容）。
-pub(super) const SUBMIT_DELAY: Duration = Duration::from_millis(300);
+/// 貼上 `len` 個位元組到按 Enter 之間等多久：代理的輸入框要先收完貼上的內容，
+/// 附了完整 diff 的交接單比一句話久。
+pub(super) fn submit_delay(len: usize) -> Duration {
+    Duration::from_millis(300 + (len as u64 / 100).min(2700))
+}
 
 /// 這個 daemon 的交接單。
 #[derive(Default)]
@@ -376,7 +379,13 @@ impl State {
             return None;
         }
         let root = &h.worktree.as_ref()?.root;
-        self.repos.find(root)?.patch().ok()
+        // 拿不到時接手的代理要知道：不然它會以為清單上的檔案沒什麼好看的。
+        Some(
+            self.repos
+                .find(root)?
+                .patch()
+                .unwrap_or_else(|e| t!("p-diff-failed", e = format!("{e:#}"))),
+        )
     }
 
     /// 送出一張排隊中的交接。接手者在忙就留著（Ok）；送不出去是 Err（交接失敗）。
@@ -457,8 +466,10 @@ impl State {
             return Ok(());
         }
         self.audit_handoff(h, session);
-        e.input(paste_bytes(&text));
-        std::thread::sleep(SUBMIT_DELAY);
+        let bytes = paste_bytes(&text);
+        let wait = submit_delay(bytes.len());
+        e.input(bytes);
+        std::thread::sleep(wait);
         e.input(b"\r".to_vec());
         Ok(())
     }

@@ -8,7 +8,9 @@
 
 mod ghostty;
 
-pub use ghostty::{FindHit, FindStatus, GhosttyEngine, LINK_SCHEMES, PasteOutcome, SelectUnit};
+pub use ghostty::{
+    FindHit, FindStatus, GhosttyEngine, LINK_SCHEMES, LinkSpan, PasteOutcome, SelectUnit,
+};
 /// 渲染器（plume-term-view）直接讀 libghostty 的 render state，故重新匯出。
 pub use libghostty_vt;
 pub use plume_proto::{GridSize, TermColors};

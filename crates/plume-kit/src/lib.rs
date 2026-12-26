@@ -230,6 +230,9 @@ pub enum Glyph {
     Next,
     /// 往左：回去。
     Back,
+    /// 往上、往下：搜尋的上一個與下一個、回到底部。
+    Up,
+    Down,
     /// 加：＋。
     Plus,
     /// 打勾。
@@ -274,6 +277,8 @@ pub fn glyph(g: Glyph, ink: gpui::Hsla) -> impl IntoElement {
                     }
                     Glyph::Next => lines.push(vec![(4.4, 2.4), (8.0, 6.0), (4.4, 9.6)]),
                     Glyph::Back => lines.push(vec![(7.6, 2.4), (4.0, 6.0), (7.6, 9.6)]),
+                    Glyph::Up => lines.push(vec![(2.4, 7.8), (6.0, 4.2), (9.6, 7.8)]),
+                    Glyph::Down => lines.push(vec![(2.4, 4.2), (6.0, 7.8), (9.6, 4.2)]),
                     Glyph::Plus => {
                         lines.push(vec![(6.0, 1.5), (6.0, 10.5)]);
                         lines.push(vec![(1.5, 6.0), (10.5, 6.0)]);

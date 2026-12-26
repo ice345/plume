@@ -330,7 +330,8 @@ fn restored_sessions_resume_after_the_old_screen() {
     // 待續時沒有程式：輸入被丟掉，不會出錯。
     s.input(b"ignored\r".to_vec());
 
-    s.resume(&sh("echo after-restart; exit 4")).unwrap();
+    s.resume(&sh("echo after-restart; exit 4"), "again")
+        .unwrap();
     assert!(
         m.pump_until(Duration::from_secs(5), |m| m.exit == Some(4)),
         "{}",
@@ -341,7 +342,7 @@ fn restored_sessions_resume_after_the_old_screen() {
         text.find(needle)
             .unwrap_or_else(|| panic!("{needle} missing:\n{text}"))
     };
-    assert!(at("before-restart") < at("重新開始") && at("重新開始") < at("after-restart"));
+    assert!(at("before-restart") < at("── again ──") && at("── again ──") < at("after-restart"));
     assert!(!text.contains("ignored"), "{text}");
     assert!(m.pump_until(Duration::from_secs(2), |_| {
         let st = s.status();
@@ -356,9 +357,9 @@ fn restored_sessions_resume_after_the_old_screen() {
     );
 
     // 還在跑的會話不能再重新開始。
-    s.resume(&sh("sleep 30")).unwrap();
+    s.resume(&sh("sleep 30"), "again").unwrap();
     assert!(m.pump_until(Duration::from_secs(5), |_| s.status().exit_code.is_none()));
-    assert!(s.resume(&sh("true")).is_err());
+    assert!(s.resume(&sh("true"), "again").is_err());
     assert_eq!(m.checks_failed, 0);
     s.kill();
     s.join();
@@ -401,7 +402,8 @@ fn resuming_resets_modes_left_by_the_old_program() {
         assert_eq!(t.active_screen().unwrap(), Screen::Alternate);
         assert!(t.is_mouse_tracking().unwrap());
     }
-    s.resume(&sh("echo after-restart; sleep 30")).unwrap();
+    s.resume(&sh("echo after-restart; sleep 30"), "again")
+        .unwrap();
     assert!(
         m.pump_until(Duration::from_secs(5), |m| m
             .text()
@@ -426,7 +428,7 @@ fn resuming_resets_modes_left_by_the_old_program() {
             .unwrap_or_else(|| panic!("{needle} missing:\n{text}"))
     };
     assert_eq!(
-        (at("重新開始"), at("after-restart")),
+        (at("── again ──"), at("after-restart")),
         (at("main-line") + 1, at("main-line") + 2),
         "{text}"
     );

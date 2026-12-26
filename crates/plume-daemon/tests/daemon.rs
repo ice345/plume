@@ -495,6 +495,7 @@ fn spawn_sh(c: &mut plume_ipc::Client, script: &str) -> u64 {
         .call(Request::Spawn(plume_ipc::SpawnRequest {
             program: Some("/bin/sh".into()),
             args: vec!["-c".into(), script.into()],
+            env: vec![("KEEP".into(), "kept".into())],
             cols: 50,
             rows: 8,
             ..Default::default()
@@ -595,7 +596,7 @@ fn restarts_restore_terminals_layout_and_scrollback() {
     let path = temp_socket();
     let server = start_fast_saving(&path);
     let mut c = plume_ipc::connect(&path, "test").unwrap();
-    let running = spawn_sh(&mut c, "echo still-running-$((6*7)); sleep 30");
+    let running = spawn_sh(&mut c, "echo still-running-$((6*7))-$KEEP; sleep 30");
     let finished = spawn_sh(&mut c, "echo finished-early; exit 5");
     let closed = spawn_sh(&mut c, "echo will-be-closed; sleep 30");
     let mut v = Viewer::new(&path);
@@ -677,10 +678,10 @@ fn restarts_restore_terminals_layout_and_scrollback() {
         v.text()
     );
 
-    // 重新開始：原來的程式再跑一次，接在原來的畫面後面。
+    // 重新開始：原來的程式再跑一次（環境變數也是原來的），接在原來的畫面後面。
     v.c.call(Request::Resume { session: a.id }).unwrap();
     assert!(
-        v.pump_until(|v| v.text().matches("still-running-42").count() == 2),
+        v.pump_until(|v| v.text().matches("still-running-42-kept").count() == 2),
         "{}",
         v.text()
     );

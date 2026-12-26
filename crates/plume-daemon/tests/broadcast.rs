@@ -116,6 +116,7 @@ fn a_broadcast_reaches_agents_that_can_take_it() {
     let spec = |to: Vec<u64>, agent: Option<&str>, dry_run| BroadcastSpec {
         from: Some(from),
         to,
+        everywhere: false,
         agent: agent.map(str::to_owned),
         text: "  等 main rebase 完再繼續\n不要 push  ".into(),
         dry_run,
@@ -151,6 +152,25 @@ fn a_broadcast_reaches_agents_that_can_take_it() {
         plan(&codex).iter().map(|(s, _, _)| *s).collect::<Vec<_>>(),
         [asking, idle]
     );
+    // 另一個專案的代理：明說「所有專案」才送。
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let away = terminal(&mut c, &other, 6);
+    hook(&mut c, away, "claude", AgentState::Idle);
+    let here = send(&mut c, spec(vec![], None, true)).unwrap();
+    assert_eq!(plan(&here), plan(&all));
+    let mut wide = spec(vec![], None, true);
+    wide.everywhere = true;
+    assert!(
+        send(&mut c, wide.clone())
+            .unwrap()
+            .iter()
+            .any(|d| d.session == away && d.send)
+    );
+    // 不在 Plume 的終端裡發：沒有「這個專案」，列出全部。
+    (wide.everywhere, wide.from) = (false, None);
+    assert_eq!(send(&mut c, wide).unwrap().len(), 5);
+    c.call(Request::Kill { session: away }).unwrap();
     // 還沒寫內容：可以先看收件者，但不能送。
     let mut empty = spec(vec![], None, true);
     empty.text = "   ".into();

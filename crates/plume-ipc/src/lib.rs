@@ -31,7 +31,7 @@ mod client;
 pub use client::{Client, ProtocolMismatch, connect, connect_timeout, ensure_daemon, private_dir};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
-pub const PROTOCOL: u32 = 14;
+pub const PROTOCOL: u32 = 15;
 
 /// 單一信封的上限：一批幀可能含一個快照（上限 32 MB）再加上一些輸出。
 pub const MAX_ENVELOPE: usize = 64 * 1024 * 1024;
@@ -232,6 +232,10 @@ pub enum Request {
     Resync {
         session: u64,
     },
+    /// 清掉回滾，畫面留著。
+    ClearScrollback {
+        session: u64,
+    },
     /// 結束會話的子程式。
     Kill {
         session: u64,
@@ -417,9 +421,12 @@ pub struct BroadcastSpec {
     /// 發的人所在的終端：不送給自己，全文寫明從哪裡來。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<u64>,
-    /// 收件的終端；空的是所有有代理的終端。
+    /// 收件的終端；空的是和 `from` 同一個專案裡、有代理的終端（見 `everywhere`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<u64>,
+    /// 沒有指名收件者時，其他專案的代理也送。沒有 `from`（不在 Plume 的終端裡發）時一律都送。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everywhere: bool,
     /// 只送給這個代理（claude、codex）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -725,6 +732,7 @@ mod tests {
                 agents: vec!["claude".into(), "codex".into()],
                 task: "分頁".into(),
                 acceptance: String::new(),
+                committed_only: true,
             }),
             Request::Runs,
             Request::RunAct {
@@ -739,6 +747,7 @@ mod tests {
                 },
             },
             Request::Broadcast(BroadcastSpec {
+                everywhere: true,
                 from: Some(1),
                 to: vec![2, 3],
                 agent: None,

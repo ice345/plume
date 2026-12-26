@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// 目前的資料表版本（`PRAGMA user_version`）。
-const SCHEMA: i64 = 5;
+const SCHEMA: i64 = 6;
 
 /// 做過的對話最多留幾筆（最近的）。
 const MAX_PAST: i64 = 100;
@@ -118,6 +118,10 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX past_agents_updated ON past_agents(updated_at);
     ",
+    // 6：開終端時指定的環境變數（重新開始時照樣帶上）。
+    "
+    ALTER TABLE terminals ADD COLUMN env TEXT NOT NULL DEFAULT '[]';
+    ",
 ];
 
 fn now() -> i64 {
@@ -152,6 +156,7 @@ pub struct NewTerminal {
     /// None：登入 shell。
     pub program: Option<String>,
     pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
     pub cwd: Option<PathBuf>,
     pub cols: u16,
     pub rows: u16,
@@ -166,6 +171,7 @@ pub struct Terminal {
     pub title: String,
     pub program: Option<String>,
     pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
     pub cwd: Option<PathBuf>,
     pub cols: u16,
     pub rows: u16,
@@ -374,12 +380,13 @@ impl Store {
     pub fn add_terminal(&self, workspace: i64, t: &NewTerminal) -> Result<i64> {
         let now = now();
         let args = serde_json::to_string(&t.args)?;
+        let env = serde_json::to_string(&t.env)?;
         self.conn.execute(
             "INSERT INTO terminals
-                (workspace, position, session, program, args, cwd, cols, rows, state, created_at, updated_at)
+                (workspace, position, session, program, args, cwd, cols, rows, state, created_at, updated_at, env)
              VALUES (?1,
                 (SELECT COALESCE(MAX(position) + 1, 0) FROM terminals WHERE workspace = ?1),
-                ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, ?8)",
+                ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, ?8, ?9)",
             params![
                 workspace,
                 t.session.map(|s| s as i64),
@@ -388,7 +395,8 @@ impl Store {
                 t.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
                 t.cols,
                 t.rows,
-                now
+                now,
+                env
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -398,7 +406,7 @@ impl Store {
     pub fn terminals(&self, workspace: Option<i64>) -> Result<Vec<Terminal>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, workspace, position, session, title, program, args, cwd, cols, rows,
-                    state, exit_code, created_at, updated_at, agent, agent_session, agent_cwd
+                    state, exit_code, created_at, updated_at, agent, agent_session, agent_cwd, env
              FROM terminals
              WHERE ?1 IS NULL OR workspace = ?1
              ORDER BY workspace, position, id",
@@ -412,7 +420,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT id, workspace, position, session, title, program, args, cwd, cols, rows,
-                        state, exit_code, created_at, updated_at, agent, agent_session, agent_cwd
+                        state, exit_code, created_at, updated_at, agent, agent_session, agent_cwd, env
                  FROM terminals WHERE id = ?1",
                 params![id],
                 terminal_row,
@@ -769,6 +777,7 @@ fn terminal_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Terminal> {
         _ => TerminalState::Running,
     };
     let args: String = r.get(6)?;
+    let env: String = r.get(17)?;
     Ok(Terminal {
         id: r.get(0)?,
         workspace: r.get(1)?,
@@ -777,6 +786,7 @@ fn terminal_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Terminal> {
         title: r.get(4)?,
         program: r.get(5)?,
         args: serde_json::from_str(&args).unwrap_or_default(),
+        env: serde_json::from_str(&env).unwrap_or_default(),
         cwd: r.get::<_, Option<String>>(7)?.map(PathBuf::from),
         cols: r.get(8)?,
         rows: r.get(9)?,
@@ -913,6 +923,7 @@ mod tests {
                     session: Some(7),
                     program: Some("cargo".into()),
                     args: vec!["test".into(), "--workspace".into()],
+                    env: vec![("RUST_LOG".into(), "debug".into())],
                     cwd: Some("/src/plume".into()),
                     cols: 120,
                     rows: 40,

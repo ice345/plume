@@ -24,6 +24,8 @@
 //! theme = "auto"          # auto：跟著介面光線（白天 plume-light、夜 plume-dark）；
 //!                         # 或指定其中一個
 //! scrollback = 10000
+//! option_as_alt = true    # Option 當 Alt；false：Option 打特殊字元（ø、é、@…）
+//! clipboard_write = true  # 程式可以寫剪貼簿（OSC 52；讀剪貼簿一律不行）
 //!
 //! [keys]
 //! "cmd-shift-c" = "terminal::Copy"
@@ -189,6 +191,10 @@ pub struct TerminalConfig {
     pub theme: Option<ThemeName>,
     /// 每個終端保留的 scrollback 行數。
     pub scrollback: usize,
+    /// Option 當 Alt 送給程式；false 時 Option 打出來的是特殊字元。
+    pub option_as_alt: bool,
+    /// 程式可以寫剪貼簿（OSC 52）。
+    pub clipboard_write: bool,
 }
 
 impl Default for FontConfig {
@@ -219,6 +225,8 @@ impl Default for TerminalConfig {
         Self {
             theme: None,
             scrollback: 10_000,
+            option_as_alt: true,
+            clipboard_write: true,
         }
     }
 }
@@ -490,6 +498,16 @@ fn read_terminal(term: &mut TerminalConfig, value: toml::Value, warnings: &mut V
                 )),
                 None => {}
             },
+            "option_as_alt" => {
+                if let Some(v) = get::<bool>("terminal", &key, value, warnings) {
+                    term.option_as_alt = v;
+                }
+            }
+            "clipboard_write" => {
+                if let Some(v) = get::<bool>("terminal", &key, value, warnings) {
+                    term.clipboard_write = v;
+                }
+            }
             other => warnings.push(t!("cfg-unknown-key", key = format!("terminal.{other}"))),
         }
     }
@@ -572,6 +590,8 @@ mod tests {
             [terminal]
             theme = "plume-dark"
             scrollback = 50000
+            option_as_alt = false
+            clipboard_write = false
 
             [keys]
             "cmd-shift-c" = "terminal::Copy"
@@ -590,6 +610,7 @@ mod tests {
         assert_eq!(c.terminal.theme, Some(ThemeName::PlumeDark));
         assert_eq!(c.terminal_theme(), ThemeName::PlumeDark, "explicit wins");
         assert_eq!(c.terminal.scrollback, 50_000);
+        assert!(!c.terminal.option_as_alt && !c.terminal.clipboard_write);
         assert_eq!(c.keys["cmd-shift-c"], "terminal::Copy");
         assert_eq!(c.keys["cmd-a"], "");
     }

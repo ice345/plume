@@ -852,3 +852,143 @@ window_test! {
         assert!(rig.focused(cx).is_some());
     }
 }
+
+/// 終端 `i` 在視窗裡第（欄, 列）格的中間。
+fn cell(rig: &Rig, cx: &mut VisualTestContext, i: usize, at: (f32, f32)) -> gpui::Point<Pixels> {
+    rig.wb
+        .read_with(cx, |b, cx| b.panes[i].read(cx).cell_center(at))
+}
+
+window_test! {
+    /// 右鍵選單：開著時鍵盤歸它，選了就做；沒選取時不能複製；其他鍵收起來，不會跑進終端。
+    fn the_context_menu_takes_the_keyboard(cx) {
+        let (mut rig, cx) = open(cx, &[Some("printf 'see https://a.dev/x now'; cat > a")]);
+        let id = rig.ids()[0];
+        let menu_open = |rig: &Rig, cx: &mut VisualTestContext| {
+            rig.wb.read_with(cx, |b, _| b.menu.is_some())
+        };
+        let right_click = |rig: &Rig, cx: &mut VisualTestContext, at| {
+            let at = cell(rig, cx, 0, at);
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+            cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+            settle(cx);
+        };
+        right_click(&rig, cx, (30.0, 4.0));
+        assert!(menu_open(&rig, cx));
+        press(cx, "x");
+        assert!(!menu_open(&rig, cx));
+        press(cx, "enter");
+        assert_eq!(got("a"), "\n", "the key that closed the menu reached the program");
+
+        // 沒有選取：第一項「複製」跳過，↓ 停在「貼上」。
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
+        right_click(&rig, cx, (30.0, 4.0));
+        press(cx, "down enter");
+        press(cx, "enter");
+        assert_eq!(got("a"), "\npasted\n");
+
+        // 指著連結：多了「打開連結」「複製連結」。
+        right_click(&rig, cx, (10.0, 0.0));
+        press(cx, "down down enter");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("https://a.dev/x")
+        );
+
+        // 從選單分割：多一個終端。
+        right_click(&rig, cx, (30.0, 4.0));
+        press(cx, "down down down down down enter");
+        assert_eq!(rig.ids().len(), 2);
+        assert!(rig.ids().contains(&id));
+    }
+}
+
+window_test! {
+    /// 滾輪：一般畫面捲回滾；less 之類的替代畫面送方向鍵；清除回滾之後沒得捲。
+    fn the_wheel_scrolls_history_or_the_pager(cx) {
+        let (rig, cx) = open(
+            cx,
+            &[Some("seq 200; read x; printf '\\033[?1049h\\033[?1h'; stty -icanon; cat > a")],
+        );
+        let back = |rig: &Rig, cx: &mut VisualTestContext| {
+            rig.wb.read_with(cx, |b, cx| b.panes[0].read(cx).scrolled_back())
+        };
+        let wheel = |rig: &Rig, cx: &mut VisualTestContext, y: f32| {
+            let at = cell(rig, cx, 0, (5.0, 5.0));
+            cx.simulate_event(gpui::ScrollEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0.0, y)),
+                ..Default::default()
+            });
+            settle(cx);
+        };
+        assert!(!back(&rig, cx));
+        wheel(&rig, cx, 3.0);
+        assert!(back(&rig, cx));
+        press(cx, "cmd-end");
+        assert!(!back(&rig, cx));
+        press(cx, "shift-pageup");
+        assert!(back(&rig, cx));
+        press(cx, "cmd-alt-k");
+        settle(cx);
+        wheel(&rig, cx, 3.0);
+        assert!(!back(&rig, cx), "the scrollback is still there after clearing it");
+        press(cx, "enter");
+        settle(cx);
+        // 應用游標鍵模式（less 會開）：方向鍵是 ESC O A。
+        wheel(&rig, cx, 2.0);
+        wheel(&rig, cx, -1.0);
+        assert_eq!(got("a"), "\x1bOA\x1bOA\x1bOB");
+    }
+}
+
+window_test! {
+    /// 拖曳選取：拖到面板下面會自己捲；⌘＋ 放大字級，⌘0 回來。
+    fn dragging_past_the_edge_scrolls(cx) {
+        let (rig, cx) = open(cx, &[Some("seq 300; cat")]);
+        let pane = rig.wb.read_with(cx, |b, _| b.panes[0].clone());
+        press(cx, "cmd-home");
+        let from = cell(&rig, cx, 0, (0.0, 2.0));
+        let below = gpui::point(from.x + px(200.0), px(5000.0));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(from + gpui::point(px(30.0), px(40.0)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(below, MouseButton::Left, Modifiers::default());
+        for _ in 0..20 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
+        settle(cx);
+        press(cx, "cmd-c");
+        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "3");
+        assert!(lines.len() > 120, "only {} lines", lines.len());
+
+        let size = |cx: &mut VisualTestContext| pane.read_with(cx, |v, _| v.cell_center((0.0, 10.0)).y - v.cell_center((0.0, 0.0)).y);
+        let before = size(cx);
+        press(cx, "cmd-= cmd-=");
+        assert!(size(cx) > before);
+        press(cx, "cmd-0");
+        assert_eq!(size(cx), before);
+    }
+}
+
+window_test! {
+    /// 程式藏起游標（代理的介面自己畫一個）時，輸入法還知道游標在哪，組字看得到。
+    fn composing_follows_a_hidden_cursor(cx) {
+        let (rig, cx) = open(cx, &[Some("printf '\\033[?25l\\033[4;11H'; cat")]);
+        let pane = rig.wb.read_with(cx, |b, _| b.panes[0].clone());
+        let at = cx.update(|w, cx| {
+            pane.update(cx, |v, cx| {
+                use gpui::EntityInputHandler;
+                v.replace_and_mark_text_in_range(None, "ㄩˇ", None, w, cx);
+                v.bounds_for_range(0..1, Bounds::default(), w, cx)
+            })
+        });
+        let want = cell(&rig, cx, 0, (10.0, 3.0));
+        assert!(at.is_some_and(|b| b.contains(&want)), "{at:?} is not at {want:?}");
+        settle(cx);
+        assert!(pane.read_with(cx, |v, _| v.composing_at()).is_some_and(|b| b.contains(&want)));
+    }
+}

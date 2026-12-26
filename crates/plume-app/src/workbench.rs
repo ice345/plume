@@ -1,7 +1,7 @@
 //! 主視窗：標題列、側欄、終端、右欄、底部一條。
 //!
 //! ```text
-//! ┌ 紅綠燈 ─────────┬ 分頁（兩個以上才有） ───────── 變更　交接　搜尋 ⌘K ┐
+//! ┌ 紅綠燈 ─────────┬ 分頁（兩個以上才有） ───────── 變更　交接　命令 ⌘K ┐
 //! │ 等你            │ 登入頁的錯誤   plume · main              ◔ 執行中 │
 //! │  Claude Code …  │ ━━━━━━━━━━━━━━━（焦點：兩倍粗的藍線）━━━━━━━━━━━━ │
 //! │ plume      main │                                                   │
@@ -88,6 +88,9 @@ actions!(
         Minimize,
         ZoomWindow,
         ToggleFullScreen,
+        FontBigger,
+        FontSmaller,
+        FontReset,
         About,
         SelectTab1,
         SelectTab2,
@@ -352,6 +355,42 @@ fn commands(cx: &App) -> Vec<Command> {
             "find search 搜尋 尋找",
         ),
         c(
+            "terminal::ClearScrollback",
+            "group-edit",
+            "cmd-clear-scrollback",
+            "clear scrollback buffer history 清除 清空 回滾",
+        ),
+        c(
+            "terminal::ScrollToTop",
+            "group-edit",
+            "cmd-scroll-top",
+            "scroll top beginning 捲動 最上面 開頭",
+        ),
+        c(
+            "terminal::ScrollToBottom",
+            "group-edit",
+            "cmd-scroll-bottom",
+            "scroll bottom end 捲動 最下面 底部",
+        ),
+        c(
+            "plume::FontBigger",
+            "group-layout",
+            "cmd-font-bigger",
+            "font size zoom in bigger larger 字級 放大 大一點",
+        ),
+        c(
+            "plume::FontSmaller",
+            "group-layout",
+            "cmd-font-smaller",
+            "font size zoom out smaller 字級 縮小 小一點",
+        ),
+        c(
+            "plume::FontReset",
+            "group-layout",
+            "cmd-font-reset",
+            "font size zoom reset actual 字級 原本 還原",
+        ),
+        c(
             "plume::ShowChanges",
             "group-layout",
             "cmd-show-changes",
@@ -402,6 +441,10 @@ fn commands(cx: &App) -> Vec<Command> {
         c("plume::Quit", "group-plume", "cmd-quit", "quit exit 結束"),
     ]
 }
+
+/// ⌘＋、⌘－ 能調到的字級。
+const FONT_MIN: f32 = 6.0;
+const FONT_MAX: f32 = 40.0;
 
 /// 佈局的動作：單欄（放大焦點終端）、排成並排、排成網格。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -630,6 +673,10 @@ pub struct Workbench {
     zoomed: bool,
     /// 側欄收起來了。
     side_hidden: bool,
+    /// 右鍵選單（開著時）。
+    menu: Option<crate::menu::Menu>,
+    /// ⌘＋、⌘－ 調了幾點。
+    font_step: f32,
     /// 主視窗現在的位置；變了就記下來，下次開在同一個地方。
     #[cfg(unix)]
     frame: Option<crate::setup::Frame>,
@@ -770,6 +817,8 @@ impl Workbench {
             collapsed: Default::default(),
             zoomed: false,
             side_hidden: false,
+            menu: None,
+            font_step: 0.0,
             #[cfg(unix)]
             frame: None,
             #[cfg(unix)]
@@ -1284,6 +1333,7 @@ impl Workbench {
                 let session = pane.read(cx).session_id();
                 wb.spawner.resume(session);
             }
+            TerminalEvent::Menu(at) => wb.open_menu(&pane, *at, cx),
         })
         .detach();
     }
@@ -1453,6 +1503,121 @@ impl Workbench {
         return self.onboarding.is_some();
         #[cfg(not(unix))]
         false
+    }
+
+    // ---------- 右鍵選單 ----------
+
+    /// 終端的右鍵選單：複製貼上、分割、交接；指著連結時多兩項。
+    fn open_menu(
+        &mut self,
+        pane: &Entity<TerminalView>,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::menu::{Item, Menu};
+        let Some(i) = self.panes.iter().position(|p| p == pane) else {
+            return;
+        };
+        self.focused = i;
+        let v = pane.read(cx);
+        let mut items = Vec::new();
+        if let Some(url) = v.link_under(at) {
+            items.push(Item::open_link(t!("menu-open-link"), url.clone()));
+            items.push(Item::copy_link(t!("menu-copy-link"), url));
+            items.push(Item::Separator);
+        }
+        let act =
+            |action: &'static str, key: &str| Item::action(action, tr(key, &[]), hint(cx, action));
+        items.extend([
+            act("terminal::Copy", "cmd-copy").enabled(v.has_selection()),
+            act("terminal::Paste", "cmd-paste"),
+            act("terminal::SelectAll", "cmd-select-all"),
+            Item::Separator,
+            act("terminal::Find", "cmd-find"),
+            act("terminal::ClearScrollback", "cmd-clear-scrollback"),
+            Item::Separator,
+            act("plume::SplitRight", "cmd-split-right"),
+            act("plume::SplitDown", "cmd-split-down"),
+            Item::Separator,
+            act("plume::OpenHandoff", "cmd-handoff"),
+            act("plume::ClosePane", "cmd-close-pane"),
+        ]);
+        self.menu = Some(Menu::new(at, items));
+        cx.notify();
+    }
+
+    fn run_menu(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::menu::Run;
+        let Some(menu) = self.menu.take() else {
+            return;
+        };
+        cx.notify();
+        match menu.run(i) {
+            Some(Run::Action(name)) => self.run_command(name, window, cx),
+            Some(Run::Open(url)) => cx.open_url(&url),
+            Some(Run::Copy(text)) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            None => {}
+        }
+    }
+
+    /// 選單開著時鍵盤歸它：↑↓ 選、Enter 執行，其他鍵收起來。
+    fn menu_key(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        cx.stop_propagation();
+        match ev.keystroke.key.as_str() {
+            "up" => menu.step(-1),
+            "down" => menu.step(1),
+            "enter" | "space" => {
+                if let Some(i) = menu.selected() {
+                    return self.run_menu(i, window, cx);
+                }
+            }
+            _ => self.menu = None,
+        }
+        cx.notify();
+    }
+
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let menu = self.menu.as_ref()?;
+        let this = cx.entity().downgrade();
+        let pick = std::rc::Rc::new(move |i: usize, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |wb, cx| wb.run_menu(i, window, cx));
+        });
+        Some(
+            menu.render(plume_kit::tokens(cx), pick)
+                .on_mouse_down_out(cx.listener(|wb, _, _, cx| {
+                    wb.menu = None;
+                    cx.notify();
+                })),
+        )
+        .map(|m| crate::menu::place(menu.at, m))
+    }
+
+    /// 終端的字級：設定的，加上 ⌘＋、⌘－ 調的（只到關掉 Plume 為止）。
+    fn style(&self, config: &plume_config::Config) -> TerminalStyle {
+        let mut s = crate::style_of(config);
+        s.font_size = (s.font_size + self.font_step).clamp(FONT_MIN, FONT_MAX);
+        s
+    }
+
+    fn step_font(&mut self, by: f32, cx: &mut Context<Self>) {
+        let size = (self.config.font.size + self.font_step + by).clamp(FONT_MIN, FONT_MAX);
+        self.set_font_step(size - self.config.font.size, cx);
+    }
+
+    fn set_font_step(&mut self, step: f32, cx: &mut Context<Self>) {
+        self.font_step = step;
+        let style = self.style(&self.config);
+        if style != self.spawner.style {
+            self.spawner.style = style.clone();
+            for p in &self.panes {
+                p.update(cx, |v, cx| v.set_style(&style, cx));
+            }
+        }
     }
 
     /// 有浮層（歡迎設定、交接單、廣播、命令面板）蓋在終端上：鍵盤與滑鼠都是它的。
@@ -2735,7 +2900,11 @@ impl Workbench {
         self.set_config_note(&warnings);
 
         self.spawner.theme_follows_light = new.terminal.theme.is_none();
-        let style = crate::style_of(&new);
+        if new.font.size != self.config.font.size {
+            // 在設定裡改了字級：照設定的，不再加上 ⌘＋、⌘－ 的。
+            self.font_step = 0.0;
+        }
+        let style = self.style(&new);
         if style != self.spawner.style {
             self.spawner.style = style.clone();
             for p in &self.panes {
@@ -4051,6 +4220,9 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames += 1;
+        if self.overlay_open() {
+            self.menu = None;
+        }
         // 有焦點的終端是白紙，其他看得見的是玻璃；畫面上只有一個時一定是白紙。
         let shown = self.visible();
         for &i in &shown {
@@ -4096,6 +4268,10 @@ impl Render for Workbench {
                 })),
             )
             .on_action(cx.listener(|_, _: &ToggleFullScreen, w, _| w.toggle_fullscreen()))
+            .on_action(cx.listener(|this, _: &FontBigger, _, cx| this.step_font(1.0, cx)))
+            .on_action(cx.listener(|this, _: &FontSmaller, _, cx| this.step_font(-1.0, cx)))
+            .on_action(cx.listener(|this, _: &FontReset, _, cx| this.set_font_step(0.0, cx)))
+            .capture_key_down(cx.listener(Self::menu_key))
             .on_action(cx.listener(|_, _: &ZoomWindow, w, _| w.zoom_window()))
             .on_action(cx.listener(Self::uncovered(|this, _: &SelectTab1, w, cx| {
                 this.select_tab(0, w, cx)
@@ -4253,6 +4429,7 @@ impl Render for Workbench {
                     .map(|(p, _)| overlay("overlay-palette", plume_kit::veil(t), p.clone())),
             )
             .children(self.onboarding_overlay())
+            .children(self.render_menu(cx))
     }
 }
 

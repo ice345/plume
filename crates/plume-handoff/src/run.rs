@@ -34,6 +34,9 @@ pub struct RunSpec {
     pub task: String,
     #[serde(default)]
     pub acceptance: String,
+    /// 從上一次提交開始，不帶沒提交的變更。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub committed_only: bool,
 }
 
 /// lane 的交接單上，關於這次並行執行的部分（接手者的全文用）。

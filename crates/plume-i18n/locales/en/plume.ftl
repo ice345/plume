@@ -52,6 +52,20 @@ cmd-copy = Copy
 cmd-paste = Paste
 cmd-select-all = Select All
 cmd-find = Find
+cmd-find-next = Find Next
+cmd-find-previous = Find Previous
+cmd-clear-scrollback = Clear Scrollback
+cmd-scroll-top = Scroll to Top
+cmd-scroll-bottom = Scroll to Bottom
+cmd-scroll-page-up = Scroll Page Up
+cmd-scroll-page-down = Scroll Page Down
+cmd-previous-prompt = Previous Command
+cmd-next-prompt = Next Command
+cmd-font-bigger = Bigger Text
+cmd-font-smaller = Smaller Text
+cmd-font-reset = Actual Text Size
+menu-open-link = Open Link
+menu-copy-link = Copy Link
 light-night = Night
 light-day = Day
 cmd-licenses = Third-Party Licenses
@@ -258,7 +272,9 @@ perm-line-write = It asks for approval as its own settings say
 perm-line-open = The handoff asks it not to edit files. That terminal keeps its own permissions.
 perm-line-codex = Starts in a read-only sandbox, so it cannot change files
 perm-line-claude = Starts without its edit tools. Commands still ask you first.
-note-dirty = Uncommitted changes aren't carried into the worktrees (they start from the current commit)
+row-start = Start from
+start-as-is = What’s there now (with uncommitted changes)
+start-committed = The last commit
 note-parallel = Each gets its own worktree; compare and adopt under Handoffs when done
 note-handoff = Sent when the receiver is free; its reply is written back to the handoff when it's done
 previewing = Previewing…
@@ -312,6 +328,9 @@ tutti-hint = What to tell every agent
 tutti-need-text = Write a message
 tutti-no-recipients = No agent would receive it
 tutti-finding = Finding recipients…
+tutti-here = This project
+tutti-everywhere = All projects
+tutti-no-others-here = No other terminal in this project has an agent open
 tutti-no-others = No other terminal has an agent open
 tutti-will-receive = Will receive
 tutti-skip-why = Skipped: { $why }
@@ -425,7 +444,7 @@ cli-would-send =
         [one] 1 terminal
        *[other] { $n } terminals
     }:
-cli-no-targets = No terminal to send to
+cli-no-targets = No terminal to send to (add --all for other projects)
 cli-confirm-recipients =
     Confirm the recipients before broadcasting:
     { $list }
@@ -505,6 +524,7 @@ d-bad-call = Couldn't parse the call: { $e }
 d-hello-twice = Already said hello
 d-already-attached = Already attached to session { $id }
 d-not-attached = Not attached to session { $id }
+d-restarted = started again
 d-session-ended = Session { $id } has ended
 d-screen-only = Only plumed itself reports screen detections
 d-no-reporter = Can't find the reporter's terminal
@@ -534,6 +554,7 @@ d-run-not-git = { $path } isn't in a git repository. Parallel runs need worktree
 d-run-no-commit = The repository has no commits yet. Worktrees start from a commit
 d-branch-exists = Branch { $branch } already exists
 d-worktree-failed = Couldn't open the worktree for { $lane }
+d-carried-note = The worktrees start from { $short } plus the uncommitted changes ({ $stat })
 d-dirty-note = The original working tree has uncommitted changes ({ $stat }). The worktrees start from { $short } without them
 d-run-cleaned = The worktrees of { $run } were already removed
 d-no-longer-git = { $path } is no longer a git repository
@@ -606,6 +627,7 @@ p-last-reply = The sender's last reply
 p-output = Terminal output
 p-notes = Notes
 p-diff = Full diff
+p-diff-failed = (Could not get the full diff: { $e }. Run git diff in the folder instead.)
 p-diff-truncated = (only the first { $n } of { $total } lines; use git diff for the rest)
 p-permission = Permission
 p-read-only = Read-only: only read files and run commands that don't change files. Don't modify, create or delete files.
@@ -671,6 +693,14 @@ g-not-worktree = { $path } isn't a working tree
 ## 終端
 paste-confirm = This text contains line breaks and may run as soon as it is pasted. Press ⌘V again within 4 seconds to confirm.
 find-hint = Find (including scrollback)
+find-older = Search up (Enter)
+find-newer = Search down (⇧Enter)
+find-close = Close (Esc)
+scrolled-below =
+    { $n ->
+        [one] { $n } line below
+       *[other] { $n } lines below
+    }
 find-none = No matches
 find-count =
     { $n ->
@@ -854,6 +884,11 @@ grp-machines = Machines
 grp-keys-edit = Customize
 grp-files = Files
 grp-daemon = Background service
+grp-input = Keyboard and clipboard
+row-option-as-alt = Option as Alt
+option-as-alt-note = When off, Option types special characters (ø, é, @…)
+row-clipboard-write = Programs may write the clipboard
+clipboard-write-note = When nvim, tmux or a remote program copies text (OSC 52). Reading it is never allowed
 ligatures-note = Draw -> != and friends as one glyph (when the font has ligatures)
 theme-note = “Follow light”: Plume Light by day, Plume Dark at night
 scrollback-lines = { $n } lines
@@ -897,7 +932,7 @@ onb-notify-done-note = Finished or a handoff came back: only when you are not lo
 ## 側欄
 
 ## 標題列
-command-bar = Search
+command-bar = Commands
 
 # 開關旁邊的字
 switch-on = On
