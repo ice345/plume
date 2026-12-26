@@ -32,6 +32,12 @@ quit-local-detail = Terminals are running inside Plume, so they end when it quit
 quit-now = Quit Plume
 quit-put-away = Hide Plume
 restart-ask = Restart plumed?
+update-ask = Switch plumed to the new version?
+update-ask-local = { $n ->
+    [one] One terminal is
+   *[other] { $n } terminals are
+} running inside Plume and will close, stopping what runs in them. Terminals in plumed are not affected.
+restart-ask-old = This plumed is too old to switch over. It has to be restarted.
 restart-ask-none = Your terminals and their contents are kept.
 restart-ask-running = { $n ->
     [one] What is running in one terminal will stop.
@@ -87,6 +93,12 @@ hooks-codex-trust = { $m }. Next time Codex starts it will ask whether to trust 
 use-this-folder = Use This Folder
 err-save-light = Couldn't save the light to the config file: { $e }
 restarting-daemon = Restarting plumed…
+updating-daemon = Switching plumed to the new version…
+daemon-updated = plumed is now the new version. { $n ->
+    [one] 1 terminal is
+   *[other] { $n } terminals are
+} back.
+err-update-daemon = plumed did not switch to the new version. Your terminals are unchanged. See plumed.log for the reason
 err-old-daemon-alive = The old plumed (pid { $pid }) did not exit
 reconnected =
     Reconnected to plumed and reattached { $n ->
@@ -136,8 +148,8 @@ tab-handoffs = Handoffs
 tab-start = Start
 status-daemon-unreachable = Can't reach plumed ({ $e })
 status-daemon-reconnecting = Lost the connection to plumed. Reconnecting…
-status-daemon-old = plumed is an older version. Restarting it pauses the running programs
-status-daemon-version = plumed is still running version { $version }. Restart it to use the new one.
+status-daemon-old = plumed is an older version. Switch it over to get its terminals back
+status-daemon-version = plumed is still running version { $version }. Switching it over keeps programs running.
 past-title = Earlier
 past-stopped = Where it stopped
 past-continue = Continue
@@ -149,6 +161,7 @@ past-forget = Stop listing this
 past-none = No conversation to continue yet
 strip-retry = Try again
 strip-restart = Restart it
+strip-update = Switch over
 status-local-only = Terminals run inside Plume and end when it closes · not connected to plumed ({ $why })
 
 ## 設定檔
@@ -364,8 +377,8 @@ diff-truncated = Too long; showing the first { $n } lines.
 daemon-no-answer = plumed didn't answer
 daemon-unexpected = Unexpected reply: { $reply }
 daemon-write-failed = Couldn't write to plumed
-ipc-mismatch-pid = { $message }. The running plumed is a different version (usually an older one from before an update). End it and try again: kill { $pid } (programs running in it will be paused after the restart)
-ipc-mismatch = { $message }. The running plumed is a different version (usually an older one from before an update). End it and try again
+ipc-mismatch-pid = { $message }. The running plumed is a different version (usually an older one from before an update). Run plume daemon upgrade to switch it to this version; running programs keep going. If it is too old for that, end it and try again: kill { $pid } (its programs will be paused)
+ipc-mismatch = { $message }. The running plumed is a different version (usually an older one from before an update). Run plume daemon upgrade to switch it to this version; running programs keep going
 ipc-cant-connect = Couldn't connect to plumed ({ $path })
 ipc-bad-hello = Unexpected reply to hello: { $reply }
 ipc-cant-open = Couldn't open { $path }
@@ -384,6 +397,8 @@ cli-windows-daemon = plumed for Windows is not available yet
 cli-usage = { $msg } (add --help for usage)
 cli-needs-value = { $flag } needs a value
 cli-unknown-option = Unknown option { $flag }
+cli-daemon-usage = Usage: plume daemon [upgrade]
+cli-cant-upgrade = plumed was not switched over; running programs are unchanged
 cli-need-id = A session ID is required
 cli-id-number = A session ID must be a number: { $id }
 cli-no-daemon = plumed is not running
@@ -520,6 +535,9 @@ d-no-keys =
 d-past-gone = That conversation can no longer be continued: its record or its folder is gone
 d-protocol = Protocol mismatch: plumed is { $daemon }, the client is { $client }
 d-hello-first = The first call must be hello
+d-upgrade-cant-run = Couldn't run { $path }
+d-upgrade-unsupported = { $path } can't take over the running terminals
+d-upgrade-already = Already switching
 d-bad-call = Couldn't parse the call: { $e }
 d-hello-twice = Already said hello
 d-already-attached = Already attached to session { $id }

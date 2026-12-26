@@ -1383,10 +1383,10 @@ impl Workbench {
             Strip::OldDaemon(pid) => (
                 say(t!("status-daemon-old").into(), true),
                 Some(
-                    act("strip-restart", t!("strip-restart")).on_click(cx.listener(
+                    act("strip-update", t!("strip-update")).on_click(cx.listener(
                         move |this, _, window, cx| {
                             #[cfg(unix)]
-                            this.ask_restart_daemon(pid, window, cx);
+                            this.update_daemon(pid, window, cx);
                             #[cfg(not(unix))]
                             let _ = (this, window, cx, pid);
                         },
@@ -1399,12 +1399,12 @@ impl Workbench {
                     false,
                 ),
                 Some(
-                    act("strip-restart", t!("strip-restart")).on_click(cx.listener(
+                    act("strip-update", t!("strip-update")).on_click(cx.listener(
                         |this, _, window, cx| {
                             #[cfg(unix)]
                             if let super::Backend::Daemon(r) = &this.spawner.backend {
                                 let pid = r.daemon_pid();
-                                this.ask_restart_daemon(pid, window, cx);
+                                this.update_daemon(pid, window, cx);
                             }
                             #[cfg(not(unix))]
                             let _ = (this, window, cx);

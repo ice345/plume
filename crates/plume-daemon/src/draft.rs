@@ -8,6 +8,8 @@
 
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 /// 剛按過鍵的這段時間也算「正在打字」：剛送出的指示，代理的狀態還沒跟上。
 const QUIET: Duration = Duration::from_secs(3);
 /// 最多記這麼多個字。
@@ -15,11 +17,13 @@ const MAX: usize = 64 * 1024;
 
 const WORD: char = 'x';
 
-#[derive(Debug, Default)]
+/// 換成新版 plumed 時帶過去的只有遮過的草稿。
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Draft {
     /// 遮過的草稿。
     text: String,
     /// 最後一次按鍵。
+    #[serde(skip)]
     at: Option<Instant>,
 }
 

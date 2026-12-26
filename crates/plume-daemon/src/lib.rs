@@ -16,4 +16,4 @@ mod server;
 #[cfg(unix)]
 mod storage;
 #[cfg(unix)]
-pub use server::{BindError, Daemon};
+pub use server::{BindError, Daemon, HANDOVER_FORMAT};

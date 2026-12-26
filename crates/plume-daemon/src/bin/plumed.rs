@@ -39,8 +39,19 @@ fn main() {
         print!("{USAGE}");
         return;
     }
+    // 舊的 plumed 換成這個之前先問接不接得住。
+    #[cfg(unix)]
+    if args.first().is_some_and(|a| a == "--handover-format") {
+        println!("{}", plume_daemon::HANDOVER_FORMAT);
+        return;
+    }
+    let handover = args
+        .first()
+        .and_then(|a| a.strip_prefix("--handover="))
+        .and_then(|n| n.parse::<i32>().ok());
     if let Some(a) = args.first()
         && a != "launchagent"
+        && handover.is_none()
     {
         eprint!("plumed：不認得的參數 {a}\n\n{USAGE}");
         std::process::exit(2);
@@ -56,9 +67,10 @@ fn main() {
     }
     init_log();
     #[cfg(unix)]
-    std::process::exit(unix::run());
+    std::process::exit(unix::run(handover));
     #[cfg(not(unix))]
     {
+        let _ = handover;
         eprintln!("plumed：Windows 版在 M2-07（named pipe）");
         std::process::exit(2);
     }
@@ -87,7 +99,8 @@ mod unix {
         }
     }
 
-    pub fn run() -> i32 {
+    /// `handover`：上一個 plumed 換成這個程式時留下的交接檔（見 `server/handover.rs`）。
+    pub fn run(handover: Option<i32>) -> i32 {
         let blocked = clear_signal_mask();
         if !blocked.is_empty() {
             log::info!(
@@ -96,7 +109,11 @@ mod unix {
             );
         }
         let path = plume_ipc::socket_path();
-        let daemon = match Daemon::bind(&path) {
+        let bound = match handover {
+            Some(fd) => Daemon::take_over(fd).map_err(BindError::from),
+            None => Daemon::bind(&path),
+        };
+        let daemon = match bound {
             Ok(d) => d.follow_language().manifests(plume_config::manifests_dir()),
             Err(BindError::AlreadyRunning(p)) => {
                 log::info!("plumed 已經在跑（{}），這個程序結束", p.display());

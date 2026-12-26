@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use anyhow::Context;
 use anyhow::Result;
 use plume_agents::osc::{self, Notification, Osc, Sniffer};
 use plume_agents::program::{self, Board, Heard};
@@ -201,6 +203,20 @@ pub struct Snapshot {
     pub seq: u64,
 }
 
+/// 執行中的會話交給 `exec` 之後的 plumed 需要的東西（[`Session::hand_over`]）。
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct Handed {
+    /// PTY 主控端的描述元（還由這個會話持有）。
+    pub fd: std::os::fd::RawFd,
+    pub pid: u32,
+    pub size: GridSize,
+    pub vt: Vec<u8>,
+    pub scrollback_lines: usize,
+    /// 程式自己報過的狀態。
+    pub board: Board,
+}
+
 /// 會話通知 daemon 的事。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
@@ -261,6 +277,15 @@ enum Msg {
         mark: String,
     },
     Snapshot(mpsc::SyncSender<Option<Snapshot>>),
+    /// 停下讀端、留下快照，準備交給新版的 plumed。
+    #[cfg(unix)]
+    HandOver(mpsc::SyncSender<Result<Option<Handed>>>),
+    /// 讀端停下來了（之前讀到的都已經處理）。
+    #[cfg(unix)]
+    Paused,
+    /// 沒有交出去：接著讀。
+    #[cfg(unix)]
+    CarryOn(mpsc::Sender<Msg>),
     /// 可見畫面的文字（畫面檢測用）。
     Text(mpsc::SyncSender<Option<(String, u64)>>),
 }
@@ -275,6 +300,14 @@ enum Start {
         vt: Option<Vec<u8>>,
         size: GridSize,
         dormant: Dormant,
+    },
+    /// 從 `exec` 之前的 plumed 接手，程式還在跑。
+    #[cfg(unix)]
+    Adopted {
+        pty: Pty,
+        size: GridSize,
+        vt: Vec<u8>,
+        board: Board,
     },
 }
 
@@ -329,6 +362,53 @@ impl Session {
         };
         let start = Start::Restored { vt, size, dormant };
         Self::launch(id, start, status, opts, tx, rx, events)
+    }
+
+    /// 接手 `exec` 之前交出來的會話（[`Session::hand_over`]）：程式一直在跑，畫面接著原來的。
+    ///
+    /// # Safety
+    ///
+    /// `handed.fd` 必須是開著的 PTY 主控端，之後歸這個會話所有。
+    #[cfg(unix)]
+    pub unsafe fn adopt(
+        id: SessionId,
+        handed: Handed,
+        mut opts: Options,
+        events: Option<async_channel::Sender<SessionEvent>>,
+    ) -> Result<Self> {
+        let size = handed.size;
+        opts.scrollback_lines = handed.scrollback_lines;
+        // SAFETY：呼叫端保證。
+        let (pty, reader) = unsafe { Pty::adopt(handed.fd, handed.pid, size) }?;
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let status = Status {
+            size,
+            pid: pty.pid(),
+            ..Default::default()
+        };
+        spawn_reader(id, reader, tx.clone())?;
+        let start = Start::Adopted {
+            pty,
+            size,
+            vt: handed.vt,
+            board: handed.board,
+        };
+        Self::launch(id, start, status, opts, tx, rx, events)
+    }
+
+    /// 準備交給 `exec` 之後的 plumed：停下讀端，留下畫面。沒有在跑的程式就回 `Ok(None)`。
+    /// 回覆從通道來（幾個會話可以同時停）；之後不是 `exec` 就要 [`Session::carry_on`]。
+    #[cfg(unix)]
+    pub fn hand_over(&self) -> mpsc::Receiver<Result<Option<Handed>>> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        let _ = self.tx.send(Msg::HandOver(reply));
+        rx
+    }
+
+    /// 沒有交出去：接著讀輸出。
+    #[cfg(unix)]
+    pub fn carry_on(&self) {
+        let _ = self.tx.send(Msg::CarryOn(self.tx.clone()));
     }
 
     fn launch(
@@ -468,6 +548,12 @@ fn read_pty(mut reader: Box<dyn Read + Send>, tx: mpsc::Sender<Msg>) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         match reader.read(&mut buf) {
+            // 有人叫它停（[`Session::hand_over`]）。
+            #[cfg(unix)]
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let _ = tx.send(Msg::Paused);
+                return;
+            }
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 if tx.send(Msg::Pty(buf[..n].to_vec())).is_err() {
@@ -514,6 +600,15 @@ struct Run {
     board: Board,
     /// 上次查前景程序的時刻。
     foreground_checked: Option<Instant>,
+    /// 等讀端停下來就回覆（[`Session::hand_over`]）。
+    #[cfg(unix)]
+    handing: Option<mpsc::SyncSender<Result<Option<Handed>>>>,
+    /// 讀端停著。
+    #[cfg(unix)]
+    paused: bool,
+    /// 說了不交、讀端卻還沒停好：停好就接著讀。
+    #[cfg(unix)]
+    carry: Option<mpsc::Sender<Msg>>,
 }
 
 /// 多久查一次終端的前景程序。
@@ -610,6 +705,43 @@ impl Run {
                 self.report.exit_code = Some(code);
                 self.push_event(FramePayload::Exit(code));
                 self.closed = true;
+                // 正要交出去時程式結束了：沒有東西要交。
+                #[cfg(unix)]
+                if let Some(reply) = self.handing.take() {
+                    let _ = reply.try_send(Ok(None));
+                }
+            }
+            #[cfg(unix)]
+            Msg::HandOver(reply) => match self.pty.as_mut().filter(|_| !self.closed) {
+                Some(_) if self.paused => {
+                    let handed = self.handed();
+                    let _ = reply.try_send(handed.map(Some));
+                }
+                Some(p) => {
+                    p.pause();
+                    self.handing = Some(reply);
+                }
+                None => {
+                    let _ = reply.try_send(Ok(None));
+                }
+            },
+            #[cfg(unix)]
+            Msg::Paused => {
+                self.paused = true;
+                if let Some(tx) = self.carry.take() {
+                    self.read_on(tx);
+                } else if let Some(reply) = self.handing.take() {
+                    let handed = self.handed();
+                    let _ = reply.try_send(handed.map(Some));
+                }
+            }
+            #[cfg(unix)]
+            Msg::CarryOn(tx) => {
+                if self.paused {
+                    self.read_on(tx);
+                } else if self.handing.take().is_some() {
+                    self.carry = Some(tx);
+                }
             }
             Msg::Attach { client, wire, size } => {
                 self.clients.push(Slot {
@@ -732,6 +864,33 @@ impl Run {
         }
     }
 
+    /// 換一個讀端接著讀。
+    #[cfg(unix)]
+    fn read_on(&mut self, tx: mpsc::Sender<Msg>) {
+        self.paused = false;
+        if let Some(Ok(reader)) = self.pty.as_mut().map(|p| p.reader()) {
+            let _ = spawn_reader(self.id, reader, tx);
+        }
+    }
+
+    /// 讀端停好了：PTY、子程序與畫面（沒收完的序列也在快照裡）。
+    #[cfg(unix)]
+    fn handed(&mut self) -> Result<Handed> {
+        let (fd, pid) = self
+            .pty
+            .as_ref()
+            .and_then(|p| p.handle())
+            .context("pty is closed")?;
+        Ok(Handed {
+            fd,
+            pid,
+            size: self.engine.size(),
+            vt: self.engine.snapshot()?,
+            scrollback_lines: self.opts.scrollback_lines,
+            board: self.board.clone(),
+        })
+    }
+
     /// 程式用終端序列告訴我們的事：狀態、通知、殼層回到提示列。
     fn heard(&mut self, o: &Osc) {
         let Some(ev) = &self.events else { return };
@@ -831,15 +990,32 @@ fn run(
     events: Option<&async_channel::Sender<SessionEvent>>,
 ) -> SessionReport {
     let lines = opts.scrollback_lines;
-    let (pty, engine, dormant) = match start {
-        Start::Fresh { pty, size } => (Some(pty), GhosttyEngine::new(size, lines), None),
+    let (pty, engine, dormant, board) = match start {
+        Start::Fresh { pty, size } => (
+            Some(pty),
+            GhosttyEngine::new(size, lines),
+            None,
+            Board::default(),
+        ),
+        #[cfg(unix)]
+        Start::Adopted {
+            pty,
+            size,
+            vt,
+            board,
+        } => {
+            // 快照讀不出來（換了終端引擎的格式）：空白畫面，程式照樣接著跑。
+            let engine =
+                GhosttyEngine::restore(&vt, lines).or_else(|_| GhosttyEngine::new(size, lines));
+            (Some(pty), engine, None, board)
+        }
         Start::Restored { vt, size, dormant } => {
             let restored = vt.and_then(|vt| GhosttyEngine::restore(&vt, lines).ok());
             let engine = match restored {
                 Some(e) => Ok(e),
                 None => GhosttyEngine::new(size, lines),
             };
-            (None, engine, Some(dormant))
+            (None, engine, Some(dormant), Board::default())
         }
     };
     let report = SessionReport {
@@ -871,8 +1047,14 @@ fn run(
         events: events.cloned(),
         sniffer: Sniffer::default(),
         oscs: Vec::new(),
-        board: Board::default(),
+        board,
         foreground_checked: None,
+        #[cfg(unix)]
+        handing: None,
+        #[cfg(unix)]
+        paused: false,
+        #[cfg(unix)]
+        carry: None,
     };
     let mut had_client = false;
     let mut kill_requested = false;
@@ -1157,5 +1339,59 @@ mod tests {
                 .success();
             assert!(!alive, "child {pid} is still running");
         }
+    }
+
+    /// 說要交出去、後來沒有交：輸出一行都不少，程式照樣收得到輸入。
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_is_not_handed_over_carries_on() {
+        let s = Session::start(
+            SessionId(1),
+            Spawn::new("/bin/sh").arg("-c").arg(
+                "i=0; while [ $i -lt 400 ]; do i=$((i+1)); echo row-$i; sleep 0.001; done; read x; echo got-$x; sleep 60",
+            ),
+            GridSize::new(40, 500),
+            Options::daemon(),
+            None,
+        )
+        .unwrap();
+        let text = || {
+            s.screen_text(Duration::from_secs(5))
+                .map(|(t, _)| t)
+                .unwrap_or_default()
+        };
+        let until = |what: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !text().contains(what) {
+                assert!(Instant::now() < deadline, "no {what}: {}", text());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until("row-5");
+        for _ in 0..5 {
+            let h = s.hand_over().recv_timeout(Duration::from_secs(5)).unwrap();
+            let h = h.unwrap().expect("still running");
+            assert!(!h.vt.is_empty() && h.fd > 2);
+            // 停著的時候再問一次，馬上回答。
+            let again = s.hand_over().recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(again.unwrap().unwrap().pid, h.pid);
+            s.carry_on();
+        }
+        // 還沒停好就說不交了。
+        let _ = s.hand_over();
+        s.carry_on();
+        until("row-400");
+        s.input(b"hi\r".to_vec());
+        until("got-hi");
+        let all = text();
+        let rows: Vec<&str> = all.lines().filter(|l| l.starts_with("row-")).collect();
+        assert_eq!(rows.len(), 400);
+        assert!(
+            rows.iter()
+                .enumerate()
+                .all(|(i, r)| r.trim_end() == format!("row-{}", i + 1))
+        );
+        s.kill();
+        s.join();
     }
 }

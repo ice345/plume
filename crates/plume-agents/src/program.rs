@@ -15,6 +15,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{AgentState, BlockReason, Progress, Report, protocol};
 
 /// 整個序列最長多長（標準規定）。
@@ -26,7 +28,7 @@ const MAX_RECORDS: usize = 256;
 pub const CAPABILITIES: &str =
     "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Record {
     state: AgentState,
     reason: Option<BlockReason>,
@@ -39,7 +41,8 @@ struct Record {
 }
 
 /// 一個終端裡的程式報過的紀錄。
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Board {
     /// `id` → 紀錄；程式自己那一筆的 `id` 是空字串。
     records: BTreeMap<String, Record>,

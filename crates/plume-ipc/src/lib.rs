@@ -28,7 +28,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 mod client;
 #[cfg(unix)]
-pub use client::{Client, ProtocolMismatch, connect, connect_timeout, ensure_daemon, private_dir};
+pub use client::{
+    Client, ProtocolMismatch, connect, connect_timeout, ensure_daemon, private_dir, upgrade,
+};
 
 /// 協議版本。daemon 與 GUI、CLI 隨同一版本發佈；版本不同時客戶端要請舊 daemon 結束再重啟。
 pub const PROTOCOL: u32 = 15;
@@ -300,6 +302,11 @@ pub enum Request {
     GetLayout,
     SetLayout {
         layout: String,
+    },
+    /// 請 daemon 換成 `program`（新版的 plumed）：程序不變，終端裡的程式繼續跑。
+    /// 回覆 `Done` 之後連線會斷，再連上就是新的。這個呼叫不必先握手，協議版本不同也能換。
+    Upgrade {
+        program: PathBuf,
     },
     /// 請 daemon 結束（所有會話跟著結束）。
     Shutdown,

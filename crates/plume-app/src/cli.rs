@@ -9,6 +9,7 @@
 //! plume wait ID [--text TEXT | --until STATE,...] [--timeout SECS] [--json]
 //! plume kill ID
 //! plume resume ID
+//! plume daemon [upgrade]
 //! plume report [ID] --state STATE [--reason R] [--detail TEXT] ...   # ID 預設是 $PLUME_TERMINAL
 //! plume hook claude|codex                     # 代理的 hook 呼叫；從標準輸入讀載荷
 //! plume integrate claude|codex [--uninstall | --status] [--dry-run]
@@ -41,6 +42,7 @@ const COMMANDS: &[&str] = &[
     "wait",
     "kill",
     "resume",
+    "daemon",
     "report",
     "hook",
     "integrate",
@@ -77,6 +79,8 @@ plume — 終端工作台
                                               或等代理進入某個狀態（idle working blocked done errored）
   plume kill ID                               結束程式並關閉會話（已結束的會話也用它關閉）
   plume resume ID                             在待續或已結束的會話裡，用原來的程式與目錄重新開始
+  plume daemon [upgrade]                      在跑的 plumed 是哪一版、pid；upgrade 把它換成和這個 plume 同一版的
+                                              （更新 Plume 之後用），終端裡的程式繼續跑
 
   plume report [ID] [--state STATE] [--reason permission|question|login] [--detail TEXT]
                [--activity TEXT] [--plan 3/7] [--tests 12/18] [--agent NAME] [--branch NAME]
@@ -148,6 +152,8 @@ plume — a terminal workbench for coding agents
                                               appear, or for the agent to reach a state (idle working blocked done errored)
   plume kill ID                               end the program and close the session (also closes ended sessions)
   plume resume ID                             start a paused or ended session again with its program and folder
+  plume daemon [upgrade]                      version and pid of the running plumed; upgrade switches it to the
+                                              version of this plume (after an update), programs keep running
 
   plume report [ID] [--state STATE] [--reason permission|question|login] [--detail TEXT]
                [--activity TEXT] [--plan 3/7] [--tests 12/18] [--agent NAME] [--branch NAME]
@@ -505,6 +511,7 @@ mod unix {
             "wait" => wait(args),
             "kill" => kill(args),
             "resume" => resume(args),
+            "daemon" => daemon(args),
             "report" => report(args),
             "hook" => hook(args),
             "integrate" => integrate(args),
@@ -713,6 +720,26 @@ mod unix {
         let mut c = connect()?;
         find(&mut c, id)?;
         c.call(Request::Kill { session: id })?;
+        Ok(code::OK)
+    }
+
+    /// 在跑的 plumed；`upgrade` 把它換成這個 `plume` 旁邊的 plumed，終端裡的程式繼續跑。
+    fn daemon(args: &[String]) -> Result<i32, Failure> {
+        let p = Parsed::new(args, &[], &[])?;
+        let socket = plume_ipc::socket_path();
+        match p.positional.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            [] => {}
+            ["upgrade"] => {
+                let plumed =
+                    crate::plumed_path().ok_or_else(|| anyhow!(t!("err-own-path-short")))?;
+                plume_ipc::upgrade(&socket, &plumed)
+                    .map_err(|e| e.context(t!("cli-cant-upgrade")))?;
+            }
+            _ => return Err(usage(t!("cli-daemon-usage"))),
+        }
+        // 換的時候連上去會等到新的那個回答。
+        let c = connect()?;
+        println!("plumed {}  pid {}", c.daemon_version, c.daemon_pid);
         Ok(code::OK)
     }
 

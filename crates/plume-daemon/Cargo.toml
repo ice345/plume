@@ -25,6 +25,7 @@ plume-i18n.workspace = true
 async-channel.workspace = true
 anyhow.workspace = true
 log = { workspace = true, features = ["std"] }
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 

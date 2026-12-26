@@ -3927,6 +3927,7 @@ dependencies = [
  "plume-session",
  "plume-store",
  "plume-vt",
+ "serde",
  "serde_json",
  "tokio",
 ]

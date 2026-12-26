@@ -16,6 +16,7 @@
 //! （黃金測試的 recorded 樣本；內容是使用者的畫面，留在本機，由使用者決定要不要分享）。
 
 mod handoff;
+mod handover;
 mod parallel;
 mod tutti;
 
@@ -40,9 +41,12 @@ use plume_proto::{ClientMessage, GridSize, SessionId};
 use plume_pty::Spawn;
 use plume_session::{Control, Dormant, Options, Session, SessionEvent};
 use plume_store::{AgentRecord, NewTerminal, Store, TerminalState};
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
+
+pub use handover::FORMAT as HANDOVER_FORMAT;
 
 #[derive(Debug)]
 pub enum BindError {
@@ -86,7 +90,9 @@ pub struct Daemon {
     listener: std::os::unix::net::UnixListener,
     path: PathBuf,
     /// 持有到程序結束：鎖在檔案描述子關閉時釋放，daemon 當掉也不會留下過期的鎖。
-    _lock: File,
+    lock: File,
+    /// 上一個 plumed 交過來、還在跑的終端（[`Daemon::take_over`]）。
+    taken: Option<handover::Taken>,
     store: Option<PathBuf>,
     save_every: Duration,
     record: Option<PathBuf>,
@@ -101,6 +107,12 @@ pub struct Daemon {
 
 struct State {
     follow_language: bool,
+    /// 要換成新版的請求。
+    upgrade: mpsc::Sender<handover::Upgrade>,
+    /// 正要換成新版：連線先不處理，不開始新的事。
+    leaving: watch::Sender<bool>,
+    /// 做到一半、不能被打斷的事有幾件。
+    working: AtomicU64,
     shutdown: Notify,
     uid: u32,
     sessions: Mutex<HashMap<u64, Arc<Entry>>>,
@@ -227,13 +239,12 @@ struct Agent {
 }
 
 /// 重新開始一個會話需要的東西。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Launch {
     /// None：登入 shell。
     program: Option<String>,
     args: Vec<String>,
     cwd: Option<PathBuf>,
-    /// 只在這一次 daemon 裡記得（可能有密碼，不寫進資料庫）。
     env: Vec<(String, String)>,
 }
 
@@ -314,7 +325,7 @@ struct Entry {
 }
 
 /// 這個終端是為了哪張交接開的。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct OpenedFor {
     /// 交出者的終端。
     from: u64,
@@ -649,7 +660,23 @@ impl State {
     }
 
     /// daemon 啟動時：把資料庫裡的終端還原成沒有子程式的會話（依原來的順序）。
-    fn restore(&self) -> usize {
+    /// `live`：上一個 plumed 交過來、還在跑的，接著跑。
+    fn restore(&self, live: Vec<(handover::Live, Vec<u8>)>) -> usize {
+        let mut running = std::collections::HashSet::new();
+        let mut taken = std::collections::HashSet::new();
+        for (l, vt) in live {
+            let (id, terminal) = (l.id, l.terminal);
+            match self.adopt(l, vt) {
+                Ok(()) => {
+                    taken.insert(id);
+                    running.extend(terminal);
+                }
+                Err(e) => {
+                    log::error!("接不住終端 {id}，它變成待續：{e:#}");
+                    self.handoff_target_gone(id);
+                }
+            }
+        }
         let Some(store) = &self.store else { return 0 };
         let store = store.lock().unwrap();
         let terminals = match store
@@ -668,9 +695,14 @@ impl State {
         let named = self.handoffs.lock().unwrap().last_session();
         let next = used.iter().copied().max().unwrap_or(0).max(named) + 1;
         self.next_session.fetch_max(next, Ordering::Relaxed);
-        let mut taken = std::collections::HashSet::new();
         let mut restored = 0;
         for t in terminals {
+            if running.contains(&t.id) {
+                if let Err(e) = store.set_state(t.id, TerminalState::Running) {
+                    log::warn!("資料庫：記下終端還在跑失敗：{e:#}");
+                }
+                continue;
+            }
             let snap = store.load_scrollback(t.id).unwrap_or_else(|e| {
                 log::warn!("終端 {} 的回滾讀不出來，改用空白畫面：{e:#}", t.id);
                 None
@@ -1566,8 +1598,9 @@ impl State {
                     if g.due(std::time::Instant::now()) {
                         g.busy = true;
                         drop(g);
-                        let state = self.clone();
+                        let (state, work) = (self.clone(), self.work());
                         tokio::task::spawn_blocking(move || {
+                            let _work = work;
                             let _ = state.refresh_git(id);
                         });
                     }
@@ -1592,8 +1625,11 @@ impl State {
             self.fail_unstarted();
             // 並行執行：結束了的 lane 量它的變更。
             if self.runs.lock().unwrap().needs_measure() {
-                let state = self.clone();
-                tokio::task::spawn_blocking(move || state.measure_runs());
+                let (state, work) = (self.clone(), self.work());
+                tokio::task::spawn_blocking(move || {
+                    let _work = work;
+                    state.measure_runs()
+                });
             }
         }
     }
@@ -1739,11 +1775,16 @@ impl Daemon {
             .with_context(|| format!("無法綁定 {}", path.display()))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
-        Ok(Self {
+        Ok(Self::new(listener, path.into(), lock))
+    }
+
+    fn new(listener: std::os::unix::net::UnixListener, path: PathBuf, lock: File) -> Self {
+        Self {
+            store: Some(plume_ipc::sibling(&path, "plume.db")),
             listener,
-            path: path.into(),
-            _lock: lock,
-            store: Some(plume_ipc::sibling(path, "plume.db")),
+            path,
+            lock,
+            taken: None,
             save_every: SAVE_EVERY,
             record: std::env::var_os("PLUME_RECORD")
                 .filter(|v| !v.is_empty())
@@ -1753,7 +1794,7 @@ impl Daemon {
             stall: STALL,
             store_pages: None,
             follow_language: false,
-        })
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -1810,11 +1851,15 @@ impl Daemon {
     }
 
     /// 服務到收到 `Shutdown` 或 `stop` 完成為止，結束時刪掉 socket。必須在 tokio 執行環境裡呼叫。
-    pub async fn serve(self, stop: impl Future<Output = ()>) -> Result<()> {
+    ///
+    /// 換成新版（[`Request::Upgrade`]）時不會回來：這個程序變成新的程式。
+    pub async fn serve(mut self, stop: impl Future<Output = ()>) -> Result<()> {
         let listener = UnixListener::from_std(self.listener.try_clone()?)?;
         // SAFETY：getuid 沒有前置條件、不會失敗。
         let uid = unsafe { libc::getuid() };
         let (ev_tx, ev_rx) = async_channel::unbounded();
+        let (up_tx, mut up_rx) = mpsc::channel(1);
+        let taken = self.taken.take();
         let mut storage = None;
         let store = self.store.as_deref().and_then(|p| match Store::open(p) {
             Ok(s) => {
@@ -1850,12 +1895,17 @@ impl Daemon {
                 log::warn!("檢測清單 {} 不能用：{e}", f.display());
             }
         }
+        let layout = layout.or_else(|| taken.as_ref().and_then(|t| t.layout.clone()));
+        let first = |f: fn(&handover::Taken) -> u64| AtomicU64::new(taken.as_ref().map_or(1, f));
         let state = Arc::new(State {
             follow_language: self.follow_language,
+            upgrade: up_tx,
+            leaving: watch::channel(false).0,
+            working: AtomicU64::new(0),
             shutdown: Notify::new(),
             uid,
             sessions: Mutex::new(HashMap::new()),
-            next_session: AtomicU64::new(1),
+            next_session: first(|t| t.next_session),
             session_events: ev_tx,
             events: broadcast::channel(256).0,
             opts: Options::daemon(),
@@ -1866,7 +1916,7 @@ impl Daemon {
             layout: Mutex::new(layout),
             stopping: AtomicBool::new(false),
             socket: self.path.clone(),
-            request_ids: AtomicU64::new(1),
+            request_ids: first(|t| t.next_request),
             detector,
             record: self.record.clone(),
             agent_commands: self.agent_commands.clone(),
@@ -1880,9 +1930,9 @@ impl Daemon {
             let state = state.clone();
             tokio::task::spawn_blocking(move || {
                 // 交接單先讀：它們記著的會話 ID 不能再給別的終端。
-                state.load_handoffs();
+                state.load_handoffs(taken.is_some());
                 state.load_runs();
-                state.restore()
+                state.restore(taken.map(|t| t.sessions).unwrap_or_default())
             })
             .await?
         };
@@ -1899,9 +1949,28 @@ impl Daemon {
                 String::new()
             }
         );
+        let running = state
+            .entries()
+            .iter()
+            .filter(|(_, e)| e.session.status().pid.is_some())
+            .count();
+        if running > 0 {
+            log::info!("{running} 個終端裡的程式接著跑");
+        }
         tokio::pin!(stop);
         let result = loop {
             tokio::select! {
+                // 先看要不要換：說好之後才連上來的，要留給新的程式接，不然它的連線會跟著斷。
+                biased;
+                Some(up) = up_rx.recv() => {
+                    state.leaving.send_replace(true);
+                    let _ = tokio::time::timeout(Duration::from_secs(1), up.replied).await;
+                    let Err(e) = self.hand_over(&state, &up.program).await;
+                    log::error!("沒有換成 {}，照舊：{e:#}", up.program.display());
+                    state.leaving.send_replace(false);
+                }
+                _ = state.shutdown.notified() => break Ok(()),
+                _ = &mut stop => break Ok(()),
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
                         let state = state.clone();
@@ -1913,8 +1982,6 @@ impl Daemon {
                     }
                     Err(e) => break Err(anyhow::Error::from(e).context("accept 失敗")),
                 },
-                _ = state.shutdown.notified() => break Ok(()),
-                _ = &mut stop => break Ok(()),
             }
         };
         let _ = std::fs::remove_file(&self.path);
@@ -1967,6 +2034,8 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
         |id: u64, result: Reply| Envelope::control(&ServerMessage::Reply { id, result }).to_vec();
 
     let mut events = state.events.subscribe();
+    let mut leaving = state.leaving.subscribe();
+    let mut upgrade: Option<oneshot::Sender<()>> = None;
     let mut attached: HashMap<u64, Attached> = HashMap::new();
     let mut dec = Decoder::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -1987,6 +2056,8 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
         }
         dec.push(&buf[..n]);
         while let Some(env) = dec.next_envelope()? {
+            // 正要換成新版：記下的狀態已經定了，之後才做的事會不見。換了連線就斷，沒換才接著做。
+            let _ = leaving.wait_for(|l| !*l).await;
             let bytes = match env {
                 Envelope::Control(b) => b,
                 Envelope::Input { session, bytes } => {
@@ -2049,6 +2120,35 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                         storage: state.storage.lock().unwrap().clone(),
                     })
                 }
+                // 不必先握手：協議版本不同的新版也要換得過來。
+                (_, Request::Upgrade { program }) => {
+                    let checked = {
+                        let program = program.clone();
+                        tokio::task::spawn_blocking(move || handover::check(&program))
+                            .await
+                            .map_err(|e| anyhow!("{e}"))
+                            .and_then(|r| r)
+                    };
+                    let (replied, wait) = oneshot::channel();
+                    let asked = checked.and_then(|()| {
+                        let up = handover::Upgrade {
+                            program,
+                            replied: wait,
+                        };
+                        state
+                            .upgrade
+                            .try_send(up)
+                            .map_err(|_| anyhow!(t!("d-upgrade-already")))
+                    });
+                    match asked {
+                        Ok(()) => {
+                            upgrade = Some(replied);
+                            let _ = ctl_tx.send(reply(id, Reply::Ok(Response::Done)));
+                            break 'read;
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
                 (None, _) => {
                     let _ = ctl_tx.send(reply(id, Reply::Error(t!("d-hello-first"))));
                     break 'read;
@@ -2073,11 +2173,15 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
                 ) => {
                     let state = state.clone();
                     let ctl_tx = ctl_tx.clone();
+                    let work = state.work();
                     tokio::spawn(async move {
-                        let result = tokio::task::spawn_blocking(move || state.blocking(request))
-                            .await
-                            .map_err(|e| anyhow!("{e}"))
-                            .and_then(|r| r);
+                        let result = tokio::task::spawn_blocking(move || {
+                            let _work = work;
+                            state.blocking(request)
+                        })
+                        .await
+                        .map_err(|e| anyhow!("{e}"))
+                        .and_then(|r| r);
                         let result = match result {
                             Ok(r) => Reply::Ok(r),
                             Err(e) => Reply::Error(format!("{e:#}")),
@@ -2104,6 +2208,9 @@ async fn connection(stream: UnixStream, state: Arc<State>) -> Result<()> {
     drop(ctl_tx);
     // 先把回覆送出去再結束。
     let _ = writer.await;
+    if let Some(replied) = upgrade {
+        let _ = replied.send(());
+    }
     if shutdown {
         state.shutdown.notify_one();
     }
@@ -2119,7 +2226,7 @@ fn handle(
 ) -> Result<Response> {
     Ok(match request {
         Request::Hello { .. } => bail!(t!("d-hello-twice")),
-        Request::Shutdown => unreachable!("handled by the caller"),
+        Request::Shutdown | Request::Upgrade { .. } => unreachable!("handled by the caller"),
         Request::Ping => Response::Pong,
         Request::Whoami => state.whoami(peer),
         Request::List => Response::Sessions {

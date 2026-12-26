@@ -8,6 +8,11 @@
 //! - 子進程結束時讀端**不會**收到 EOF，要等 pseudoconsole 關閉。發現子進程結束（[`Pty::try_wait`]）
 //!   之後呼叫 [`Pty::close`]，讀端吐完剩下的輸出就會收到 EOF。
 
+#[cfg(unix)]
+mod adopt;
+#[cfg(unix)]
+pub use adopt::keep_across_exec;
+
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -80,6 +85,9 @@ pub struct Pty {
     writer: Option<Box<dyn Write + Send>>,
     child: Box<dyn Child + Send + Sync>,
     size: GridSize,
+    /// 叫讀端停下來（見 [`adopt::Reader`]）。
+    #[cfg(unix)]
+    stop: Option<adopt::Stop>,
 }
 
 impl std::fmt::Debug for Pty {
@@ -162,17 +170,76 @@ impl Pty {
             .with_context(|| format!("spawn {:?}", spec.program))?;
         // 子進程已持有 slave 端；這裡關掉自己的副本，子進程結束時讀端才會收到 EOF。
         drop(pair.slave);
-        let reader = pair.master.try_clone_reader().context("clone pty reader")?;
         let writer = pair.master.take_writer().context("take pty writer")?;
-        Ok((
-            Pty {
-                master: Some(pair.master),
-                writer: Some(writer),
-                child,
-                size,
-            },
-            reader,
-        ))
+        let mut pty = Pty {
+            master: Some(pair.master),
+            writer: Some(writer),
+            child,
+            size,
+            #[cfg(unix)]
+            stop: None,
+        };
+        let reader = pty.reader()?;
+        Ok((pty, reader))
+    }
+
+    /// 新的讀端。原來的要先停了（[`Pty::pause`]）才拿：兩個一起讀，輸出會分成兩半。
+    pub fn reader(&mut self) -> Result<Box<dyn Read + Send>> {
+        let master = self.master.as_ref().context("pty is closed")?;
+        #[cfg(unix)]
+        {
+            let fd = master.as_raw_fd().context("pty has no descriptor")?;
+            let (reader, stop) = adopt::Reader::new(fd).context("clone pty reader")?;
+            self.stop = Some(stop);
+            Ok(Box::new(reader))
+        }
+        #[cfg(not(unix))]
+        {
+            master.try_clone_reader().context("clone pty reader")
+        }
+    }
+
+    /// 叫讀端停，等它停下來：把已經到的輸出讀完（最多 0.1 秒），之後 `read` 回 `WouldBlock`。
+    #[cfg(unix)]
+    pub fn pause(&mut self) {
+        if let Some(s) = &self.stop {
+            s.ask();
+        }
+    }
+
+    /// 主控端的描述元與子程序，交給 `exec` 之後的程式用（[`Pty::adopt`]）。
+    #[cfg(unix)]
+    pub fn handle(&self) -> Option<(std::os::fd::RawFd, u32)> {
+        Some((self.master.as_ref()?.as_raw_fd()?, self.pid()?))
+    }
+
+    /// 接手 `exec` 之前開著的 PTY（[`Pty::handle`] 的號碼）。
+    ///
+    /// # Safety
+    ///
+    /// `fd` 必須是開著的 PTY 主控端，而且沒有別人在用：之後由回傳的 [`Pty`] 關閉。
+    #[cfg(unix)]
+    pub unsafe fn adopt(
+        fd: std::os::fd::RawFd,
+        pid: u32,
+        size: GridSize,
+    ) -> Result<(Pty, Box<dyn Read + Send>)> {
+        use std::os::fd::FromRawFd;
+        keep_across_exec(fd, false).context("adopt pty")?;
+        // SAFETY：呼叫端保證 fd 是開著的、歸我們所有。
+        let master = adopt::Master::new(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) });
+        let child = adopt::Adopted::new(pid).with_context(|| format!("adopt process {pid}"))?;
+        let master: Box<dyn MasterPty + Send> = Box::new(master);
+        let writer = master.take_writer().context("take pty writer")?;
+        let mut pty = Pty {
+            master: Some(master),
+            writer: Some(writer),
+            child: Box::new(child),
+            size,
+            stop: None,
+        };
+        let reader = pty.reader()?;
+        Ok((pty, reader))
     }
 
     pub fn size(&self) -> GridSize {
@@ -653,5 +720,50 @@ mod signal_tests {
         pty.kill().unwrap();
         let code = pty.wait().unwrap();
         assert!(code > 128, "killed child reported {code}");
+    }
+
+    /// 貼上一大段、程式過一陣子才開始讀：一個位元組都不少。
+    #[cfg(unix)]
+    #[test]
+    fn a_large_write_waits_for_a_slow_reader() {
+        let (mut pty, mut reader) = Pty::spawn(
+            &Spawn::new("/bin/sh").arg("-c").arg(
+                "stty raw -echo; echo go; sleep 0.3; head -c 300000 | cksum; echo end; sleep 0.1",
+            ),
+            GridSize::new(80, 24),
+        )
+        .unwrap();
+        let out = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen = out.clone();
+        let t = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                seen.lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !out.lock().unwrap().contains("go") {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let data: Vec<u8> = (0..300_000u32).map(|i| b'a' + (i % 23) as u8).collect();
+        pty.write_all(&data).unwrap();
+        assert_eq!(pty.wait().unwrap(), 0);
+        t.join().unwrap();
+        let mut cksum = std::process::Command::new("cksum")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut cksum.stdin.take().unwrap(), &data).unwrap();
+        let want = String::from_utf8(cksum.wait_with_output().unwrap().stdout).unwrap();
+        let out = out.lock().unwrap().clone();
+        let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        assert!(
+            words(&out).windows(2).any(|w| w == words(&want)),
+            "{out} vs {want}"
+        );
     }
 }

@@ -13,7 +13,7 @@ ln -sfn "$ROOT/.tools" "$COPY/.tools"
 cd "$COPY"
 python3 - <<'P'
 import glob
-files = [p for d in ("plume-app", "plume-daemon") for k in ("src", "tests")
+files = [p for d in ("plume-app", "plume-daemon", "plume-session", "plume-pty") for k in ("src", "tests")
          for p in glob.glob(f"crates/{d}/{k}/**/*.rs", recursive=True)]
 NO, YES = "not(windows)", "windows"
 swaps = [
@@ -30,7 +30,8 @@ for p in files:
         s = s.replace(a, b)
     open(p, "w", encoding="utf-8").write(s)
 P
-export CARGO_TARGET_DIR="$ROOT/target"
+# 自己的 target：plume-pty、plume-session 也反過來編，和主要的 target 共用的話，主倉庫會拿到反過來的版本。
+export CARGO_TARGET_DIR="$ROOT/target/nonunix-target"
 cargo clippy --offline -p plume-app --all-targets -- -D warnings
 cargo clippy --offline -p plume-daemon --lib --bins -- -D warnings
 echo "check-nonunix: ok"

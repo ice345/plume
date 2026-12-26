@@ -158,6 +158,17 @@ fn every_command_against_a_live_daemon() {
     );
     assert_eq!(code(&run(&["resume", "99"])), 4);
 
+    // 在跑的 plumed 是哪一版。（換版會把整個程序換掉，在 plume-daemon 的 upgrade 測試裡。）
+    let o = run(&["daemon"]);
+    assert_eq!(code(&o), 0, "{o:?}");
+    let want = format!(
+        "plumed {}  pid {}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    );
+    assert_eq!(stdout(&o), want);
+    assert_eq!(code(&run(&["daemon", "restart"])), 2);
+
     // 已結束的會話也用 kill 關閉。
     assert_eq!(code(&run(&["kill", &id])), 0);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

@@ -488,6 +488,10 @@ pub enum Backend {
     Daemon(crate::remote::Remote),
 }
 
+/// 請 plumed 換成新版之後最多等多久（它會先把做到一半的事做完）。
+#[cfg(unix)]
+const SWITCH_WAIT: Duration = Duration::from_secs(20);
+
 /// 重新連上 plumed 前各等多久（M5-03）：第一次很快（daemon 重啟通常不到一秒），之後拉長。
 #[cfg(unix)]
 const RECONNECT_WAITS: [Duration; 6] = [
@@ -755,6 +759,9 @@ pub struct Workbench {
     local_reason: Option<SharedString>,
     /// 連不上是因為更新前的舊版 plumed 還在跑：它的 pid（在底部那條重新啟動它）。
     old_daemon: Option<u32>,
+    /// 正在把 plumed 換成新版。
+    #[cfg(unix)]
+    switching: bool,
     /// 每個會話的代理狀態（plumed 仲裁後送來；沒有代理的不在表上）。
     agents: HashMap<u64, AgentStatus>,
     /// 每個會話開的程式與前景程序（plumed 每兩秒問一次）：一般的 shell 顯示「zsh · 空閒」或「cargo · 執行中」。
@@ -872,6 +879,8 @@ impl Workbench {
             storage: None,
             local_reason: None,
             old_daemon: None,
+            #[cfg(unix)]
+            switching: false,
             agents: HashMap::new(),
             procs: HashMap::new(),
             plan_from: HashMap::new(),
@@ -2191,7 +2200,79 @@ impl Workbench {
         }
     }
 
-    /// 重新啟動 plumed 會停下裡面在跑的程式：先說有幾個。
+    /// 把在跑的 plumed 換成這一版的，終端裡的程式繼續跑。連不上舊版時開的終端跑在 Plume 裡，
+    /// 換過去就關掉了：裡面有東西在跑先問。太舊、不會換的 plumed 只能重新啟動（也先問）。
+    #[cfg(unix)]
+    pub(super) fn update_daemon(&mut self, pid: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let local = matches!(self.spawner.backend, Backend::Local(_));
+        let n = self.running(&self.pane_ids, cx).len();
+        if !local || n == 0 {
+            self.switch_daemon(pid, window, cx);
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &t!("update-ask"),
+            Some(&t!("update-ask-local", n = n)),
+            &[
+                gpui::PromptButton::ok(t!("strip-update")),
+                gpui::PromptButton::cancel(t!("cancel")),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| {
+                    wb.switch_daemon(pid, window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(unix)]
+    fn switch_daemon(&mut self, pid: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(plumed) = crate::plumed_path() else {
+            return;
+        };
+        if std::mem::replace(&mut self.switching, true) {
+            return;
+        }
+        self.note(t!("updating-daemon"));
+        cx.notify();
+        let socket = plume_ipc::socket_path();
+        cx.spawn_in(window, async move |this, cx| {
+            let asked = cx
+                .background_spawn(async move { plume_ipc::upgrade(&socket, &plumed) })
+                .await;
+            let agreed = asked.is_ok();
+            let _ = this.update_in(cx, |wb: &mut Workbench, window, cx| match asked {
+                // 接在 plumed 上的：連線斷了自己會重新連上。
+                Ok(()) if matches!(wb.spawner.backend, Backend::Daemon(_)) => {}
+                Ok(()) => wb.reconnect(window, cx),
+                Err(e) => {
+                    log::warn!("plumed（pid {pid}）換不成新版：{e:#}");
+                    wb.switching = false;
+                    wb.ask_restart_daemon(pid, window, cx);
+                }
+            });
+            if !agreed {
+                return;
+            }
+            // 答應了卻一直沒換（還有事做不完）：說一聲，之後可以再按一次。
+            cx.background_executor().timer(SWITCH_WAIT).await;
+            let _ = this.update(cx, |wb: &mut Workbench, cx| {
+                if wb.switching && !wb.daemon_lost && !wb.reconnecting {
+                    wb.switching = false;
+                    wb.note_error(t!("err-update-daemon"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 重新啟動換不成新版的 plumed 之前先問：在跑的程式會停下來。
     #[cfg(unix)]
     pub(super) fn ask_restart_daemon(
         &mut self,
@@ -2207,6 +2288,7 @@ impl Workbench {
                 n => t!("restart-ask-running", n = n),
             },
         };
+        let detail = format!("{}\n{detail}", t!("restart-ask-old"));
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &t!("restart-ask"),
@@ -2637,6 +2719,7 @@ impl Workbench {
             }
             let _ = this.update(cx, |wb: &mut Workbench, cx| {
                 wb.reconnecting = false;
+                wb.switching = false;
                 wb.daemon_error = Some(last.into());
                 cx.notify();
             });
@@ -2713,7 +2796,11 @@ impl Workbench {
         self.daemon_error = None;
         self.local_reason = None;
         self.old_daemon = None;
-        self.note(t!("reconnected", n = n, pid = r.daemon_pid()));
+        match (std::mem::take(&mut self.switching), r.other_version()) {
+            (true, None) => self.note(t!("daemon-updated", n = n)),
+            (true, Some(_)) => self.note_error(t!("err-update-daemon")),
+            _ => self.note(t!("reconnected", n = n, pid = r.daemon_pid())),
+        }
         log::info!("重新連上 plumed（pid {}），接回 {n} 個終端", r.daemon_pid());
         self.watch_daemon(events, window, cx);
         // 正在寫的交接單、廣播留著：焦點也還給它。

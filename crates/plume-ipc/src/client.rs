@@ -155,6 +155,30 @@ fn connect_with(path: &Path, client: &str, timeout: Option<Duration>) -> Result<
     }
 }
 
+/// 請在跑的 plumed 換成 `program`，終端裡的程式繼續跑。不握手：協議版本不同也能換。
+/// 回傳時 plumed 已經答應要換；之後 [`connect`] 會等到新的那個回答。
+/// 太舊、還不會換的 plumed 會回錯誤。
+pub fn upgrade(path: &Path, program: &Path) -> Result<()> {
+    let stream = UnixStream::connect(path)
+        .with_context(|| t!("ipc-cant-connect", path = path.display().to_string()))?;
+    let wait = Some(Duration::from_secs(15));
+    stream.set_read_timeout(wait)?;
+    stream.set_write_timeout(wait)?;
+    let mut c = Client {
+        stream,
+        decoder: Decoder::new(),
+        next_id: 1,
+        pending: VecDeque::new(),
+        daemon_version: String::new(),
+        daemon_pid: 0,
+        storage: None,
+    };
+    c.call(Request::Upgrade {
+        program: program.into(),
+    })
+    .map(|_| ())
+}
+
 /// 連上 daemon；沒有在跑就啟動 `daemon_exe`。
 ///
 /// daemon 放進自己的程序群組、標準輸出寫到 socket 旁的 `plumed.log`：GUI 關掉（或在終端按 ⌃C）

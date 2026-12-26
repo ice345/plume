@@ -19,6 +19,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     AgentState, AgentStatus, Ask, BlockReason, Report, Source, Step, TRAIL_LEN, TrailStep, Waits,
 };
@@ -28,7 +30,7 @@ pub const STALE_MS: u64 = 90_000;
 /// 「等你」多久之後可以被畫面上的「執行中」取代。
 pub const CONFIRM_MS: u64 = 2_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Slot {
     state: AgentState,
     reason: Option<BlockReason>,
@@ -43,7 +45,7 @@ struct Slot {
 }
 
 /// 一個在等你的工具呼叫。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Wait {
     origin: Option<String>,
     reason: BlockReason,
@@ -74,7 +76,9 @@ impl Slot {
 }
 
 /// 一個終端的仲裁器。時間一律由呼叫者給（Unix 毫秒），方便測試。
-#[derive(Debug, Clone, Default)]
+/// 可以存成 JSON：plumed 換成新版時整個帶過去。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Arbiter {
     slots: [Option<Slot>; 3],
     /// hook 說在等你的工具呼叫，顯示的那個在最前面。

@@ -11,6 +11,7 @@
 //!   代理上報的「空閒」不算中斷（Codex 的 SessionStart 在第一個指示之後才到）；只看得到畫面
 //!   （沒有 hook）時，畫面空閒一陣子（預設 20 秒）還沒回報結果才算失敗，原因用畫面上的錯誤訊息。
 //! - daemon 重新啟動時，沒結束的交接標成失敗（會話換了，可以重試）；草稿留著。
+//!   換成新版（[`super::handover`]）不算：代理一直在跑，交接接著走。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -111,7 +112,8 @@ pub(super) fn paste_bytes(text: &str) -> Vec<u8> {
 
 impl State {
     /// daemon 啟動時讀回交接單。沒結束的（排隊、已送出、進行中）被這次重啟打斷了：標成失敗。
-    pub(super) fn load_handoffs(&self) {
+    /// 換成新版時（`kept`）終端裡的代理都還在跑，交接單照舊。
+    pub(super) fn load_handoffs(&self, kept: bool) {
         let Some((rows, last)) = self.read_store("讀取交接", |s| {
             Ok((s.handoffs(self.workspace)?, s.last_handoff_id()?))
         }) else {
@@ -125,7 +127,7 @@ impl State {
             for (id, body) in rows {
                 match serde_json::from_str::<Handoff>(&body) {
                     Ok(mut h) => {
-                        if h.fail(t!("d-handoff-restarted"), now) {
+                        if !kept && h.fail(t!("d-handoff-restarted"), now) {
                             failed.push(h.clone());
                         }
                         book.map.insert(h.id, h);
@@ -348,8 +350,11 @@ impl State {
 
     /// 在背景送出排隊中的交接。
     pub(super) fn kick(self: &Arc<Self>) {
-        let state = self.clone();
-        tokio::task::spawn_blocking(move || state.dispatch());
+        let (state, work) = (self.clone(), self.work());
+        tokio::task::spawn_blocking(move || {
+            let _work = work;
+            state.dispatch()
+        });
     }
 
     /// 把排隊中的交接送出去（阻塞：可能跑 git、等貼上完成）。同時只有一個在送。
@@ -366,6 +371,10 @@ impl State {
                 .collect()
         };
         for id in queued {
+            // 正要換成新版：剩下的由它送。
+            if self.leaving() {
+                break;
+            }
             if let Err(e) = self.send_handoff(id) {
                 self.update_handoff(id, |h| h.fail(format!("{e:#}"), now_ms()));
             }
